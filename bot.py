@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 
@@ -55,41 +56,43 @@ def wire(bot) -> None:
 
 async def amain(bot) -> None:
     """bot.run(coro) only runs the coroutine and does no client operations,
-    so the client has to be started here (wzgram's documented pattern)."""
-    async with bot:
-        await _run(bot)
+    so the client has to be started here (wzgram's documented pattern).
+    The database opens at the same time as the Telegram connection."""
+    opening = asyncio.ensure_future(db.open())
+    try:
+        async with bot:
+            await opening
+            await _run(bot)
+    finally:
+        if not opening.done():
+            opening.cancel()
 
 
 async def _run(bot) -> None:
-    await db.open()
     ui.emoji.load()
     wire(bot)
 
     restored = 0
-    try:
-        lost = await ui.emoji.verify(bot)
-        if lost:
-            log.warning("%s premium emoji IDs no longer exist; they are not used", len(lost))
-    except Exception:
-        log.exception("emoji check failed; continuing with the stored list")
 
-    try:
-        await admin.publish_commands(bot)
-    except Exception:
-        log.exception("could not publish the command menu")
+    async def check_emoji() -> None:
+        try:
+            lost = await ui.emoji.verify(bot)
+            if lost:
+                log.warning("%s premium emoji IDs no longer exist; they are not used", len(lost))
+        except Exception:
+            log.exception("emoji check failed; continuing with the stored list")
+
+    async def publish() -> None:
+        try:
+            await admin.publish_commands(bot)
+        except Exception:
+            log.exception("could not publish the command menu")
+
+    # Independent Telegram calls: together instead of one after another.
+    await asyncio.gather(check_emoji(), publish())
 
     restored = await jobs.start(bot)
     watch.start()
-    if config.PORT:
-        _serve_port()
-    if config.UPDATE_CHANNEL:
-        try:
-            await ui.send(bot, config.UPDATE_CHANNEL,
-                          ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
-                              "Manga, manhwa and manhua — search, download and follow new chapters here."),
-                          ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
-        except Exception:
-            log.exception("could not announce in the update channel")
     log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
              engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
 
@@ -101,6 +104,15 @@ async def _run(bot) -> None:
         except Exception:
             await ui.send(bot, pending["chat"], ui.head("✅ Restarted") + ui.note(
                 "The bot restarted successfully and is back online."))
+
+    if config.UPDATE_CHANNEL:
+        try:
+            await ui.send(bot, config.UPDATE_CHANNEL,
+                          ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
+                              "Manga, manhwa and manhua — search, download and follow new chapters here."),
+                          ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+        except Exception:
+            log.exception("could not announce in the update channel")
 
     await idle()
     log.info("shutting down…")
@@ -121,6 +133,8 @@ def main() -> None:
         sys.exit(1)
     bot = app.make()
     app.bot = bot
+    if config.PORT:  # open the port first, so hosts see the service while the bot connects
+        _serve_port()
     bot.run(amain(bot))
 
 

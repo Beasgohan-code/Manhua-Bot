@@ -453,17 +453,20 @@ async def publish_commands(bot) -> None:
     for name, about in EXTRA_COMMANDS.items():
         if name not in shown:
             everyone.append(BotCommand(name, about))
-    await bot.set_bot_commands(everyone, scope=BotCommandScopeDefault())
-    await bot.set_bot_commands(everyone, scope=BotCommandScopeAllPrivateChats())
-    if not admins:
-        return
-    people = set(config.OWNERS) | set(config.ADMINS)
-    people.update(row["id"] for row in await db.list_users(db.users.c.admin.is_(True)))
-    for uid in people:
-        try:
-            await bot.set_bot_commands(everyone + admins, scope=BotCommandScopeChat(uid))
-        except RPCError:
-            pass
+    sending = [bot.set_bot_commands(everyone, scope=BotCommandScopeDefault()),
+               bot.set_bot_commands(everyone, scope=BotCommandScopeAllPrivateChats())]
+    if admins:
+        people = set(config.OWNERS) | set(config.ADMINS)
+        people.update(row["id"] for row in await db.list_users(db.users.c.admin.is_(True)))
+
+        async def one(uid: int) -> None:
+            try:
+                await bot.set_bot_commands(everyone + admins, scope=BotCommandScopeChat(uid))
+            except RPCError:
+                pass
+
+        sending += [one(uid) for uid in people]
+    await asyncio.gather(*sending)
 
 
 # ------------------------------------------------------------------ premium emojis

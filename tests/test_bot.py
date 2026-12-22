@@ -836,6 +836,10 @@ def test_amain_starts_client_before_running(tmp_path, monkeypatch):
         async def fake_run(client):
             seen["started"] = getattr(client, "started", False)
 
+        async def fake_open():
+            return None
+
+        monkeypatch.setattr(botmod.db, "open", fake_open)
         monkeypatch.setattr(botmod, "_run", fake_run)
         client = FakeBot()
         await botmod.amain(client)

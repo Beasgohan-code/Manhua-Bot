@@ -4,7 +4,7 @@
 # (never bake them into the image). On hosts with an ephemeral filesystem
 # (Render's free tier), also set DATABASE_URL to a PostgreSQL address —
 # otherwise everything is kept in /data, so mount a volume there.
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -18,7 +18,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN mkdir -p /data
+# Pre-compiled bytecode: the first import in the container does not pay for parsing.
+RUN python -m compileall -q bot.py config.py keep_alive.py manhua richgram sources Webs plugins models tools \
+    && mkdir -p /data
 
 # keep_alive.py listens on $PORT (Render injects its own value at runtime).
 EXPOSE 8080
