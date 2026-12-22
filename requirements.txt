@@ -10,7 +10,7 @@ pillow-avif-plugin
 pillow-heif
 pikepdf
 curl_cffi
-SQLAlchemy
+SQLAlchemy[asyncio]  # the [asyncio] extra pulls in greenlet, required by sqlalchemy.ext.asyncio
 asyncpg
 aiosqlite
 Flask  # keep_alive.py, when installed; a stdlib server is used otherwise
