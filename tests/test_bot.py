@@ -1462,3 +1462,150 @@ def test_help_sections_have_a_fixed_order():
     sections = {"Owner": [1], "Reading": [2], "Admin": [3], "Account": [4], "Zoo": [5], "Following": [6]}
     assert [name for name, _ in ordered_sections(sections)] == [
         "Reading", "Following", "Account", "Admin", "Owner", "Zoo"]
+
+
+def test_goku_scraper_reads_the_new_network():
+    """MangaGoku/SaiyanManga/ManhwaFan share one new platform; shapes from live probes."""
+    import asyncio as _asyncio
+
+    from sources.scrapers.goku import GokuWebs
+
+    search_html = ("<img src='https://img-r1.2xstorage.com/thumb/solo-leveling.webp'>"
+                   "<h3><a href='https://www.mangagoku.com/manga/solo-leveling' title='Solo Leveling'>Solo Leveling</a></h3>"
+                   "<a href='https://www.mangagoku.com/manga/solo-leveling-ragnarok'>"
+                   "<img src='https://img-r1.2xstorage.com/thumb/solo-leveling-ragnarok.webp' alt='Solo Leveling: Ragnarok'></a>"
+                   "<a href='https://www.mangagoku.com/manga-list/latest-manga'>Latest</a>")
+    manga_html = ("<h1>One Piece</h1><span>Ongoing</span>"
+                  "<p>As a child, Monkey D. Luffy was inspired to become a pirate by listening to tales "
+                  "of adventure on the high seas with his friends and his crew everywhere.</p>"
+                  "<a href='https://www.mangagoku.com/genre/comedy'>Comedy</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-0'>Start Reading</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1202'>Latest: Ch. 1202</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1202'>"
+                  "<span>Ch. 1202</span><span>I Want To Live</span><span>33.1K</span></a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1200-5'>"
+                  "<span>Ch. 1200.5</span><span>SBS</span></a>")
+    chapter_html = ("<img src='https://img-r1.2xstorage.com/one-piece/1202/0.webp' alt='One Piece page 1'>"
+                    "<img data-src='https://img-r1.2xstorage.com/one-piece/1202/1.webp'>"
+                    "<img src='https://img-r1.2xstorage.com/thumb/one-piece.webp'>"
+                    "<img src='https://cdn.ads.example/banner.jpg'>")
+
+    async def body():
+        goku = GokuWebs(base_url="https://www.mangagoku.com", sf="goku")
+
+        async def fake(url, headers=None, **kw):
+            if "/search/story/" in url:
+                return search_html
+            if "chapter-1202" in url:
+                return chapter_html
+            return manga_html
+
+        goku.get = fake
+        found = await goku.search("Solo Leveling")
+        assert [r["title"] for r in found] == ["Solo Leveling", "Solo Leveling: Ragnarok"]
+        assert found[0]["poster"].endswith("/thumb/solo-leveling.webp")
+
+        data = await goku.get_chapters({"title": "One Piece",
+                                         "url": "https://www.mangagoku.com/manga/one-piece", "poster": ""})
+        assert "Ongoing" in data["msg"] and "Comedy" in data["msg"]
+        rows = {r["url"].rsplit("-", 1)[-1]: r["title"] for r in goku.iter_chapters(data)}
+        assert rows == {"0": "Chapter 0", "1202": "Ch. 1202", "5": "Ch. 1200.5"}
+
+        pages = await goku.get_pictures("https://www.mangagoku.com/manga/one-piece/chapter-1202")
+        assert pages == ["https://img-r1.2xstorage.com/one-piece/1202/0.webp",
+                         "https://img-r1.2xstorage.com/one-piece/1202/1.webp"]
+
+    _asyncio.run(body())
+
+
+def test_search_races_engines(monkeypatch):
+    import asyncio as _asyncio
+    import time as _time
+
+    from manhua import engine
+
+    class Stub:
+        def __init__(self, delay, rows=None, boom=False):
+            self.delay, self.rows, self.boom = delay, rows or [], boom
+
+        async def search(self, query):
+            await _asyncio.sleep(self.delay)
+            if self.boom:
+                raise RuntimeError("kaput")
+            return self.rows
+
+    def rows(title):
+        return [{"title": title, "url": "https://x/1", "poster": None, "raw": {}}]
+
+    stubs = {"W:asurascans": Stub(0.6, rows("Slow")), "S:asurascans": Stub(0.05, rows("Fast"))}
+    monkeypatch.setattr(engine, "_load", lambda name: stubs[name])
+
+    async def body():
+        site = engine.SITES["asura"]
+        started = _time.monotonic()
+        found = await engine._search(site, "solo", 5)
+        assert found and found[0].title == "Fast"
+        assert _time.monotonic() - started < 0.45  # not held up by the slow engine
+        for name in list(stubs):
+            stubs[name] = Stub(0.01, boom=True)
+        stubs["P:asurascans"] = Stub(0.01, boom=True)
+        try:
+            await engine._search(site, "solo", 5)
+        except engine.SourceError:
+            pass
+        else:
+            raise AssertionError("expected SourceError when every engine fails")
+
+    _asyncio.run(body())
+
+
+def test_health_cooldowns_expire(monkeypatch):
+    import time as _time
+
+    from manhua import engine
+
+    health = engine.Health()
+    for _ in range(3):
+        health.bad("asura", "boom")
+    assert health.is_down("asura")
+    health.at["asura"] = _time.monotonic() - health.COOLDOWN - 1
+    assert not health.is_down("asura")  # recovered sites get tried again
+    health.good("asura")
+    assert not health.is_down("asura")
+
+    store = {"down": {"asura": "blocked"}, "checked": 1000}
+    monkeypatch.setattr(engine.db, "get", lambda key, default=None: store.get(key, default))
+    monkeypatch.setattr(engine.db, "now", lambda: 1000 + engine.Health.SWEEP_TTL + 1)
+    assert not health.is_down("asura")  # a stale sweep result no longer exiles the site
+    monkeypatch.setattr(engine.db, "now", lambda: 1000)
+    assert health.is_down("asura")
+
+
+def test_resurrected_sites_use_current_domains():
+    from pathlib import Path
+
+    from manhua import engine
+
+    assert engine.SITES["mangakakalot"].engines == ("S:goku/mangagoku",)
+    assert engine.SITES["manganato"].engines == ("S:goku/saiyanmanga",)
+    assert engine.SITES["manganelo"].engines == engine.SITES["manganato"].engines
+    assert engine.SITES["manhwaclan"].engines == ("S:goku/manhwafan",)
+    assert engine._OPTIONS["S:goku/mangagoku"]["base_url"] == "https://www.mangagoku.com"
+    assert engine._OPTIONS["S:madara/topmanhua"]["base_url"] == "https://mangatop.org"
+    assert "asuracomic.net" not in Path("sources/scrapers/asurascans.py").read_text()
+    assert "comix.to" not in Path("sources/scrapers/comick.py").read_text()
+    assert "mkissa.to" in Path("sources/scrapers/allmanga.py").read_text()
+    assert "manhwa18.cc" not in Path("Webs/manhwa18.py").read_text()
+
+
+def test_retarget_url_moves_series_to_current_domain():
+    from manhua.engine import retarget_url
+
+    assert retarget_url("https://asuracomic.net/manga/solo-leveling", "https://asurascans.com/") == \
+        "https://asurascans.com/manga/solo-leveling"
+    assert retarget_url("https://asurascans.com/manga/x", "https://asurascans.com/") == \
+        "https://asurascans.com/manga/x"
+    assert retarget_url("https://x.example/manga/y?a=1", "https://new.example") == \
+        "https://new.example/manga/y?a=1"
+    assert retarget_url("", "https://x.example/") == ""
+    assert retarget_url("/relative/path", "https://x.example/") == "/relative/path"

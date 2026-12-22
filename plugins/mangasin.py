@@ -15,7 +15,7 @@ class MangaSinMangaCard(MangaCard):
 
 class MangasInClient(MangaClient):
 
-    base_url = urlparse("https://mangas.in/")
+    base_url = urlparse("https://m440.in/")
     search_url = urljoin(base_url.geturl(), "search")
     search_param = 'q'
 

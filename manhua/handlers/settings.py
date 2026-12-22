@@ -671,9 +671,14 @@ async def _known(data: dict) -> Manga | None:
         return True
 
     raw = {k: v for k, v in manga.raw.items() if k not in ("poster", "cover", "image", "thumbnail", "img")}
-    if not isinstance(manga.url, str) or not manga.url or not fine(manga.url) or not fine(raw):
+    if not isinstance(manga.url, str) or not manga.url or not fine(raw):
         return None
-    return Manga(manga.site, manga.engine, cut(manga.title, 300), manga.url, None, raw)
+    url = manga.url
+    if not fine(url):  # the site moved domains since this was exported: same series, current address
+        url = engine.retarget_url(url, await engine.engine_base(manga.engine))
+        if not fine(url):
+            return None
+    return Manga(manga.site, manga.engine, cut(manga.title, 300), url, None, raw)
 
 
 # ------------------------------------------------------------------ someone else's settings

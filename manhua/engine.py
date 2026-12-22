@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 
 from . import db
 from .text import digest, norm_title, num, parse_number, read_info, title_from_url
@@ -139,9 +139,9 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("manhuaplusorg", "ManhuaPlus.org", ("W:manhuaplus", "S:manhuaplus")),
     Site("mangabuddy", "MangaBuddy", ("S:mangabuddy", "P:mangabuddy")),
     Site("mangakatana", "MangaKatana", ("S:mangakatana",)),
-    Site("mangakakalot", "MangaKakalot", ("S:mangakakalot", "P:mangakakalot")),
-    Site("manganato", "Manganato", ("P:manganato",)),
-    Site("manganelo", "Manganelo", ("P:manganelo",)),
+    Site("mangakakalot", "MangaKakalot", ("S:goku/mangagoku",)),
+    Site("manganato", "Manganato", ("S:goku/saiyanmanga",)),
+    Site("manganelo", "Manganelo", ("S:goku/saiyanmanga",)),
     Site("mangapark", "MangaPark", ("S:mangapark", "P:mangapark")),
     Site("batoto", "Bato.to", ("S:batoto",)),
     Site("kaliscan", "KaliScan", ("S:kaliscans",)),
@@ -153,7 +153,7 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("lunatoons", "Lunatoons", ("S:lunatoons",), adult=True),
     Site("reset", "Reset Scans", ("S:resetscans",)),
     Site("reaper", "Reaper Scans", ("P:reaperscans",)),
-    Site("manhwaclan", "ManhwaClan", ("S:manhwaclan", "W:manhwaclan", "P:manhwaclan")),
+    Site("manhwaclan", "ManhwaClan", ("S:goku/manhwafan",)),
     Site("manhwatop", "ManhwaTop", ("S:manhwatop",)),
     Site("manhuatop", "ManhuaTop", ("S:manhuatop",)),
     Site("manhuaus", "ManhuaUS", ("S:manhuaus",)),
@@ -238,7 +238,10 @@ _OPTIONS = {
     "S:madara/kensscan": {"base_url": "https://kensscan.com", "sf": "kensscan"},
     "S:madara/zazamanga": {"base_url": "https://www.zazamanga.com", "sf": "zazamanga"},
     "S:madara/aquamanga": {"base_url": "https://aquamanga.io", "sf": "aquamanga"},
-    "S:madara/topmanhua": {"base_url": "https://www.topmanhua.fan", "sf": "topmanhua"},
+    "S:madara/topmanhua": {"base_url": "https://mangatop.org", "sf": "topmanhua"},
+    "S:goku/mangagoku": {"base_url": "https://www.mangagoku.com", "sf": "goku"},
+    "S:goku/saiyanmanga": {"base_url": "https://www.saiyanmanga.com", "sf": "saiyan"},
+    "S:goku/manhwafan": {"base_url": "https://www.manhwafan.com", "sf": "clan"},
     "S:madara/cocomic": {"base_url": "https://cocomic.co", "sf": "cocomic"},
     "S:madara/bunmanga": {"base_url": "https://bunmanga.com", "sf": "bunmanga"},
     "S:madara/rubycomics": {"base_url": "https://rubycomics.net", "sf": "rubycomics"},
@@ -302,6 +305,13 @@ class Engine:
     def base(self) -> str:
         url = getattr(self.scraper, "url", None) or getattr(self.scraper, "base_url", "")
         return url if isinstance(url, str) else url.geturl()
+
+    def retarget(self, manga: Manga) -> Manga:
+        """This series on this engine's current domain, when the site has moved."""
+        url = retarget_url(manga.url, self.base)
+        if url == manga.url:
+            return manga
+        return Manga(manga.site, self.name, manga.title, url, manga.poster, manga.raw, manga.info)
 
     async def search(self, query: str) -> list[dict]:
         raise NotImplementedError
@@ -496,22 +506,37 @@ def explain(exc: BaseException) -> str:
 
 # ------------------------------------------------------------------ what works right now
 class Health:
-    """Remembers which sites answer, so a search does not wait for dead ones."""
+    """Remembers which sites answer, so a search does not wait for dead ones.
+
+    Down is temporary: repeated failures (or a failed /sites sweep) sideline
+    a site for a while, then it gets tried again. Sites recover, and a site
+    skipped forever can never prove it.
+    """
+
+    COOLDOWN = 1800     # seconds a site stays sidelined after repeated failures
+    SWEEP_TTL = 7200    # seconds a failed /sites sweep sidelines a site
 
     def __init__(self) -> None:
         self.fails: dict[str, int] = {}
         self.error: dict[str, str] = {}
+        self.at: dict[str, float] = {}
 
     def good(self, site: str) -> None:
         self.fails.pop(site, None)
         self.error.pop(site, None)
+        self.at.pop(site, None)
 
     def bad(self, site: str, error: str) -> None:
         self.fails[site] = self.fails.get(site, 0) + 1
         self.error[site] = error
+        self.at[site] = time.monotonic()
 
     def is_down(self, site: str) -> bool:
-        return self.fails.get(site, 0) >= 3 or site in (db.get("down") or {})
+        if self.fails.get(site, 0) >= 3 and time.monotonic() - self.at.get(site, 0) < self.COOLDOWN:
+            return True
+        if site in (db.get("down") or {}):
+            return db.now() - (db.get("checked") or 0) < self.SWEEP_TTL
+        return False
 
 
 health = Health()
@@ -520,27 +545,38 @@ health = Health()
 # ------------------------------------------------------------------ searching
 async def _search(site: Site, query: str, wait: float) -> list[Manga]:
     async def job() -> list[Manga]:
+        # Every scraper for the site runs at once and the first one with
+        # results wins. Trying them one after another meant a dead first
+        # scraper cost a full timeout before the next was even asked.
+        async def one(name: str):
+            return name, await asyncio.wait_for(_load(name).search(query), wait)
+
+        tasks = [asyncio.create_task(one(name)) for name in site.engines]
         problem: Exception | None = None
-        for name in site.engines:
-            try:
-                rows = await asyncio.wait_for(_load(name).search(query), wait)
-            except Exception as exc:  # a broken scraper must not hide the next one
-                problem = exc
-                log.debug("search %s: %r", name, exc)
-                continue
-            if rows:
-                seen, out = set(), []
-                for row in rows:
-                    if row["url"] not in seen:
-                        seen.add(row["url"])
-                        out.append(Manga(site.key, name, " ".join(row["title"].split()), row["url"],
-                                         _picture(row["poster"]), row["raw"]))
-                return out
+        try:
+            for done in asyncio.as_completed(tasks):
+                try:
+                    name, rows = await done
+                except Exception as exc:  # a broken scraper must not hide the next one
+                    problem = problem or exc
+                    log.debug("search %s: %r", site.key, exc)
+                    continue
+                if rows:
+                    seen, out = set(), []
+                    for row in rows:
+                        if row["url"] not in seen:
+                            seen.add(row["url"])
+                            out.append(Manga(site.key, name, " ".join(row["title"].split()), row["url"],
+                                             _picture(row["poster"]), row["raw"]))
+                    return out
+        finally:
+            for task in tasks:
+                task.cancel()
         if problem:
             raise SourceError(explain(problem))
         return []
 
-    return await _thread.run(job(), wait * len(site.engines) + 1)
+    return await _thread.run(job(), wait + 15)
 
 
 def _picture(url: Any, base: str = "") -> str | None:
@@ -560,6 +596,17 @@ def _picture(url: Any, base: str = "") -> str | None:
         joined = urljoin(base, url)
         return joined if joined.startswith("http") else None
     return None
+
+
+def retarget_url(url: str, base: str) -> str:
+    """The same address on a site's current domain (sites move domains often)."""
+    if not url or not base:
+        return url
+    here, there = urlparse(url), urlparse(base)
+    if not here.netloc or not there.netloc or here.netloc == there.netloc:
+        return url
+    return urlunparse((there.scheme or here.scheme, there.netloc, here.path,
+                       here.params, here.query, here.fragment))
 
 
 async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> list[Manga]:
@@ -659,7 +706,28 @@ async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> tuple[
 
 
 async def _on_thread(name: str, method: str, *args) -> Any:
-    return await getattr(_load(name), method)(*args)
+    engine = _load(name)
+    if method == "chapters" and args:
+        args = (engine.retarget(args[0]),) + args[1:]
+    elif method == "pages" and len(args) >= 2:
+        manga, chapter = engine.retarget(args[0]), args[1]
+        fixed = retarget_url(chapter.url, engine.base)
+        if fixed != chapter.url:
+            chapter = Chapter(chapter.title, fixed, group=chapter.group, raw=chapter.raw)
+        args = (manga, chapter)
+    return await getattr(engine, method)(*args)
+
+
+async def _base_on_thread(name: str) -> str:
+    return _load(name).base
+
+
+async def engine_base(name: str) -> str:
+    """Current web address of one engine's site ('' when it has none)."""
+    try:
+        return await _thread.run(_base_on_thread(name), 10)
+    except Exception:
+        return ""
 
 
 async def pages(manga: Manga, chapter: Chapter) -> tuple[list[str], str]:
@@ -796,7 +864,7 @@ async def from_url(url: str) -> Manga | None:
 
 
 # ------------------------------------------------------------------ health check
-PROBES = {"en": ("solo", "the"), "es": ("amor", "el")}
+PROBES = {"en": ("solo", "the", "love", "chapter"), "es": ("amor", "el", "capítulo", "yo")}
 
 
 async def _answers(key: str) -> bool:
@@ -818,16 +886,20 @@ async def _answers(key: str) -> bool:
 async def check_site(key: str) -> tuple[str, bool, str, float]:
     """Search one site with a common word. (site, works, detail, seconds)"""
     start = time.monotonic()
-    note = "found nothing"
+    problem: str | None = None
+    answered = False
     for word in PROBES[SITES[key].lang]:
         try:
             found = await search(key, word, 30)
         except SourceError as exc:
-            note = str(exc)
-            break
+            problem = problem or str(exc)
+            continue
+        answered = True
         if found:
             return key, True, f"{len(found)} results", time.monotonic() - start
-    if note == "found nothing":  # empty replies: blocked/dead, or only the search changed?
+    if problem and not answered:  # every probe word failed the same way
+        note = problem
+    else:  # empty replies: blocked/dead, or only the search changed?
         note = ("answers, but search finds nothing" if await _answers(key)
                 else "no answer from this server (blocked or dead)")
     return key, False, note, time.monotonic() - start

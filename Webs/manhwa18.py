@@ -12,7 +12,7 @@ from .utitls import DEAULT_MSG_FORMAT
 class Manhwa18Webs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://manhwa18.cc/"
+    self.url = "https://manhwa18.com/"
     self.bg = None
     self.sf = "ma18"
     self.headers = {
@@ -20,7 +20,7 @@ class Manhwa18Webs(Scraper):
     }
 
   async def search(self, query: str = ""):
-    url = f"https://manhwa18.cc/search?q={quote_plus(query)}"
+    url = f"https://manhwa18.com/search?q={quote_plus(query)}"
     mangas = await self.get(url)
 
     bs = BeautifulSoup(mangas, "html.parser") if mangas else None

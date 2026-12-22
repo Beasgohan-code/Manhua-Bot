@@ -16,7 +16,7 @@ import re
 
 class AsuraScansClient(MangaClient):
 
-    base_url = urlparse("https://asuracomic.net/")
+    base_url = urlparse("https://asurascans.com/")
     search_url = base_url.geturl()
     search_param = 's'
     updates_url = base_url.geturl()
@@ -36,7 +36,7 @@ class AsuraScansClient(MangaClient):
         cards = container.find_all("div", {"class": "flex h-[250px] md:h-[200px] overflow-hidden relative hover:opacity-60"})
 
         names = [containers.findChild('span', {'class': 'block text-[13.3px] font-bold'}).string.strip() for containers in container]
-        l = "https://asuracomic.net/"
+        l = "https://asurascans.com/"
         url = [l + containers.get("href") for containers in container]
         images = [card.findNext("img").get("src") for card in cards]
 
@@ -52,7 +52,7 @@ class AsuraScansClient(MangaClient):
         chapters = container.find_all("div", {
             "class": "pl-4 py-2 border rounded-md group w-full hover:bg-[#343434] cursor-pointer border-[#A2A2A2]/20 relative"
         })       
-        base_url = "https://asuracomic.net/series/"        
+        base_url = "https://asurascans.com/series/"        
         links = []
         titles = []
         for chapter in chapters:

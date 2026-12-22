@@ -11,17 +11,17 @@ from sources.base.utils import DEAULT_MSG_FORMAT
 class AsuraScansWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://asuracomic.net/"
+    self.url = "https://asurascans.com/"
     self.bg = True
     self.sf = "as"
     self.headers = {
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-      "Host": "asuracomic.net",
+      "Host": "asurascans.com",
       "Connection": "keep-alive",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
     }
   async def search(self, query: str = ""):
-    url = f"https://asuracomic.net/series?page=1&name={quote(query)}"
+    url = f"https://asurascans.com/series?page=1&name={quote(query)}"
     mangas = await self.get(url, headers=self.headers)
     if not mangas:
         return []
@@ -110,7 +110,7 @@ class AsuraScansWebs(Scraper):
   async def get_updates(self, page:int=1):
     output = []
     while page <= 3:
-      url = f"https://asuracomic.net/page/{page}"
+      url = f"https://asurascans.com/page/{page}"
       results = await self.get(url, headers=self.headers)
       bs = BeautifulSoup(results, "html.parser")
       container = bs.find(class_="text-white mb-1 md:mb-5 mt-5")
