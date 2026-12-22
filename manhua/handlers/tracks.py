@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import time
 from typing import Any, Dict, List, Optional
 
@@ -97,6 +99,7 @@ async def list_page(bot, target, page="1", key="", chat=""):
         *ui.rows([ui.btn(cut(row["title"], 28), f"t:{row['id']}") for row in part], 2),
         ui.pager(number, pages, lambda n: f"l:{n}:{key}:{chat}"),
         [ui.btn("Check all now", "tca", "🔄", "blue"), ui.btn("Channels", "ch", "📢")],
+        [ui.btn("Delete all", "lda", "🗑", "red")],
         [ui.btn("Home", "home", "🏠")]))
 
 
@@ -419,7 +422,11 @@ def as_bytes(data) -> bytes:
 
 
 async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> Optional[bytes]:
-    """The picture in a message, made small enough to store. Tells the user when there is none."""
+    """The picture in a message, made small enough to store. Tells the user when there is none.
+
+    Apart from a photo or image file, an image link and base64 data (``data:image/...`` or raw)
+    are accepted too — Manhwa-Bot's thumbnail setting took all three.
+    """
     import asyncio
 
     document = message.document
@@ -430,7 +437,23 @@ async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> O
             return await asyncio.to_thread(files.store, as_bytes(data), side, alpha)
         except (OSError, ValueError, SyntaxError, AttributeError):
             pass
-    await ui.send(bot, message.chat.id, ui.note("⚠️ That is not a picture I can use. Send a photo, JPG or PNG."))
+    text = (message.text or "").strip()
+    if text:
+        raw = text.split(",", 1)[-1] if text.startswith("data:image") else text
+        if raw.startswith(("http://", "https://")):
+            try:
+                data = await files.picture(raw, "", 3)
+                return await asyncio.to_thread(files.store, data, side, alpha)
+            except (files.PagesMissing, OSError, ValueError, SyntaxError):
+                pass
+        elif len(raw) > 400:
+            try:
+                data = base64.b64decode(raw, validate=True)
+                return await asyncio.to_thread(files.store, data, side, alpha)
+            except (binascii.Error, OSError, ValueError, SyntaxError):
+                pass
+    await ui.send(bot, message.chat.id, ui.note(
+        "⚠️ That is not a picture I can use. Send a photo, an image file, an image link, or base64 data."))
     return None
 
 
@@ -486,6 +509,26 @@ async def forget(row: dict) -> None:
     for name in ("thumb", "banner"):
         await db.put_pic(f"t{row['id']}:{name}", None)
     await db.del_track(row["id"])
+
+
+@button("lda")
+async def delete_all(bot, target, *_):
+    """Manhwa-Bot's clean-all-subs: stop following everything of this user at once."""
+    rows = await db.user_tracks(target.from_user.id)
+    if not rows:
+        raise Gone("You do not follow anything yet.")
+    await ui.show(bot, target, ui.head("🗑 Delete all followed manga?") + ui.note(
+        f"That is {len(rows)} manga. Files that were already sent stay where they are."),
+        ui.kb([ui.btn("Yes, delete all", "ldy", "🗑", "red"), ui.btn("Keep them", "l:1", "🔙")]))
+
+
+@button("ldy")
+async def delete_all_now(bot, query, *_):
+    rows = await db.user_tracks(query.from_user.id)
+    for row in rows:
+        await forget(row)
+    await ui.toast(query, f"{len(rows)} manga removed")
+    await list_page(bot, query)
 
 
 @button("tdy")

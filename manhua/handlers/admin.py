@@ -60,16 +60,20 @@ async def stats_page(bot, target, *_):
         cpu = f"{process.cpu_percent(interval=0.1):.0f}%"
         memory = f"{size_text(process.memory_info().rss)} of {size_text(psutil.virtual_memory().total)}"
         disk = shutil.disk_usage(config.DATA_DIR if config.DATA_DIR.exists() else Path("."))
-        space = f"{size_text(disk.free)} free of {size_text(disk.total)}"
+        space = f"{size_text(disk.free)} free of {size_text(disk.total)} ({100 * disk.used // max(1, disk.total)}% used)"
+        cores = psutil.cpu_count() or "?"
+        net = psutil.net_io_counters()
+        traffic = f"{size_text(net.bytes_sent)} sent, {size_text(net.bytes_recv)} received" if net else None
     except Exception:
-        cpu, memory, space = "?", "?", "?"
+        cpu, memory, space, cores, traffic = "?", "?", "?", "?", None
     up = int(time.monotonic() - _STARTED)
     text = ui.head("🛠 Admin") + ui.kv([
         ("Users", counts["users"]), ("Premium", counts["premium"]), ("Banned", counts["banned"] or None),
         ("Following", f"{counts['tracks']} manga ({counts['paused']} paused)"),
         ("Downloading now", len(jobs.running)), ("In the queue", len(jobs.waiting)),
         ("Settings with channels", counts["channels"]), ("Saved files", counts["files"]),
-        ("Uptime", duration(up)), ("Memory", memory), ("CPU", cpu), ("Disk", space),
+        ("Uptime", duration(up)), ("Memory", memory), ("CPU", cpu), ("Cores", cores), ("Disk", space),
+        ("Network", traffic),
         ("Python", platform.python_version()), ("Sites", len(SITES)),
     ])
     await ui.show(bot, target, text, ui.kb(
@@ -322,7 +326,7 @@ async def del_premium(bot, message, text):
     await ui.send(bot, message.chat.id, ui.note(f"Premium taken from {await _named(uid)}."))
 
 
-@command("premium_users", "premiums", about="Users with premium", level=ADMIN, section="Admin")
+@command("premium_users", "premiums", "premium", about="Users with premium", level=ADMIN, section="Admin")
 @button("premiums", level=ADMIN)
 async def premium_page(bot, target, page="1"):
     rows = [r for r in await db.list_users() if r["premium_until"] == -1 or r["premium_until"] > db.now()]
@@ -403,7 +407,7 @@ pforward = command("pforward", "pfd", about="Forward a replied message and pin i
 
 
 # ------------------------------------------------------------------ commands menu
-@command("setcommands", about="Refresh the command menu shown by Telegram", level=OWNER, section="Owner")
+@command("setcommands", "cmds", about="Refresh the command menu shown by Telegram", level=OWNER, section="Owner")
 async def set_commands(bot, message, _):
     await publish_commands(bot)
     await ui.send(bot, message.chat.id, ui.note("✅ Command menu updated."))

@@ -84,7 +84,7 @@ async def joined(bot, query, *_):
 
 
 # ------------------------------------------------------------------ help
-@command("help", "cmds", "commands", about="Everything the bot can do", section="Reading")
+@command("help", "commands", about="Everything the bot can do", section="Reading")
 @button("help")
 async def help_page(bot, target, *_):
     uid = target.from_user.id

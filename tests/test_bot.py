@@ -375,7 +375,7 @@ def test_hand_posted_file_counts(tmp_path):
                   document=SN(file_name="Solo Leveling - Ch 4.pdf", mime_type="application/pdf",
                               file_size=100, file_id="f4", file_unique_id="u4"),
                   caption=None)
-        await posts._by_hand(UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), post)
+        await posts._by_hand(bot, UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), post)
         assert "n4" in await db.was_sent(row["id"])
         # The bot's own posts are ignored by the listener.
         jobs.own_posts[(CHAT, 88)] = 0
@@ -466,4 +466,132 @@ def test_group_reply_is_ephemeral(tmp_path):
                        reply_to_message=None, message_thread_id=None)
         await start.in_private(bot, group_msg, "Hi! I work in private chats.", "start")
         assert bot.sent and bot.sent[-1][0] == -100777
+    run(tmp_path, body)
+
+
+def test_delete_all_tracks(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        for i, name in enumerate(("Solo Leveling", "Eleceed")):
+            await db.add_track(user_id=UID, chat_id=UID, title=name, source="asura",
+                               url=f"https://asuracomic.net/manga/{name.lower()}", manga={}, backups=[],
+                               last_number=None, opts={}, next_check=db.now(), paused=False, fails=0,
+                               error="", last_url="", checked=0)
+        assert len(await db.user_tracks(UID)) == 2
+        await router.on_button(bot, query("l:1"))
+        assert any(b == "lda" for b in bot.buttons())
+        await router.on_button(bot, query("lda"))
+        assert any("Delete all" in edit[2] for edit in bot.edits)
+        await router.on_button(bot, query("ldy"))
+        assert await db.user_tracks(UID) == []
+    run(tmp_path, body)
+
+
+def test_dump_promo_collect_and_manual_log(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        await db.set_setting(UID, "dump", CHAT)
+        post = SN(id=501, chat=SN(id=CHAT, type=ChatType.CHANNEL), document=None, caption=None, text=None)
+        await posts.on_post(bot, post)
+        assert (await prefs.load(UID))["promos"] == [[CHAT, 501]]
+        # A hand-posted chapter is written to the log chat.
+        monkeypatch.setattr("config.LOG_CHAT", 555000)
+        await db.add_track(user_id=UID, chat_id=CHAT, title="Solo Leveling", source="asura",
+                           url="https://asuracomic.net/manga/solo-leveling",
+                           manga=Manga("asura", "W:asurascans", "Solo Leveling",
+                                       "https://asuracomic.net/manga/solo-leveling").dump(),
+                           backups=[], last_number=3.0, opts={}, next_check=db.now() + 9999, paused=False,
+                           fails=0, error="", last_url="", checked=0)
+        hand = SN(id=502, link="https://t.me/c/555000111/502", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                  document=SN(file_name="Solo Leveling - Ch 4.pdf"), caption=None)
+        await posts._by_hand(bot, UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), hand)
+        assert "Manual upload" in bot.text_sent_to(555000)
+    run(tmp_path, body)
+
+
+def test_promo_clean_count(tmp_path):
+    assert jobs._promo_limit(True) == 99 and jobs._promo_limit(False) == 0
+    assert jobs._promo_limit(3) == 3 and jobs._promo_limit(50) == 10 and jobs._promo_limit("x") == 0
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        await db.seen(UID, "Test", "testuser")
+        await db.put(f"promo:{UID}:{CHAT}", [11, 12, 13])
+        run_ = jobs.Run(UID, CHAT, Manga("asura", "W:asurascans", "Solo Leveling", "https://x/"), 0)
+        choice = {"sticker": None, "after": None, "promos": [[UID, 5]], "promo_clean": 1}
+        await jobs._extras(run_, choice)
+        assert bot.deleted == [(CHAT, [13])]  # only the newest old promo, as configured
+        kept = db.get(f"promo:{UID}:{CHAT}")
+        assert kept[:2] == [11, 12] and len(kept) == 3
+
+        # A promo that is a file is never deleted (the source bots skip those too).
+        async def with_doc(chat_id, ids=None, **kw):
+            return [SN(id=i, document=SN(file_name="promo.pdf")) for i in ids]
+        bot.get_messages = with_doc
+        bot.deleted.clear()
+        await db.put(f"promo:{UID}:{CHAT}", [21])
+        await jobs._extras(run_, choice)
+        assert bot.deleted == []
+        assert db.get(f"promo:{UID}:{CHAT}")[0] == 21
+    run(tmp_path, body)
+
+
+def test_quality_steps(tmp_path):
+    assert files.limit_for(0) is None
+    assert files.limit_for(85) == 1600
+    assert 600 <= files.limit_for(60) <= 1400
+    assert prefs.quality_name(60) == "60%" and prefs.quality_name(33) == "33%"
+    assert prefs.quality_name(0) == "Original"
+    out = io.BytesIO()
+    Image.new("RGB", (1000, 1500), (10, 20, 30)).save(out, "JPEG")
+    pages = files.prepare(out.getvalue(), tmp_path / "p", quality=25)
+    assert pages[0].width == files.limit_for(25)
+
+
+def test_picture_from_link_and_base64(tmp_path, monkeypatch):
+    import base64
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(files, "picture", fake_picture)
+
+    async def body():
+        bot = FakeBot()
+        by_link = SN(text="https://x.example/pic.jpg", photo=None, document=None,
+                     chat=SN(id=UID, type=ChatType.PRIVATE))
+        data = await tracks.picture_from(bot, by_link)
+        assert data and data[:2] == b"\xff\xd8"
+        by_b64 = SN(text=base64.b64encode(jpeg()).decode(), photo=None, document=None,
+                    chat=SN(id=UID, type=ChatType.PRIVATE))
+        data = await tracks.picture_from(bot, by_b64)
+        assert data and data[:2] == b"\xff\xd8"
+    run(tmp_path, body)
+
+
+def test_cmds_and_premium_alias(tmp_path, monkeypatch):
+    assert "premium" in router.COMMANDS and "cmds" in router.COMMANDS
+
+    async def body():
+        monkeypatch.setattr("config.OWNERS", [4242])
+        bot = FakeBot()
+        await router.on_message(bot, message("/cmds", uid=4242))
+        assert bot.commands, "the command menu was not published"
+    run(tmp_path, body)
+
+
+def test_channel_page_bio(tmp_path):
+    async def body():
+        bot = FakeBot()
+        bot.chats[CHAT] = SN(id=CHAT, title="My Channel", username="mychannel", type=ChatType.CHANNEL,
+                             bio="Best manga channel", members_count=1234, invite_link="https://t.me/+zz")
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        await router.on_button(bot, query(f"cx:{CHAT}"))
+        text = bot.edits[-1][2]
+        assert "Best manga channel" in text and "1,234" in text
     run(tmp_path, body)

@@ -31,6 +31,15 @@ SPLIT_TO = 6_000
 WIDTHS = {85: 1600, 70: 1200, 50: 900}
 
 
+def limit_for(quality: int) -> Optional[int]:
+    """How wide pages may be at this quality. 0 keeps the site's own size."""
+    if not quality:
+        return None
+    if quality in WIDTHS:
+        return WIDTHS[quality]
+    return max(600, min(2000, round(400 + quality * 14)))
+
+
 class PagesMissing(Exception):
     pass
 
@@ -183,12 +192,12 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Optional[Path] = No
         if turned:
             image = ImageOps.exif_transpose(image)
         image = _flat(image)
-        limit = WIDTHS.get(quality)
+        limit = limit_for(quality)
         if limit and image.width > limit:
             image = image.resize((limit, max(1, round(image.height * limit / image.width))), Image.Resampling.LANCZOS)
         if mark:
             image = _marked(image, mark)
-        level = quality or (95 if kind in ("PNG", "GIF", "BMP") else 92)
+        level = min(quality, 95) if quality else (95 if kind in ("PNG", "GIF", "BMP") else 92)
         if not long:
             page = _save(image, path, level, kind == "PNG")
             if kind == "JPEG" and not (turned or mark) and page.path.stat().st_size > len(data):

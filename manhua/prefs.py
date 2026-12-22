@@ -15,7 +15,7 @@ from . import db
 DEFAULTS: Dict[str, Any] = {
     # files
     "format": "pdf",  # pdf, cbz, both
-    "quality": 0,  # 0 = as on the site, or 85, 70, 50
+    "quality": 0,  # 0 = as on the site; otherwise a JPEG quality like Manhwa-Bot's compress (95, 85, 70, ...)
     "merge": 1,  # chapters per file
     "name": "",
     "caption": "",
@@ -39,7 +39,7 @@ DEFAULTS: Dict[str, Any] = {
     "before": None,
     "after": None,
     "promos": [],
-    "promo_clean": True,
+    "promo_clean": True,  # True = delete all old promos; False = keep them; 1..10 = delete that many
     # update channel
     "news": None,
     "news_text": "",
@@ -47,7 +47,13 @@ DEFAULTS: Dict[str, Any] = {
     "news_sticker": None,
 }
 FORMATS = {"pdf": "PDF", "cbz": "CBZ", "both": "PDF + CBZ"}
-QUALITY = {0: "Original", 85: "High", 70: "Medium", 50: "Small"}
+QUALITY = {0: "Original", 95: "95%", 90: "90%", 85: "High (85%)", 80: "80%", 70: "Medium (70%)", 60: "60%",
+           50: "Small (50%)", 40: "40%", 25: "Tiny (25%)"}
+
+
+def quality_name(value: Any) -> str:
+    """A quality's name, also for values picked in older versions."""
+    return QUALITY.get(value, "Original" if not value else f"{value}%")
 THUMBS = {"cover": "Manga cover", "first": "First page", "last": "Last page", "own": "My picture", "none": "None"}
 PICTURES = {"first": "First page", "last": "Last page", "thumb": "Preview", "mark": "Watermark"}
 

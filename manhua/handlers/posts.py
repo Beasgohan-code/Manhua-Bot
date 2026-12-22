@@ -11,6 +11,8 @@ from wzgram.enums import ParseMode
 from wzgram.errors import RPCError
 from wzgram.types import InputMediaDocument
 
+import config
+
 from .. import db, jobs, prefs, ui
 from ..engine import Chapter, Manga
 from ..router import ask, command
@@ -24,9 +26,6 @@ COMIC = re.compile(r"\.(?:pdf|cbz|cbr|zip|epub)$", re.I)
 # ------------------------------------------------------------------ files posted by hand
 async def on_post(bot, message) -> None:
     """A new post in a channel the bot is in."""
-    document = message.document
-    if document is None or not COMIC.search(document.file_name or ""):
-        return
     chat = message.chat.id
     await asyncio.sleep(1.5)  # the bot's own posts are noted right after they are sent
     if (chat, message.id) in jobs.own_posts:
@@ -34,6 +33,13 @@ async def on_post(bot, message) -> None:
     try:
         owners = await db.chat_owners(chat)
         if not owners:
+            return
+        for uid in owners:
+            choice = await prefs.load(uid)
+            if choice["dump"] == chat:
+                await _collect_promo(uid, choice, message)  # anything posted in the dump channel can be a promo
+        document = message.document
+        if document is None or not COMIC.search(document.file_name or ""):
             return
         title, low, high = read_post(document.file_name, message.caption or "")
         if low is None:
@@ -45,9 +51,19 @@ async def on_post(bot, message) -> None:
                 if choice["auto"] and title:
                     await jobs.auto_post(uid, Manga("", "", title, ""), chapters, [message], choice)
             elif choice["listen"]:
-                await _by_hand(uid, chat, title, chapters, message)
+                await _by_hand(bot, uid, chat, title, chapters, message)
     except Exception:
         log.exception("could not read a post in %s", chat)
+
+
+async def _collect_promo(uid: int, choice: dict, message) -> None:
+    """Remember a dump-channel post as one of the user's promos (up to three), as KunalG932's bot does."""
+    promos = list(choice["promos"] or [])
+    source = [message.chat.id, message.id]
+    if source in promos or len(promos) >= 3:
+        return
+    await db.set_setting(uid, "promos", [*promos, source])
+    log.info("promo collected from dump channel %s for %s", message.chat.id, uid)
 
 
 def _chapters(low: float, high: float) -> List[Chapter]:
@@ -55,7 +71,7 @@ def _chapters(low: float, high: float) -> List[Chapter]:
     return [Chapter(f"Chapter {num(n)}", "", n) for n in sorted(numbers)[:1000]]
 
 
-async def _by_hand(uid: int, chat: int, title: str, chapters: List[Chapter], message) -> None:
+async def _by_hand(bot, uid: int, chat: int, title: str, chapters: List[Chapter], message) -> None:
     """Take a chapter off the list of the manga that is followed there, and tell the update channel."""
     rows = [r for r in await db.chat_tracks(chat) if r["user_id"] == uid]
     wanted = norm_title(title)
@@ -72,6 +88,15 @@ async def _by_hand(uid: int, chat: int, title: str, chapters: List[Chapter], mes
         return
     await jobs.mark_tracks(chat, row["title"], fresh)
     jobs.posted_by_hand(uid, chat, Manga.load(row["manga"]), row["id"], fresh, getattr(message, "link", "") or "")
+    if config.LOG_CHAT and config.LOG_CHAT != chat:
+        try:
+            await ui.send(bot, config.LOG_CHAT, ui.head("⊕ Manual upload") + ui.kv([
+                ("Channel", esc(cut((await db.channel(chat) or {}).get("title") or str(chat), 60))),
+                ("Manga", esc(cut(row["title"], 80))),
+                ("Chapters", ", ".join(c.label for c in fresh[:20])),
+                ("For user", f"<code>{uid}</code>")]))
+        except RPCError as exc:
+            log.info("manual upload log: %s", exc)
 
 
 # ------------------------------------------------------------------ tools

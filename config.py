@@ -67,19 +67,24 @@ API_ID = _int("API_ID")
 API_HASH = _text("API_HASH")
 BOT_TOKEN = _text("BOT_TOKEN")
 
-OWNERS = _ids("OWNER_ID")
+OWNERS = _ids("OWNER_ID", "OWNER")  # Manhwa-Bot called it OWNER
 ADMINS = _ids("ADMINS")
 OWNER_SHELL = _flag("OWNER_SHELL", default=True)
 
 DATA_DIR = Path(_text("DATA_DIR", default=str(ROOT / "data"))).expanduser()
-DATABASE_URL = _text("DATABASE_URL", "DB_URL")
+DATABASE_URL = _text("DATABASE_URL", "DB_URL", "MONGO_DB_URI")  # a Mongo address gets a clear refusal in db.py
 
 LOG_CHAT = chat_ref(_text("LOG_GROUP", "LOG_CHANNEL")) if _text("LOG_GROUP", "LOG_CHANNEL") else None
+# Manhwa-Bot's channels: a copy of every file goes to CONSTANT_DUMP_CHANNEL, and the bot
+# announces itself in UPDATE_CHANNEL on start. Both are the operator's own choice.
+CONSTANT_DUMP = chat_ref(_text("CONSTANT_DUMP_CHANNEL")) if _text("CONSTANT_DUMP_CHANNEL") else None
+UPDATE_CHANNEL = chat_ref(_text("UPDATE_CHANNEL")) if _text("UPDATE_CHANNEL") else None
 FSUB = [ref for ref in map(chat_ref, _text("FSUB_CHANNELS", "FORCE_SUB_CHANNEL").replace(",", " ").split()) if ref]
+FSUB_TEXT = _text("FORCE_SUB_TEXT")  # Manhwa-Bot let the owner word the join page
 PRIVATE = _flag("PRIVATE_MODE", "IS_PRIVATE")
 
 # Link shortener: address with {} where the link goes, e.g. https://site.com/api?api=KEY&url={}
-SHORTENER = _text("SHORTENER_API")
+SHORTENER = _text("SHORTENER_API", "SHORTENER")
 TOKEN_HOURS = _int("TOKEN_HOURS", "DURATION", default=20)
 
 WORKERS = max(1, _int("WORKERS", default=3))

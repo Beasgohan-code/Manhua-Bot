@@ -361,7 +361,7 @@ async def _process(task: Task) -> None:
         "channel": (channel or {}).get("title", ""),
         "channel_url": _channel_url(channel),
         "link": task.chapters[0].url if task.chapters[0].url.startswith("http") else task.manga.url,
-        "quality": prefs.QUALITY.get(choice["quality"], ""),
+        "quality": prefs.quality_name(choice["quality"]),
     }
     kinds = ["pdf", "cbz"] if choice["format"] == "both" else [choice["format"]]
     pictures = {name: await db.pic(prefs.pic_key(task.uid, name)) for name in prefs.PICTURES}
@@ -607,6 +607,13 @@ async def _deliver(task: Task, ready: List[Ready], choice: dict, values: dict, c
         if batch:
             batch.size += item.size
         sent.append(message)
+        if config.CONSTANT_DUMP and config.CONSTANT_DUMP != chat:
+            try:
+                copy = await calm(bot.copy_message, config.CONSTANT_DUMP, chat, message.id)
+                if copy:
+                    own_posts[(config.CONSTANT_DUMP, copy.id)] = time.monotonic()
+            except RPCError as exc:
+                log.info("constant dump: %s", exc)
     return sent
 
 
@@ -729,20 +736,61 @@ async def _finish_run(flow: Tuple[int, int, str]) -> None:
     await announce(run, choice, options)
 
 
+def _promo_limit(value: Any) -> int:
+    """How many old promo posts to delete: True = all, False = none, a number = that many."""
+    if value is True:
+        return 99
+    if value is False or value is None:
+        return 0
+    try:
+        return max(0, min(10, int(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
 async def _extras(run: Run, choice: dict) -> None:
     await _copy(run.chat, choice["sticker"])
     await _copy(run.chat, choice["after"])
-    if choice["promos"]:
-        key = f"promo:{run.uid}:{run.chat}"
-        old = db.get(key) or []
-        fresh = [i for i in [await _copy(run.chat, source) for source in choice["promos"]] if i]
-        if old and fresh and choice["promo_clean"]:
+    if not choice["promos"]:
+        return
+    key = f"promo:{run.uid}:{run.chat}"
+    old = list(db.get(key) or [])
+    fresh = [i for i in [await _copy(run.chat, source) for source in choice["promos"]] if i]
+    remaining = old
+    limit = _promo_limit(choice.get("promo_clean"))
+    if old and fresh and limit:
+        victims = old[-limit:]
+        deletable, skipped = await _deletable(run.chat, victims)
+        if deletable:
             try:
-                await bot.delete_messages(run.chat, old)
+                await bot.delete_messages(run.chat, deletable)
             except RPCError as exc:
                 log.info("old promos in %s: %s", run.chat, exc)
-        if fresh:
-            await db.put(key, fresh)
+                deletable = []
+        remaining = [i for i in old if i not in victims] + skipped
+    if fresh:
+        await db.put(key, remaining + fresh)
+
+
+async def _deletable(chat: int, ids: List[int]) -> Tuple[List[int], List[int]]:
+    """Promo copies that may be deleted. File posts are kept, as in the source bots."""
+    try:
+        posts = await bot.get_messages(chat, ids)
+    except RPCError:
+        return list(ids), []
+    if posts is None:
+        return [], []
+    posts = posts if isinstance(posts, list) else [posts]
+    deletable, skipped = [], []
+    wanted = set(ids)
+    for post in posts:
+        if post is None or getattr(post, "empty", False) or post.id not in wanted:
+            continue
+        if getattr(post, "document", None) or getattr(post, "video", None) or getattr(post, "audio", None):
+            skipped.append(post.id)
+        else:
+            deletable.append(post.id)
+    return deletable, skipped
 
 
 def news_buttons(text: str, values: dict) -> Optional[InlineKeyboardMarkup]:

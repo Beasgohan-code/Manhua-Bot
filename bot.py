@@ -59,6 +59,14 @@ async def amain(bot) -> None:
 
     restored = await jobs.start(bot)
     watch.start()
+    if config.UPDATE_CHANNEL:
+        try:
+            await ui.send(bot, config.UPDATE_CHANNEL,
+                          ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
+                              "Manga, manhwa and manhua — search, download and follow new chapters here."),
+                          ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+        except Exception:
+            log.exception("could not announce in the update channel")
     log.info("ready: @%s, %s sites, %s scrapers%s", bot.me.username, len(engine.SITES),
              engine.scraper_count(), f", {restored} queued jobs brought back" if restored else "")
 

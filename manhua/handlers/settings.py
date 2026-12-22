@@ -27,7 +27,8 @@ LENGTHS = {0: "Full", 40: "40", 60: "60", 80: "80"}
 EVERY = {0: "Fast", 30: "30 min", 60: "1 h", 180: "3 h", 360: "6 h", 720: "12 h", 1440: "1 day"}
 CHOICES: Dict[str, dict] = {"format": prefs.FORMATS, "quality": prefs.QUALITY, "merge": MERGES, "pad": PADS,
                             "name_len": LENGTHS, "thumb": prefs.THUMBS, "every": EVERY}
-TOGGLES = ("mark", "adult", "watch", "classic", "auto", "listen", "promo_clean")
+TOGGLES = ("mark", "adult", "watch", "classic", "auto", "listen")
+PROMO_LADDER = (99, 3, 2, 1, 0)  # 99 = delete all  (stored as True)
 MESSAGES = {"before": "Post before the files", "after": "Post after the files", "sticker": "Sticker after the files",
             "news_sticker": "Sticker after the news"}
 _acting: Dict[int, int] = {}  # owner -> the user whose settings are open (/usettings)
@@ -50,6 +51,11 @@ async def _head(target, title: str) -> str:
         text += ui.note(f"👤 These are the settings of <b>{esc(row['name'] or uid)}</b> (<code>{uid}</code>). "
                         "Send /settings to get back to your own.")
     return text
+
+
+def _pick_rows(key: str, now: Any, page: str, per: int = 5) -> List[List]:
+    buttons = _pick(key, now, page)
+    return [buttons[i:i + per] for i in range(0, len(buttons), per)]
 
 
 def _pick(key: str, now: Any, page: str, names: Optional[dict] = None, title: str = "") -> List:
@@ -83,7 +89,7 @@ async def _main(bot, target, uid, choice):
     names = {r["chat_id"]: r["title"] for r in await db.user_channels(uid)}
     merge = choice["merge"]
     text = await _head(target, "⚙️ Settings") + ui.kv([
-        ("Files", f"{prefs.FORMATS[choice['format']]}, {prefs.QUALITY[choice['quality']].lower()} quality, "
+        ("Files", f"{prefs.FORMATS[choice['format']]}, {prefs.quality_name(choice['quality']).lower()} quality, "
                   f"{merge} chapter{'s' * (merge != 1)} each"),
         ("Names", "your own" if choice["name"] or choice["caption"] else "standard"),
         ("Pictures", ", ".join(pictures) or "none"),
@@ -102,14 +108,14 @@ async def _main(bot, target, uid, choice):
 async def _files(bot, target, uid, choice):
     text = await _head(target, "📄 Files") + ui.kv([
         ("Format", prefs.FORMATS[choice["format"]]),
-        ("Quality", prefs.QUALITY[choice["quality"]] + (" (as on the site)" if not choice["quality"] else "")),
+        ("Quality", prefs.quality_name(choice["quality"]) + (" (as on the site)" if not choice["quality"] else "")),
         ("Chapters per file", choice["merge"]),
         ("Preview", prefs.THUMBS[choice["thumb"]]),
         ("PDF password", f"<code>{esc(choice['password'])}</code>" if choice["password"] else "none"),
     ]) + ui.note("Original quality keeps the site's pictures untouched. Lower ones make smaller files.")
     await ui.show(bot, target, text, ui.kb(
         _pick("format", choice["format"], "files"),
-        _pick("quality", choice["quality"], "files"),
+        *_pick_rows("quality", choice["quality"], "files"),
         _pick("merge", choice["merge"], "files"),
         *ui.rows(_pick("thumb", choice["thumb"], "files", title="🖼 "), 3),
         [ui.btn("PDF password", "sa:password:files", "🔑"),
@@ -143,6 +149,14 @@ async def _names(bot, target, uid, choice):
         [choice["name"] and ui.btn("Standard name", "sd:name:names", "♻️"),
          choice["caption"] and ui.btn("Standard caption", "sd:caption:names", "♻️")],
         [ui.btn(*BACK)]))
+
+
+def _promo_word(value) -> str:
+    """How many old promo posts go away with each new chapter."""
+    from ..jobs import _promo_limit
+
+    limit = _promo_limit(value)
+    return "all" if limit > 1 and value is True else str(limit)
 
 
 def _shown(html: str) -> str:
@@ -190,7 +204,9 @@ async def _post(bot, target, uid, choice):
         [_switch("Automatic copies", "auto", choice["auto"], "post")],
         [_switch("Count files posted by hand", "listen", choice["listen"], "post")],
         [ui.btn("Before", "sm:before", "⬆️"), ui.btn("After", "sm:after", "⬇️"), ui.btn("Sticker", "sm:sticker", "🎴")],
-        [ui.btn("Promo posts", "sm:promos", "📌"), _switch("Delete old promos", "promo_clean", choice["promo_clean"], "post")],
+        [ui.btn("Promo posts", "sm:promos", "📌")],
+        [ui.btn("−", "prc:-1:post", "🗑"), ui.btn(f"Delete old promos: {_promo_word(choice['promo_clean'])}", "noop"),
+         ui.btn("+", "prc:1:post", "🗑")],
         [ui.btn(*BACK)]))
 
 
@@ -270,6 +286,22 @@ async def toggle(bot, query, key, page):
         return await ask_picture(bot, query, "mark")
     await db.set_setting(uid, key, not choice[key])
     await _changed(uid, key)
+    await menu(bot, query, page)
+
+
+@button("prc")
+async def promo_step(bot, query, step, page):
+    """Step through how many old promo posts are deleted (all / 3 / 2 / 1 / none)."""
+    from ..jobs import _promo_limit
+
+    uid = who(query)
+    now = _promo_limit((await prefs.load(uid))["promo_clean"])
+    ladder = list(PROMO_LADDER)
+    if now not in ladder:
+        now = min(ladder, key=lambda n: abs(n - now))
+    move = min(len(ladder) - 1, max(0, ladder.index(now) + (1 if step == "-1" else -1)))
+    value = ladder[move]
+    await db.set_setting(uid, "promo_clean", True if value == 99 else value)
     await menu(bot, query, page)
 
 
@@ -372,7 +404,8 @@ async def ask_picture(bot, query, name):
             await db.set_setting(uid, "thumb", "own")
         await menu(bot, message, "pics")
 
-    hint = "Send it as a <b>file</b> to keep the clear background." if name == "mark" else "Send it as a photo or file."
+    hint = ("Send it as a <b>file</b> to keep the clear background, or paste an image link." if name == "mark"
+            else "Send it as a photo or file, or paste an image link (https://…) or base64 data.")
     await ask(bot, query, await _head(query, f"🖼 {prefs.PICTURES[name]}") + ui.note(hint), answer, "s:pics")
 
 
@@ -594,6 +627,8 @@ def _fits(uid: int, key: str, value: Any, mine: set) -> bool:
         return value in CHOICES[key]
     if key in TOGGLES:
         return isinstance(value, bool)
+    if key == "promo_clean":
+        return value in (True, False) or (isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10)
     if key in ASK:
         return isinstance(value, str) and not _wrong(key, value)
     if key == "langs":

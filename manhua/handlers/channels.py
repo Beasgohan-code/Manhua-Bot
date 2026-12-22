@@ -164,14 +164,25 @@ async def channel_page(bot, query, chat):
     choice = await prefs.load(query.from_user.id)
     followed = [t for t in await db.chat_tracks(row["chat_id"]) if t["user_id"] == query.from_user.id]
     where = jobs.post_link(row, 1) if not row["username"] else f"https://t.me/{row['username']}"
-    await ui.show(bot, query, ui.head(f"📢 {esc(row['title'])}") + ui.kv([
+    members = bio = invite = None
+    try:
+        full = await bot.get_chat(row["chat_id"])
+        members = getattr(full, "members_count", None)
+        bio = getattr(full, "bio", None)
+        invite = getattr(full, "invite_link", None)
+    except RPCError:
+        pass
+    await ui.show(bot, query, ui.head(f"📢 {esc(row['title']) or row['chat_id']}") + ui.kv([
         ("ID", f"<code>{row['chat_id']}</code>"),
         ("Name", f"@{esc(row['username'])}" if row["username"] else "private"),
+        ("Subscribers", f"{members:,}" if isinstance(members, int) else None),
+        ("Bio", esc(cut(bio, 120)) if bio else None),
         ("Manga", len(followed)),
         ("Used as", "Update channel" if choice["news"] == row["chat_id"] else
          "Dump channel" if choice["dump"] == row["chat_id"] else None),
     ]), ui.kb(
         [followed and ui.btn("Manga here", f"l:1::{chat}", "🔔", "blue"), ui.btn("Open", url=where, icon="🔗")],
+        [invite and ui.btn("Copy invite link", copy_text=invite, icon="🔗")],
         [ui.btn("Remove", f"cr:{chat}", "🗑", "red"), ui.btn("Back", "ch", "🔙")]))
 
 

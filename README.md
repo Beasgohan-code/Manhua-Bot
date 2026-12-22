@@ -12,17 +12,20 @@ tables, expandable quotes and premium-emoji buttons.
 
 - **Search** every site at once with live results, or one site at a time; English and Spanish
   sites, 18+ sites behind a setting. Paste a manga or chapter link to open it directly.
+  Pictures can also be given as an image link or base64, not only as an upload.
 - **Download** one chapter, a page, a number range or everything — merged how you like
-  (10 chapters per file, 50, …), as PDF or CBZ, original quality or smaller. Files are cached
+  (10 chapters per file, 50, …), as PDF or CBZ, original quality or any step from 95% down to 25%. Files are cached
   and sent again instantly. A queue with premium priority keeps long downloads fair, and a
   job survives a restart.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
   when the main one fails or a page is missing. Per-manga options override your settings.
 - **Channels:** add channels/groups with Telegram's own chooser (the bot becomes admin in
-  the same step). Files posted by hand in a followed channel count as posted — no duplicates.
-  A dump channel gets copies of everything; files dropped there are forwarded to the channel
-  named after the manga. `/replace`, `/cbroadcast` and `/refresh` included.
+  the same step). Files posted by hand in a followed channel count as posted — no duplicates
+  (and the manual upload is logged). A dump channel gets copies of everything; anything you
+  post there can become one of your three promo posts, and old promos are cleaned up by a
+  count you choose. Files dropped there are forwarded to the channel named after the manga.
+  `/replace`, `/cbroadcast` and `/refresh` included.
 - **Your design:** file names and captions are templates (`{manga}`, `{num}`, `{link}`, …),
   your own first/last pages, watermark, preview picture, before/after posts, promos,
   update-channel messages with buttons — everything editable in `/settings`.

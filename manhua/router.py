@@ -111,7 +111,7 @@ async def gate(bot, target, entry: Entry) -> bool:
 
 async def join_page(bot, target, missing: List[Tuple[str, str]]) -> None:
     text = ui.head("🔒 One step first") + ui.note(
-        "Join " + ("this channel" if len(missing) == 1 else f"these {len(missing)} channels")
+        config.FSUB_TEXT or "Join " + ("this channel" if len(missing) == 1 else f"these {len(missing)} channels")
         + " to use the bot, then press the green button.")
     await ui.show(bot, target, text, ui.kb(
         *ui.rows([ui.btn(name[:30], url=link, icon="📢") for name, link in missing], 2),
