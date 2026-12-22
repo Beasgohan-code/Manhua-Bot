@@ -47,11 +47,21 @@ class WeebCentralWebs(Scraper):
       bs = BeautifulSoup(content.text, "html.parser")
       cards = bs.find_all("a")
       for card in cards:
-        data = {}
-        data['url'] = card.get('href').strip()
-        data['poster'] = card.findNext("img")['src'].strip()
-        data['title'] = card.findNext("div").findNext("div").text.strip()
-        results.append(data)
+        try:
+          href = (card.get('href') or '').strip()
+          img = card.find("img")
+          title_div = card.find("div")
+          inner_div = title_div.find("div") if title_div else None
+          title = inner_div.text.strip() if inner_div else ''
+          if not href or not title:
+            continue
+          results.append({
+            'url': href,
+            'poster': (img.get('src') or '').strip() if img else '',
+            'title': title,
+          })
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data

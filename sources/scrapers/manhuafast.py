@@ -40,11 +40,18 @@ class ManhuaFastWebs(Scraper):
     cards = con.find_all("div", class_="row c-tabs-item__content")
     results = []
     for card in cards:
-      data = {}
-      data['url'] = card.find_next("a").get('href').strip()
-      data['poster'] = card.find_next("img").get('data-src').strip()
-      data['title'] = card.find_next('h3').text.strip()
-      results.append(data)
+      try:
+        link = card.find("a")
+        href = (link.get('href') or '').strip() if link else ''
+        heading = card.find('h3')
+        title = heading.text.strip() if heading else ''
+        if not href or not title:
+          continue
+        img = card.find("img")
+        poster = ((img.get('data-src') or img.get('src') or '').strip() if img else '')
+        results.append({'url': href, 'poster': poster, 'title': title})
+      except Exception:
+        continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data

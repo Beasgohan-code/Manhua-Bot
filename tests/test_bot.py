@@ -1184,3 +1184,44 @@ def test_check_site_classifies_silence(tmp_path, monkeypatch):
         assert not ok and "search finds nothing" in note
 
     run(tmp_path, body)
+
+
+def test_hardened_searches_survive_junk_cards():
+    """Regression (live /sites 'the site's page changed'): one malformed card
+    used to crash the whole search; find_next also bled into neighbouring cards."""
+    import asyncio as _asyncio
+
+    from sources.scrapers.demonicscans import DemonicScansWebs
+    from sources.scrapers.manhuafast import ManhuaFastWebs
+
+    junk_demonic = ("<a>no href at all</a>"
+                    "<a href='/manga/solo-leveling/'><img src='https://demonicscans.org/c.jpg'>"
+                    "<div><div>Solo Leveling</div></div></a>"
+                    "<a href='/manga/noimg/'><div><div>No Image Tale</div></div></a>")
+    junk_fast = ("<div class='tab-content-wrap'>"
+                 "<div class='row c-tabs-item__content'><h3>Missing Link</h3></div>"
+                 "<div class='row c-tabs-item__content'><a href='https://manhuafast.net/manga/solo/'>"
+                 "<img data-src='https://manhuafast.net/c.jpg'><h3>Solo Leveling</h3></a></div></div>")
+
+    async def body():
+        demonic = DemonicScansWebs()
+
+        async def fake_d(url, headers=None, **kw):
+            return junk_demonic
+
+        demonic.get = fake_d
+        found = await demonic.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling", "No Image Tale"]
+        assert found[1]["poster"] == ""
+
+        fast = ManhuaFastWebs()
+
+        async def fake_f(url, headers=None, **kw):
+            return junk_fast
+
+        fast.get = fake_f
+        found = await fast.search("solo")
+        assert len(found) == 1 and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("c.jpg")
+
+    _asyncio.run(body())

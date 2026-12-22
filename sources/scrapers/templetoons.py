@@ -21,14 +21,18 @@ class TempleToonsWebs(Scraper):
   async def search(self, query: str = ""):
     results = []
     mangas = await self.get(self.api_url, cs=True, rjson=True)
-    if mangas:
+    if isinstance(mangas, list):
       for card in mangas:
-        if query.lower() in card['title'].lower():
-          data = {}
-          data['title'] = card["title"]
-          data['poster'] = card['thumbnail']
-          data['url'] = f"https://templetoons.com/comic/{card['series_slug']}"
-          results.append(data)
+        try:
+          title = card.get('title') or ''
+          if query.lower() in title.lower():
+            results.append({
+              'title': title,
+              'poster': card.get('thumbnail') or '',
+              'url': f"https://templetoons.com/comic/{card.get('series_slug', '')}",
+            })
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data
@@ -45,7 +49,7 @@ class TempleToonsWebs(Scraper):
       except:
         status_matches = "N/A"
       genres = con.find(class_="flex flex-row flex-wrap gap-2 text-xs md:text-sm lg:text-normal mt-2")
-      if genres.find_next("p"):
+      if genres and genres.find_next("p"):
         genres = genres.find_all("p")
         genres = ", ".join([genre.text.strip() for genre in genres]) if genres else "N/A"
       else:

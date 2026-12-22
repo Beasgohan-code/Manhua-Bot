@@ -285,10 +285,6 @@ _OPTIONS = {
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 
 
-def scraper_count() -> int:
-    return len({name.split("/")[0] for site in SITES.values() for name in site.engines})
-
-
 def engine_count() -> int:
     """Every engine entry, counting site and language variants separately."""
     return len({name for site in SITES.values() for name in site.engines})

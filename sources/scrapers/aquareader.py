@@ -33,7 +33,7 @@ class AquaReaderWebs(Scraper):
       result_title = title_tag.get_text(strip=True)
       result_url = title_tag['href']
       img_tag = row.select_one(".tab-thumb img")
-      thumbnail = img_tag['src'] if img_tag else None
+      thumbnail = (img_tag.get('src') or img_tag.get('data-src')) if img_tag else None
       genres = [
           a.get_text(strip=True) for a in row.select("div.genres-content a")
       ]
@@ -70,8 +70,8 @@ class AquaReaderWebs(Scraper):
             break
       results['msg'] = DEAULT_MSG_FORMAT.format(
         title=results['title'],
-        status=status if status else results['status'],
-        genres=genres if genres else results['genres'],
+        status=status if status else results.get('status') or "N/A",
+        genres=genres if genres else results.get('genres') or "N/A",
         summary=summary[:200] if summary else "N/A",
         url=results['url']
       )

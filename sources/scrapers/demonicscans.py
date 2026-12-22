@@ -34,15 +34,26 @@ class DemonicScansWebs(Scraper):
     cards = bs.find_all("a")
     results = []
     for card in cards:
-      data = {}
-      data['url'] = urljoin(self.url, card.get('href').strip())
-      poster = card.find_next('img').get('src').strip()
-      parsed = urlparse(poster)
-      poster = quote(parsed.path)
-      poster = parsed._replace(path=poster).geturl()
-      data['poster'] = poster
-      data['title'] = card.find_next('div').find_next("div").text.strip()
-      results.append(data)
+      try:
+        href = (card.get('href') or '').strip()
+        if not href:
+          continue
+        data = {}
+        data['url'] = urljoin(self.url, href)
+        img = card.find('img')
+        poster = ((img.get('data-src') or img.get('src') or '').strip() if img else '')
+        if poster:
+          parsed = urlparse(poster)
+          data['poster'] = parsed._replace(path=quote(parsed.path)).geturl()
+        else:
+          data['poster'] = ''
+        title_div = card.find('div')
+        inner_div = title_div.find("div") if title_div else None
+        data['title'] = inner_div.text.strip() if inner_div else card.get_text(" ", strip=True)
+        if data['title']:
+          results.append(data)
+      except Exception:
+        continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data
