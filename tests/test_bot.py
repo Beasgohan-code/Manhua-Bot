@@ -775,7 +775,7 @@ def test_queue_page_shows_eta(tmp_path, monkeypatch):
     import time as clock
 
     from manhua import engine, jobs
-    from manhua.handlers import search as search_h
+    from manhua.handlers import downloads as search_h  # queue page lives there now
 
     async def body():
         bot = FakeBot()
@@ -1876,5 +1876,34 @@ def test_manga_page_has_share_button(tmp_path, monkeypatch):
         copies = [getattr(b.copy_text, "text", "") if getattr(b, "copy_text", None) else ""
                   for row in markup.inline_keyboard for b in row]
         assert any("start=m_" in c for c in copies)
+
+    run(tmp_path, body)
+
+
+def test_siblings_prefer_sites_that_answer(tmp_path, monkeypatch):
+    from manhua import db, engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        keys = [k for k in engine.SITES if k != "asura"][:2]
+        me = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/me", None, {})
+        down = engine.Manga(keys[0], "S:madara/x", "Solo Leveling", "https://x.example/down", None, {})
+        up = engine.Manga(keys[1], "S:madara/y", "Solo Leveling", "https://x.example/up", None, {})
+        assert len({me.id, down.id, up.id}) == 3
+        await db.put_refs({me.id: me.dump(), down.id: down.dump(), up.id: up.dump(),
+                           "qsib": {"q": "solo", "sites": None,
+                                    "groups": [[me.id, down.id, up.id]], "asked": 3}})
+        search_h._last[UID] = "qsib"
+        monkeypatch.setattr(engine.health, "is_down", lambda site: site == down.site)
+        others = await search_h.siblings(UID, me)
+        assert [m.id for m in others] == [up.id, down.id]  # answering site first, down site last
+
+        await search_h.other_sites(bot, query(f"o:{me.id}"), me.id)
+        text = bot.edits[-1][2]
+        assert "2 other sites have it too" in text
+        datas = [b.callback_data for row in bot.edits[-1][3].inline_keyboard for b in row if b.callback_data]
+        assert datas.index(f"m:{up.id}") < datas.index(f"m:{down.id}")
 
     run(tmp_path, body)

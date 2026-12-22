@@ -9,10 +9,11 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 
 ## Features
 
-- **Search** every site at once with live results, or one site at a time; English and Spanish
-  sites — or inline: type `@yourbot <title>` in any chat and tap a result to open it here.
-  sites, 18+ sites behind a setting. Paste a manga or chapter link to open it directly.
-  Pictures can also be given as an image link or base64, not only as an upload.
+- **Search** every site at once with live results (and how long it took), or one site at a
+  time; English and Spanish sites, 18+ behind a setting — or inline: type
+  `@yourbot <title>` in any chat and tap a result to open it here. `/random` opens a surprise
+  pick, and every manga page has a Share button. Paste a manga or chapter link to open it
+  directly. Pictures can also be given as an image link or base64, not only as an upload.
 - **Download** one chapter, a page, a number range or everything — merged how you like
   (10 chapters per file, 50, …), as PDF or CBZ, original quality or any step from 95% down to 25%. Files are cached
   and sent again instantly. A queue with premium priority keeps long downloads fair, and a
@@ -108,6 +109,6 @@ The tests run fully offline with a fake Telegram client.
 | `sources/`, `Webs/`, `plugins/`, `models/`, `tools/` | the site scrapers |
 | `keep_alive.py` | tiny web server that keeps the bot awake on sleeping hosts |
 | `richgram/` | vendored richgram (see the note in `requirements.txt`) |
-| `assets/` | premium emoji IDs and the start picture |
+| `assets/` | premium emoji IDs |
 | `tests/` | offline tests with a fake client |
 
