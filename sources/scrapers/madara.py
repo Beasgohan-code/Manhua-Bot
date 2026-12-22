@@ -19,7 +19,18 @@ def _clean(url: str) -> str:
 
 
 def _pic(img) -> str:
-    return (img.get("data-src") or img.get("src") or "").strip()
+    """The lazy-load attributes first (same priority as the other shared scrapers),
+    then a plain src, then the first srcset candidate."""
+    if img is None:
+        return ""
+    for attr in ("data-lazy-src", "data-src", "data-cfsrc", "data-original", "src"):
+        value = (img.get(attr) or "").strip()
+        if value:
+            return value
+    srcset = (img.get("srcset") or "").strip()
+    if srcset:
+        return srcset.split(",", 1)[0].strip().split(" ", 1)[0]
+    return ""
 
 
 class MadaraWebs(Scraper):

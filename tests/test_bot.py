@@ -947,7 +947,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 118
+    assert len(engine.SITES) == 177
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1154,7 +1154,7 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 118
+    assert len(engine.SITES) == 177
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1239,7 +1239,7 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 118
+    assert len(engine.SITES) == 177
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
 
@@ -1742,8 +1742,8 @@ def test_retarget_url_moves_series_to_current_domain():
 def test_adult_sites_added_and_wired():
     from manhua import engine
 
-    assert len(engine.SITES) == 118
-    assert len([s for s in engine.SITES.values() if s.adult]) == 29
+    assert len(engine.SITES) == 177
+    assert len([s for s in engine.SITES.values() if s.adult]) == 46
     for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
         assert engine.SITES[key].adult
     assert engine.SITES["mundomanhwa"].lang == "es"
@@ -1768,7 +1768,7 @@ def test_sources_updated_and_dead_sites_removed():
     # Old saved data naming a removed site shows the key instead of crashing.
     assert engine.site_name("comick") == "comick"
     assert engine.site_name("asura") == engine.SITES["asura"].name
-    assert engine.engine_count() == 131
+    assert engine.engine_count() == 190
 
 
 def test_theme_directory_and_param_overrides():
@@ -2039,3 +2039,30 @@ def test_startup_waits_out_telegram_flood_limit():
     botmod._run_guarded(start_once, sleep=waits.append)
     assert calls["n"] == 3
     assert waits == [130.0, 30.0]  # asked-for wait + margin, with a floor
+
+
+def test_index_batch_sites_wired():
+    # Sites mined from the Keiyoushi index (theme + domain verified there), on the shared scrapers.
+    from manhua import engine
+
+    for key in ("fastestmanga", "boratscans", "decadencescans", "gakamangas", "gdscans", "gourmetsupremacy", "hunlightcomics", "ksgroupscans", "lhtranslation", "linkmanga", "lovesjane", "mangaeclipse", "mangaowl", "mangareadorg", "mangasushi", "manhuahot", "manhwareads", "sleepytranslations", "tritinia", "kokomangas", "allporncomicio", "apcomics", "cartoonporn", "ero18x", "gedecomix", "mangaforfree", "manhwaden", "pornhwaz", "webtoonscan", "yaoiscan", "akazascans", "arenascan", "asterscans", "lagoonscans", "mangatrend", "rackus", "ragescans", "ravenscans", "scythescans", "violetmanga", "manhwa18tx", "houseofotakus", "kazokuden", "marmota", "monopolymanhua", "ragnarokscanlation", "doujinshell", "topcomicporno", "seraphicdeviltryes", "yurionline", "lectovela", "bokugents", "legionscans", "nekoproject", "rakuentranslations", "uchuujinmangas", "undertranslations", "asialotus", "bymichiby"):
+        assert key in engine.SITES, key
+        for name in engine.SITES[key].engines:
+            assert name in engine._OPTIONS, name
+    assert engine.SITES["kazokuden"].lang == "es"
+    assert engine.SITES["manhwa18tx"].adult
+    assert engine.SITES["yurionline"].adult
+    assert not engine.SITES["mangatrend"].adult
+    assert engine._OPTIONS["S:madara/decadencescans"]["base_url"] == "https://reader.decadencescans.com"
+
+
+def test_madara_picture_priority():
+    from bs4 import BeautifulSoup
+
+    from sources.scrapers.madara import _pic
+
+    lazy = BeautifulSoup('<img src="plain.jpg" data-src="lazy.jpg">', "html.parser")
+    assert _pic(lazy.img) == "lazy.jpg"
+    srcset = BeautifulSoup('<img srcset="small.jpg 300w, big.jpg 900w">', "html.parser")
+    assert _pic(srcset.img) == "small.jpg"
+    assert _pic(None) == ""
