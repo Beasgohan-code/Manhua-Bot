@@ -74,7 +74,7 @@ class ManhuaUSWebs(Scraper):
       if "genres" in results and results['genres'] not in [None, "None", ""]:
         genres_ = results.pop('genres')
       else:
-        genres_ = con.find_next(class_="genres-content")
+        genres_ = con.find_next(class_="genres-content") if con else None
         genres_ = ", ".join([g.text.strip() for g in genres_.find_all("a")]) if genres_ else "N/A"
       des = bs.find(class_="summary__content show-more").text.strip() if bs.find(class_="summary__content show-more") else "N/A"
       status_ = results.pop('status') if "status" in results and results['status'] not in [None, "None", ""] else "N/A"
@@ -90,7 +90,7 @@ class ManhuaUSWebs(Scraper):
         summary=des[:200] if des else "N/A",
         url=results['url'],
       )
-    chapters_container = bs.find(class_="listing-chapters_wrap cols-2 show-more")
+    chapters_container = bs.find(class_="listing-chapters_wrap cols-2 show-more") if bs else None
     chapters_list = []
     if chapters_container:
       cards = chapters_container.find_all("li")

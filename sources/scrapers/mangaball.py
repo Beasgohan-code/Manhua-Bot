@@ -287,7 +287,7 @@ class MangaBallWebs(Scraper):
     chapters_list = []
     if 'chapters' in data:
       try:
-        for card in data['chapters']:
+        for card in data.get('chapters', []):
           chapters_list.append({
             "title": card[0],
             "url": card[1],

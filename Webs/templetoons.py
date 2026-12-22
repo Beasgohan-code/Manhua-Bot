@@ -24,14 +24,17 @@ class TempleToonsWebs(Scraper):
   async def search(self, query: str = ""):
     results = []
     mangas = await self.get(self.api_url, cs=True, rjson=True)
-    if mangas:
+    if isinstance(mangas, list):
       for card in mangas:
-        if query.lower() in card['title'].lower():
+        if not isinstance(card, dict):
+          continue
+        title = card.get('title') or ''
+        if query.lower() in title.lower():
           data = {}
-          data['title'] = card["title"]
+          data['title'] = title
 
-          data['poster'] = card['thumbnail']
-          data['url'] = f"https://templetoons.com/comic/{card['series_slug']}"
+          data['poster'] = card.get('thumbnail') or ''
+          data['url'] = f"https://templetoons.com/comic/{card.get('series_slug', '')}"
 
           results.append(data)
 
@@ -39,6 +42,7 @@ class TempleToonsWebs(Scraper):
 
   async def get_chapters(self, data, page: int=1):
     results = data
+    results['chapters'] = []
 
     content = await self.get(results['url'], cs=True)
     bs = BeautifulSoup(content, "html.parser") if content else None
@@ -79,13 +83,14 @@ class TempleToonsWebs(Scraper):
   def iter_chapters(self, data, page: int=1):
     chapters_list = []
 
-    if data['chapters']:
+    if data.get('chapters'):
       for card in data['chapters']:
-        chapter_slug = card["href"].strip("/").split("/")[-1]
+        chapter_slug = (card.get("href") or "").strip("/").split("/")[-1]
         url = data['url'].split("/")[-1]
 
+        heading = card.find("h1", class_="text-sm md:text-normal")
         chapters_list.append({
-            "title": card.find("h1", class_="text-sm md:text-normal").text.strip(),
+            "title": heading.text.strip() if heading else "",
             "url": f"{self.url}/comic/{url}/{chapter_slug}",
             "manga_title": data['title'],
             "poster": data['poster'] if 'poster' in data else None,

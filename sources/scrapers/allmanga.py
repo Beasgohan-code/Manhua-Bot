@@ -215,7 +215,7 @@ class AllMangaWebs(Scraper):
       return results
   def iter_chapters(self, data, page: int = 1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters'):
       return []
     for chapters in data['chapters']:
       try:

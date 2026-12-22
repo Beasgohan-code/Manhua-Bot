@@ -80,8 +80,8 @@ class BatotoWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int = 1):
     chapters_list = []
-    if data['chapters']:
-      for card in data['chapters']:
+    if data.get('chapters', []):
+      for card in data.get('chapters', []):
         chapters_list.append({
             "title":
             card[0],

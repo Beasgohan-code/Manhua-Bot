@@ -27,15 +27,19 @@ class Manhwa18Webs(Scraper):
 
     container = bs.find('div', {'class': 'manga-lists'}) if bs else None
 
-    cards = container.find_all("div", {"class": "manga-item"}) if container else None
+    cards = container.find_all("div", {"class": "manga-item"}) if container else []
 
     results = []
     for card in cards:
       data = {}
-      data['url'] = urljoin(self.url, card.findNext("a").get("href"))
-      data['title'] = card.findNext("a").get("title")
+      anchor = card.findNext("a")
+      if not anchor or not anchor.get("href"):
+        continue
+      data['url'] = urljoin(self.url, anchor.get("href"))
+      data['title'] = anchor.get("title") or ""
 
-      data['poster'] = card.findNext("img").get("src")
+      image = card.findNext("img")
+      data['poster'] = image.get("src") if image else ""
       
       results.append(data)
 
@@ -50,7 +54,7 @@ class Manhwa18Webs(Scraper):
     container = bs.find(class_="genres-content") if bs else None
     geners = container.text.strip() if container else "N/A"
 
-    container = bs.find(class_="dsct")
+    container = bs.find(class_="dsct") if bs else None
     des = container.text.strip() if container else "N/A"
 
     results['msg'] = DEAULT_MSG_FORMAT.format(
@@ -60,11 +64,11 @@ class Manhwa18Webs(Scraper):
       summary=des[:400] if des else "N/A",
       url=results['url']
     )
-    _poster = bs.find(class_="summary_image")
+    _poster = bs.find(class_="summary_image") if bs else None
     if "poster" not in results:
       results['poster'] = _poster.findNext("img").get("src") if _poster else None
     
-    chapters = bs.find("ul", {"class": "row-content-chapter"})
+    chapters = bs.find("ul", {"class": "row-content-chapter"}) if bs else None
     chapters = chapters.find_all("li", {"class": "a-h"}) if chapters else []
 
     results['chapters'] = chapters

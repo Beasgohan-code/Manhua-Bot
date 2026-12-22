@@ -2097,3 +2097,91 @@ def test_premium_matches_whole_emoji_sequences():
         ui.emoji = old
     assert out.count("<tg-emoji") == 1
     assert 'emoji-id="5042225965518816316"' in out
+
+
+def test_every_engine_loads_and_plugins_match_the_contract():
+    import inspect
+
+    from manhua import engine
+
+    names = {e for s in engine.SITES.values() for e in s.engines}
+    assert len(names) == engine.engine_count()
+    for name in names:
+        eng = engine._load(name)  # every scraper imports and constructs offline
+        if name.startswith("P:"):
+            for meth in ("search", "iter_chapters", "set_pictures"):
+                fn = getattr(eng.scraper, meth, None)
+                assert callable(fn), (name, meth)
+                assert inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn), (name, meth)
+
+
+def test_webs_scrapers_survive_empty_pages():
+    # Every site scraper must answer "nothing found" on an empty page, never crash:
+    # a crash there surfaced as a failed search/chapter load for that site.
+    import asyncio
+    from types import SimpleNamespace
+
+    from manhua import engine
+
+    empty = "<html><head><title>x</title></head><body></body></html>"
+
+    class FakeSession:
+        def get(self, *a, **k):
+            return SimpleNamespace(status_code=200, text=empty, content=empty.encode(),
+                                   headers={}, json=lambda: {})
+
+        post = get
+        request = get
+
+    async def fake_answer(*a, **k):
+        return empty
+
+    async def body():
+        names = sorted({e for s in engine.SITES.values() for e in s.engines if e[:2] in ("S:", "W:")})
+        problems = []
+        for name in names:
+            eng = engine._load(name)
+            scraper = eng.scraper
+            saved = {a: scraper.__dict__[a] for a in ("session", "scraper", "client")
+                     if a in scraper.__dict__}
+            scraper.get = scraper.post = fake_answer
+            scraper.session = scraper.scraper = FakeSession()
+            site = next(s for s in engine.SITES.values() if name in s.engines)
+            manga = engine.Manga(site.key, name, "T", "https://example.com/manga/x/", None,
+                                 {"title": "T", "url": "https://example.com/manga/x/"})
+            chapter = engine.Chapter("C1", "https://example.com/manga/x/1/")
+            for label, coro in (("search", eng.search("x")), ("chapters", eng.chapters(manga)),
+                                ("pages", eng.pages(manga, chapter))):
+                try:
+                    await asyncio.wait_for(coro, 5)
+                except engine.SourceError:
+                    pass  # the engine's own "no answer from the site" is fine
+                except Exception as exc:
+                    problems.append(f"{name} {label}: {type(exc).__name__}: {exc}")
+            for attr in ("get", "post", "session", "scraper", "client"):
+                scraper.__dict__.pop(attr, None)
+            scraper.__dict__.update(saved)
+        assert not problems, "\n".join(problems[:20])
+
+    asyncio.run(body())
+
+
+def test_base_scraper_treats_non_json_as_no_answer(tmp_path):
+    # An HTML challenge page with a 200 status must come back as None for JSON
+    # callers, not raise (JSON scrapers then simply answer "nothing").
+    from types import SimpleNamespace
+
+    from sources.base.scraper import Scraper
+
+    class FakeSession:
+        def get(self, url, **kw):
+            return SimpleNamespace(status_code=200, text="<html>challenge</html>",
+                                   json=lambda: (_ for _ in ()).throw(ValueError("no json")))
+
+    async def body():
+        scraper = Scraper.__new__(Scraper)
+        scraper.session = scraper.scraper = FakeSession()
+        assert await scraper.get("https://x.example/api", rjson=True) is None
+        assert await scraper.get("https://x.example/page") == "<html>challenge</html>"
+
+    run(tmp_path, body)

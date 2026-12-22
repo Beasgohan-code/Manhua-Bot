@@ -41,7 +41,12 @@ class Scraper:
           continue
         break
       if response is not None and response.status_code == 200:
-        return response.json() if rjson else response.text
+        if rjson:
+          try:
+            return response.json()
+          except ValueError:
+            return None  # an HTML challenge/error page is not JSON; None means no answer
+        return response.text
       return None
   async def get(self, url, rjson=None, cs=None, timeout=30, *args, **kwargs):
       if 'timeout' not in kwargs:

@@ -96,7 +96,7 @@ class AtsumaruWebs(Scraper):
   def iter_chapters(self, data, page: int = 1):
     if "chapters" not in data:
       return []
-    return data['chapters'][(page - 1)*60:page*60] if page != 1 else data['chapters']
+    return data.get('chapters', [])[(page - 1)*60:page*60] if page != 1 else data.get('chapters', [])
   async def get_pictures(self, url, data=None):
     rdata = await self.get(url, rjson=True, headers=self.headers)
     if not rdata or "readChapter" not in rdata:

@@ -32,7 +32,7 @@ class FlameComicsWebs(Scraper):
       content = await self.get(url, rjson=True, headers=self.headers)
       results = []
       search_normalized = self.normalize(query)
-      if content:
+      if isinstance(content, list):
         for data in content:
           title_normalized = self.normalize(data["label"])
           if search_normalized in title_normalized:

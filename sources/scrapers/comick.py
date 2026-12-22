@@ -37,7 +37,7 @@ class ComickWebs(Scraper):
         "limit": 24
     }
     data = await self.get(url, params=params, rjson=True, headers=self.headers)
-    if not data:
+    if not isinstance(data, dict):
       return []
     items = data.get("result", {}).get("items", [])
     results = []
@@ -201,7 +201,7 @@ class ComickWebs(Scraper):
     manga_title = data.get('title', 'Unknown') if isinstance(data, dict) else 'Unknown'
     poster = data.get('poster') if isinstance(data, dict) else None
     chapters_list = []
-    for chapter in data['chapters']:
+    for chapter in data.get('chapters', []):
       try:
         if isinstance(chapter, list):
           if len(chapter) > 0:

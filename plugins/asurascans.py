@@ -10,7 +10,6 @@ from urllib.parse import urlparse, urljoin, quote, quote_plus
 from bs4 import BeautifulSoup 
 
 from plugins.client import MangaClient, MangaCard, MangaChapter, LastChapter
-import re
 
 
 

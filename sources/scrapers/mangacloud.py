@@ -21,7 +21,7 @@ class MangaCloudWebs(Scraper):
     url = f"{self.api_base}/search"
     payload = {"terms": query}
     data = await self.post(url, rjson=True, json=payload, headers=self.headers)
-    if not data:
+    if not isinstance(data, dict):
       return []
     results = []
     for result in data.get("data", [])[:8]:
@@ -43,7 +43,7 @@ class MangaCloudWebs(Scraper):
     manga_id = results['url'].rstrip('/').split('/')[-1]
     url = f"{self.api_base}/comic/{manga_id}"
     data = await self.get(url, rjson=True, headers=self.headers)
-    if data:
+    if isinstance(data, dict):
       info = data.get("data", {})
       description = info.get("description", "No description available")
       status = info.get("status", "Unknown")
@@ -70,9 +70,9 @@ class MangaCloudWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int=1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters', []):
       return []
-    for chapters in data['chapters']:
+    for chapters in data.get('chapters', []):
       try:
         chapters_list.append({
           "title": chapters[0],
@@ -94,7 +94,7 @@ class MangaCloudWebs(Scraper):
     api_url = f"{self.api_base}/chapter/{chapter_id}"
     data = await self.get(api_url, rjson=True, headers=self.headers)
     image_urls = []
-    if data:
+    if isinstance(data, dict):
       images = data.get("data", {}).get("images", [])
       for img in images:
         image_id = img.get("id")

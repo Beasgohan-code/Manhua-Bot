@@ -38,16 +38,21 @@ class ManhuaFastWebs(Scraper):
       try: mangas = await self.get(url, cs=True, headers=self.headers)
       except: return []
 
+    if not mangas:
+      return []
     bs = BeautifulSoup(mangas, "html.parser")
     con = bs.find(class_="tab-content-wrap")
-    cards = con.find_all("div", class_="row c-tabs-item__content")
+    cards = con.find_all("div", class_="row c-tabs-item__content") if con else []
     results = []
     for card in cards:
       data = {}
-      data['url'] = card.find_next("a").get('href').strip()
+      anchor = card.find_next("a")
+      data['url'] = anchor.get('href').strip() if anchor and anchor.get('href') else ""
       
-      data['poster'] = card.find_next("img").get('data-src').strip()
-      data['title'] = card.find_next('h3').text.strip()
+      image = card.find_next("img")
+      data['poster'] = image.get('data-src').strip() if image and image.get('data-src') else ""
+      heading = card.find_next('h3')
+      data['title'] = heading.text.strip() if heading else ""
 
       results.append(data)
     
@@ -60,7 +65,7 @@ class ManhuaFastWebs(Scraper):
       bs = BeautifulSoup(content, "html.parser")
       con = bs.find(class_="summary_content_wrap")
       
-      generes = con.find_next(class_="genres-content")
+      generes = con.find_next(class_="genres-content") if con else None
       generes = ", ".join([g.text.strip() for g in generes.find_all("a")]) if generes else "N/A"
       
       des = bs.find(class_="summary__content show-more").text.strip() if bs.find(class_="summary__content show-more") else "N/A"
@@ -104,14 +109,19 @@ class ManhuaFastWebs(Scraper):
 
   async def get_pictures(self, url, data=None):
     response = await self.get(url, headers=self.headers)
+    if not response:
+      return []
     bs = BeautifulSoup(response, "html.parser")
 
     div_tags = bs.find(class_="reading-content")
-    imgs_tags = div_tags.find_all(class_="page-break no-gaps")
+    imgs_tags = div_tags.find_all(class_="page-break no-gaps") if div_tags else []
     
     image_links = []
     for img in imgs_tags:
-      image_url = img.find_next('img').get('data-src').strip()
+      tag = img.find_next('img')
+      if not tag or not tag.get('data-src'):
+        continue
+      image_url = tag.get('data-src').strip()
       image_url = image_url.replace('https:///', 'https://')
       image_links.append(image_url)
     

@@ -48,7 +48,7 @@ class TempleToonsWebs(Scraper):
         status_matches = next((re.findall(pattern, status.text)[0] for status in status_container if re.findall(pattern, status.text)), "N/A")
       except:
         status_matches = "N/A"
-      genres = con.find(class_="flex flex-row flex-wrap gap-2 text-xs md:text-sm lg:text-normal mt-2")
+      genres = con.find(class_="flex flex-row flex-wrap gap-2 text-xs md:text-sm lg:text-normal mt-2") if con else None
       if genres and genres.find_next("p"):
         genres = genres.find_all("p")
         genres = ", ".join([genre.text.strip() for genre in genres]) if genres else "N/A"

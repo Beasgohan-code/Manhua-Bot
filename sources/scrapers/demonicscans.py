@@ -88,7 +88,7 @@ class DemonicScansWebs(Scraper):
     chapters_list = []
     if not data or 'chapters' not in data:
       return []
-    for card in data['chapters']:
+    for card in data.get('chapters', []):
       if hasattr(card, 'get') and callable(card.get) and hasattr(card, 'find_all'):
         href = card.get("href", "")
         titles = href.split("=")[-1]

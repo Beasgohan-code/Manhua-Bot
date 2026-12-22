@@ -64,10 +64,10 @@ class ManhaDNAWebs(Scraper):
         except:
           pass
       con = bs.find(class_="post-content")
-      genres_ = con.find_next(class_="genres-content")
+      genres_ = con.find_next(class_="genres-content") if con else None
       genres_ = ", ".join([g.text.strip() for g in genres_.find_all("a")]) if genres_ else "N/A"
       des = bs.find(class_="dsct").text.strip() if bs.find(class_="dsct") else "N/A"
-      status_ = con.find_next(class_="post-status")
+      status_ = con.find_next(class_="post-status") if con else None
       status_ = next(
         (
           tag_.find_next("div").text.strip()
@@ -83,7 +83,7 @@ class ManhaDNAWebs(Scraper):
         summary=des[:200] if des else "N/A",
         url=results['url'],
       )
-    chapters = bs.find("ul", class_="row-content-chapter")
+    chapters = bs.find("ul", class_="row-content-chapter") if bs else None
     chapters = chapters.find_all("li") if chapters else None
     chapters_list = []
     if chapters:

@@ -182,4 +182,4 @@ class MangaSeeClient(MangaClient):
         not_updated = [lc.url for lc in last_chapters if
                        not updates.get(lc.url) or updates.get(lc.url) == lc.chapter_url]
 
-        return updated, not_update
+        return updated, not_updated

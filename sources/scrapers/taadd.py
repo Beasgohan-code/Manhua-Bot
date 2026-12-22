@@ -135,6 +135,10 @@ class TaaddWebs(Scraper):
           results['chapters'].append((f"Chapter {num}", ch_url))
         else:
           results['chapters'].append((ch_title, ch_url))
+      if results.get('title') and results.get('url'):
+        results['msg'] = DEAULT_MSG_FORMAT.format(
+          title=results['title'], status=status or "N/A", genres=genres,
+          summary="N/A", url=results['url'])
     except Exception as e:
       logger.error(f"ManhuaTop Chapters Error: {e}")
     return results

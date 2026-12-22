@@ -56,10 +56,15 @@ class WeebCentralWebs(Scraper):
       cards = bs.find_all("a")
       for card in cards:
         data = {}
+        if not card.get('href'):
+          continue
         data['url'] = card.get('href').strip()
         
-        data['poster'] = card.findNext("img")['src'].strip()
-        data['title'] = card.findNext("div").findNext("div").text.strip()
+        image = card.findNext("img")
+        data['poster'] = image.get("src").strip() if image and image.get("src") else ""
+        heading = card.findNext("div")
+        heading = heading.findNext("div") if heading else None
+        data['title'] = heading.text.strip() if heading else ""
         
         results.append(data)
 
