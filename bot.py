@@ -54,6 +54,13 @@ def wire(bot) -> None:
 
 
 async def amain(bot) -> None:
+    """bot.run(coro) only runs the coroutine and does no client operations,
+    so the client has to be started here (wzgram's documented pattern)."""
+    async with bot:
+        await _run(bot)
+
+
+async def _run(bot) -> None:
     await db.open()
     ui.emoji.load()
     wire(bot)

@@ -41,6 +41,14 @@ class FakeBot:
         self.chats = {}
         self._next = 1000
 
+    async def __aenter__(self):
+        self.started = True
+        return self
+
+    async def __aexit__(self, *exc):
+        self.started = False
+        return False
+
     def _msg(self, chat_id, text=""):
         self._next += 1
         return SN(id=self._next, chat=SN(id=chat_id, type=ChatType.PRIVATE if chat_id > 0 else ChatType.CHANNEL),
@@ -814,3 +822,23 @@ def test_new_madara_sites_wired():
     assert len(engine.SITES) == 69
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
+
+
+def test_amain_starts_client_before_running(tmp_path, monkeypatch):
+    """Regression: wzgram's bot.run(coro) does not start the client, so amain
+    must enter `async with bot` before the startup body touches the API
+    (live crash on Render: 'Client has not been started yet', bot.me is None)."""
+    async def body():
+        import bot as botmod
+
+        seen = {}
+
+        async def fake_run(client):
+            seen["started"] = getattr(client, "started", False)
+
+        monkeypatch.setattr(botmod, "_run", fake_run)
+        client = FakeBot()
+        await botmod.amain(client)
+        assert seen["started"] is True
+        assert client.started is False  # and stopped again on the way out
+    run(tmp_path, body)
