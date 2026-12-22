@@ -17,6 +17,30 @@ from ..text import duration, esc
 PARTY = 5046509860389126442  # message effect: confetti
 STARTED = int(time.time())  # the start page shows how long the bot has been up
 
+# Help sections always appear in this order, whatever order the handlers loaded in.
+SECTION_ORDER = ("Reading", "Following", "Channels", "Account", "Admin", "Owner")
+SECTION_ICONS = {"Reading": "🔍", "Following": "🔔", "Channels": "📢",
+                 "Account": "👤", "Admin": "🛠", "Owner": "👑"}
+
+
+def ordered_sections(sections: dict) -> list:
+    """Help sections in their fixed order; unknown ones last, alphabetically."""
+    rank = {name: index for index, name in enumerate(SECTION_ORDER)}
+    return sorted(sections.items(), key=lambda item: (rank.get(item[0], len(rank)), item[0]))
+
+
+def home_keyboard():
+    """The start page buttons: one ordered grid, support and updates paired at the end."""
+    updates = ui.channel_url(config.UPDATE_CHANNEL)
+    return ui.kb(
+        [ui.btn("Search", "find", "🔍", "blue")],
+        [ui.btn("My manga", "l:1", "🔔"), ui.btn("Queue", "queue", "📋")],
+        [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
+        [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
+        [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬"),
+         updates and ui.btn("Updates", url=updates, icon="📣")],
+    )
+
 
 def person(user) -> str:
     """A name that opens the user's profile. Rich messages do not support links by user ID."""
@@ -65,19 +89,13 @@ async def home(bot, target, *_):
           f"I look for it on <b>{len(engine.SITES)} sites</b> at once.</p>"
         + ui.table(None, [
             ("🔍 <b>Search</b>", "Type a title or paste a link"),
-            ("📥 <b>Download</b>", "PDF or CBZ, one chapter or all"),
             ("🔔 <b>Follow</b>", "New chapters come to you"),
+            ("📥 <b>Download</b>", "PDF or CBZ, one chapter or all"),
             ("📢 <b>Auto-post</b>", "Your channels, your design"),
         ])
     )
     picture = config.START_PIC if Path(config.START_PIC).exists() else None
-    await ui.show(bot, target, text, ui.kb(
-        [ui.btn("Search", "find", "🔍", "blue")],
-        [ui.btn("My manga", "l:1", "🔔"), ui.btn("Queue", "queue", "📋")],
-        [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
-        [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
-        [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬")],
-    ), picture)
+    await ui.show(bot, target, text, home_keyboard(), picture)
 
 
 @button("joined", free=True)
@@ -100,8 +118,10 @@ async def help_page(bot, target, *_):
             sections.setdefault(entry.section, []).append((f"/{name}", esc(entry.about)))
     text = ui.head("❓ Help") + ui.note(
         "Send a title to search, or paste the link of a manga or chapter. Everything else is on buttons.")
-    for index, (title, rows) in enumerate(sections.items()):
-        text += ui.details(f"<b>{esc(title)}</b>", ui.table(None, rows), index == 0)
+    for index, (title, rows) in enumerate(ordered_sections(sections)):
+        icon = SECTION_ICONS.get(title, "")
+        label = f"{icon} <b>{esc(title)}</b>" if icon else f"<b>{esc(title)}</b>"
+        text += ui.details(label, ui.table(None, sorted(rows)), index == 0)
     if await prefs.is_admin(uid):
         text += ui.foot("Admin commands are only shown to admins.")
     await ui.show(bot, target, text, ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))

@@ -1426,3 +1426,39 @@ def test_searches_survive_junk_cards_round_two():
         assert pages == ["https://manhuafast.net/1.jpg", "https://manhuafast.net/2.jpg"]
 
     _asyncio.run(body())
+
+
+def test_support_and_updates_are_chisa_by_default():
+    import config
+    from manhua import ui
+
+    assert config.SUPPORT == "https://t.me/ChisaSupport"
+    assert config.UPDATE_CHANNEL == "ChisaUpdates"
+    assert ui.channel_url(config.UPDATE_CHANNEL) == "https://t.me/ChisaUpdates"
+    assert ui.channel_url("@ChisaUpdates") == "https://t.me/ChisaUpdates"
+    assert ui.channel_url("https://t.me/ChisaUpdates/") == "https://t.me/ChisaUpdates"
+    assert ui.channel_url(-100123) is None
+    assert ui.channel_url(None) is None
+    assert ui.channel_url("") is None
+
+
+def test_home_keyboard_is_an_ordered_grid_with_both_channels():
+    from manhua.handlers.start import home_keyboard
+
+    markup = home_keyboard()
+    assert markup is not None
+    grid = [[(b.text, b.url, b.callback_data) for b in row] for row in markup.inline_keyboard]
+    flat = [item for row in grid for item in row]
+    urls = {url for _, url, _ in flat if url}
+    assert "https://t.me/ChisaSupport" in urls
+    assert "https://t.me/ChisaUpdates" in urls
+    assert all(len(row) <= 2 for row in grid)  # a grid, not a sea
+    assert [data for _, _, data in flat if data] == ["find", "l:1", "queue", "ch", "s", "plan", "help"]
+
+
+def test_help_sections_have_a_fixed_order():
+    from manhua.handlers.start import ordered_sections
+
+    sections = {"Owner": [1], "Reading": [2], "Admin": [3], "Account": [4], "Zoo": [5], "Following": [6]}
+    assert [name for name, _ in ordered_sections(sections)] == [
+        "Reading", "Following", "Account", "Admin", "Owner", "Zoo"]

@@ -51,7 +51,7 @@ from .text import esc
 log = logging.getLogger("ui")
 
 __all__ = [
-    "bar", "btn", "copy_field", "details", "edit", "emoji", "esc", "foot", "head", "kb", "kv", "note",
+    "bar", "btn", "channel_url", "copy_field", "details", "edit", "emoji", "esc", "foot", "head", "kb", "kv", "note",
     "pager", "rows", "send", "show", "table", "toast",
 ]
 
@@ -194,6 +194,16 @@ def kb(*lines: Iterable) -> InlineKeyboardMarkup | None:
 
 def rows(buttons: Sequence, per_row: int) -> list[list]:
     return [list(buttons[i:i + per_row]) for i in range(0, len(buttons), per_row)]
+
+
+def channel_url(ref: Any) -> str | None:
+    """Public t.me link for a channel username/ref, or None when there is nothing to link to."""
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    ref = ref.strip()
+    if ref.startswith("http"):
+        return ref.rstrip("/")
+    return f"https://t.me/{ref.lstrip('@').rstrip('/')}"
 
 
 def pager(page: int, pages: int, make: Callable[[int], str]) -> list:

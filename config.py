@@ -79,7 +79,9 @@ LOG_CHAT = chat_ref(_text("LOG_GROUP", "LOG_CHANNEL")) if _text("LOG_GROUP", "LO
 # Operator channels: a copy of every file goes to CONSTANT_DUMP_CHANNEL, and the bot
 # announces itself in UPDATE_CHANNEL on start. Both are the operator's own choice.
 CONSTANT_DUMP = chat_ref(_text("CONSTANT_DUMP_CHANNEL")) if _text("CONSTANT_DUMP_CHANNEL") else None
-UPDATE_CHANNEL = chat_ref(_text("UPDATE_CHANNEL")) if _text("UPDATE_CHANNEL") else None
+# Updates channel: @ChisaUpdates by default. Set UPDATE_CHANNEL=off to silence the start post.
+_upd = _text("UPDATE_CHANNEL", default="@ChisaUpdates")
+UPDATE_CHANNEL = None if _upd.lower() in ("off", "none", "-") else chat_ref(_upd)
 # /update from a repository other than this checkout's own remote: fetch it and reset to it.
 UPSTREAM_REPO = _text("UPSTREAM_REPO")
 UPSTREAM_BRANCH = _text("UPSTREAM_BRANCH", default="main")
@@ -126,7 +128,10 @@ CHECK_MINUTES = max(5, _int("CHECK_MINUTES", default=15))
 PREMIUM_EMOJI = _flag("PREMIUM_EMOJI", default=True)
 PROXY = _text("PROXY_URL")
 PORT = _int("PORT")
-SUPPORT = _text("SUPPORT_URL")
+# Support chat: @ChisaSupport by default. Set SUPPORT_URL=off to hide the buttons.
+SUPPORT = _text("SUPPORT_URL", default="https://t.me/ChisaSupport")
+if SUPPORT.lower() in ("off", "none", "-"):
+    SUPPORT = ""
 START_PIC = _text("START_PIC", default=str(ROOT / "assets" / "start.jpg"))
 
 

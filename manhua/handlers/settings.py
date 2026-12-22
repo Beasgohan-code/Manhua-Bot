@@ -111,6 +111,9 @@ async def _main(bot, target, uid, choice):
         [ui.btn("Pictures", "s:pics", "🖼"), ui.btn("Channel posts", "s:post", "📢")],
         [ui.btn("Update channel", "s:news", "📣"), ui.btn("Search and alerts", "s:look", "🔍")],
         [ui.btn("Save a copy", "sx", "💾"), ui.btn("Reset all", "sr", "♻️", "red")],
+        [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬"),
+         ui.channel_url(config.UPDATE_CHANNEL) and ui.btn("Updates",
+                                                          url=ui.channel_url(config.UPDATE_CHANNEL), icon="📣")],
         [ui.btn("Home", "home", "🏠")]))
 
 
