@@ -1,3 +1,6 @@
+# Made by @codexnano from scratch.
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -35,18 +38,14 @@ class ComickWebs(Scraper):
         "limit": 24
     }
     data = await self.get(url, params=params, rjson=True, headers=self.headers)
-    if not isinstance(data, dict):
+    if not data:
       return []
-    result = data.get("result")
-    items = result.get("items", []) if isinstance(result, dict) else []
+    items = data.get("result", {}).get("items", [])
     results = []
     for item in items:
-      if not isinstance(item, dict):
-        continue
       manga_id = item.get("manga_id") or item.get("hash_id")
       manga_url = f"https://comix.to/title/{item.get('hash_id', manga_id)}-{item.get('slug', '')}"
-      poster = item.get("poster")
-      thumbnail = poster.get("large", "") if isinstance(poster, dict) else ""
+      thumbnail = item.get("poster", {}).get("large", "")
       results.append({
           "title": item.get("title", ""),
           "url": manga_url,

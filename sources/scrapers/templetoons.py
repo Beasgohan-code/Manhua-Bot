@@ -1,3 +1,6 @@
+# Made by @codexnano from scratch.
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -19,15 +22,13 @@ class TempleToonsWebs(Scraper):
   async def search(self, query: str = ""):
     results = []
     mangas = await self.get(self.api_url, cs=True, rjson=True)
-    if isinstance(mangas, list):
+    if mangas:
       for card in mangas:
-        if not isinstance(card, dict) or not card.get('title'):
-          continue
-        if query.lower() in str(card['title']).lower():
+        if query.lower() in card['title'].lower():
           data = {}
           data['title'] = card["title"]
-          data['poster'] = card.get('thumbnail', '')
-          data['url'] = f"https://templetoons.com/comic/{card.get('series_slug', '')}"
+          data['poster'] = card['thumbnail']
+          data['url'] = f"https://templetoons.com/comic/{card['series_slug']}"
           results.append(data)
     return results
   async def get_chapters(self, data, page: int=1):

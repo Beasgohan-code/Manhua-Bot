@@ -1,3 +1,6 @@
+# Made by @codexnano from scratch.
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 from bs4 import BeautifulSoup
@@ -19,22 +22,16 @@ class MangaCloudWebs(Scraper):
     url = f"{self.api_base}/search"
     payload = {"terms": query}
     data = await self.post(url, rjson=True, json=payload, headers=self.headers)
-    if not isinstance(data, dict):
-      return []
-    entries = data.get("data")
-    if not isinstance(entries, list):
+    if not data:
       return []
     results = []
-    for result in entries[:8]:
-      if not isinstance(result, dict):
-        continue
+    for result in data.get("data", [])[:8]:
       title = result.get("title", "")
       manga_id = result.get("id", "")
       url = f"https://mangacloud.org/comic/{manga_id}"
-      cover = result.get("cover")
-      cover = cover if isinstance(cover, dict) else {}
+      cover = result.get("cover", {})
       cover_id = cover.get("id", "")
-      cover_fmt = str(cover.get("f", "jpeg")).lower()
+      cover_fmt = cover.get("f", "jpeg").lower()
       thumbnail = f"https://pika.mangacloud.org/{manga_id}/{cover_id}.{cover_fmt}" if cover_id else ""
       results.append({
           "title": title,

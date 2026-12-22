@@ -1,3 +1,6 @@
+# Made by @codexnano from scratch.
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -30,10 +33,8 @@ class FlameComicsWebs(Scraper):
       content = await self.get(url, rjson=True, headers=self.headers)
       results = []
       search_normalized = self.normalize(query)
-      if isinstance(content, list):
+      if content:
         for data in content:
-          if not isinstance(data, dict) or "label" not in data:
-            continue
           title_normalized = self.normalize(data["label"])
           if search_normalized in title_normalized:
             data['title'] = data["label"]

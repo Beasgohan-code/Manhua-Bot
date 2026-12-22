@@ -3,7 +3,12 @@ __pycache__/
 .venv/
 venv/
 .env
-downloads/
-temp/
+data/
+cache/
 *.session
 *.session-journal
+*.log
+*.db
+*.db-*
+.pytest_cache/
+.ruff_cache/
