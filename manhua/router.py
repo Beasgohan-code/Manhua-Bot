@@ -193,6 +193,7 @@ async def on_button(bot, query: CallbackQuery) -> None:
             return await ui.toast(query, "This button is from an older version. Send /start.", True)
         if await gate(bot, query, entry):
             WAITING.pop(uid, None)
+            await ui.toast(query)  # stop the spinner now; handlers can take seconds
             await entry.call(bot, query, *args)
     except Exception as exc:
         await _trouble(bot, uid, exc, query)

@@ -131,7 +131,6 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("asura", "Asura Scans", ("W:asurascans", "S:asurascans", "P:asurascans")),
     Site("weebcentral", "Weeb Central", ("W:weebcentral", "S:weebcentral")),
     Site("comix", "Comix", ("S:comick",)),
-    Site("comick", "ComicK", ("W:comick",)),
     Site("flame", "Flame Comics", ("S:flamecomics", "P:flamecomics")),
     Site("mgeko", "Mgeko", ("S:mgeko", "W:mgeko", "P:mcreader")),
     Site("demonic", "Demonic Scans", ("S:demonicscans",)),
@@ -151,7 +150,6 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("thunder", "Thunder Scans", ("S:thunderscans",)),
     Site("kingofshojo", "King of Shojo", ("S:kingofshojo",)),
     Site("lunatoons", "Lunatoons", ("S:lunatoons",), adult=True),
-    Site("reset", "Reset Scans", ("S:resetscans",)),
     Site("reaper", "Reaper Scans", ("P:reaperscans",)),
     Site("manhwaclan", "ManhwaClan", ("S:goku/manhwafan",)),
     Site("manhwatop", "ManhwaTop", ("S:manhwatop",)),
@@ -167,13 +165,11 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("aqua", "Aqua Reader", ("S:aquareader",)),
     Site("likemanga", "LikeManga", ("S:likemanga", "P:likemanga")),
     Site("taadd", "Taadd", ("S:taadd",)),
-    Site("ninemanga", "NineManga", ("P:ninemanga",)),
     Site("mangasee", "MangaSee", ("P:mangasee",)),
     Site("mangahasu", "MangaHasu", ("P:mangahasu",)),
     Site("mangareader", "MangaReader", ("P:mangareader",)),
     Site("kissmanga", "KissManga", ("P:kissmanga",)),
     Site("mangadex_es", "MangaDex ES", ("P:mangadex/es",), "es"),
-    Site("ninemanga_es", "NineManga ES", ("P:ninemanga/es",), "es"),
     Site("tmo", "TMO", ("P:tmo",), "es"),
     Site("manhuako", "ManhuaKo", ("P:manhuako",), "es"),
     Site("mangatigre", "MangaTigre", ("P:mangatigre",), "es"),
@@ -253,9 +249,14 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("lectorhentai", "Lector Hentai", ("S:mangathemesia/lectorhentai",), "es", adult=True),
 )}
 LANGUAGES = {"es-la": "es"}
+def site_name(key: str) -> str:
+    """A site's display name, or the key itself when the site is gone (old saved data)."""
+    site = SITES.get(key)
+    return site.name if site else key
+
+
 _OPTIONS = {
     "P:mangadex/es": {"language": ("es-la", "es")},
-    "P:ninemanga/es": {"language": "es"},
     # Every site running the Madara theme uses the same scraper (sources/scrapers/madara.py).
     "S:madara/madaradex": {"base_url": "https://madaradex.org", "sf": "madaradex"},
     "S:madara/kensscan": {"base_url": "https://kensscan.com", "sf": "kensscan"},
@@ -303,7 +304,7 @@ _OPTIONS = {
     "S:madara/kissmangain": {"base_url": "https://kissmanga.in", "sf": "kissmangain"},
     # Sites on the YiiManga WordPress theme (sources/scrapers/yiimanga.py).
     "S:yiimanga/manhwabuddy": {"base_url": "https://manhwabuddy.com", "sf": "manhwabuddy"},
-    "S:yiimanga/toongodcc": {"base_url": "https://toongod.cc", "sf": "toongodcc"},
+    "S:yiimanga/toongodcc": {"base_url": "https://www.toongod.org", "sf": "toongodcc"},
     "S:yiimanga/manhwaonline": {"base_url": "https://manhwaonline.org", "sf": "manhwaonline"},
     "S:yiimanga/manhwagalaxy": {"base_url": "https://manhwagalaxy.com", "sf": "manhwagalaxy"},
     "S:yiimanga/manhwaddict": {"base_url": "https://manhwaddict.com", "sf": "manhwaddict"},
@@ -401,16 +402,6 @@ class WebsEngine(Engine):
         if not data:
             raise SourceError("no answer from the site")
         rows = await self._rows(data)
-        if self.name == "W:comick":  # the only one that needs a call per page of chapters
-            page, seen = 2, {row["url"] for row in rows}
-            while rows and page <= 30:
-                more = await self.scraper.get_chapters(dict(start), page)
-                fresh = [row for row in await self._rows(more or {}) if row["url"] not in seen]
-                if not fresh:
-                    break
-                rows += fresh
-                seen.update(row["url"] for row in fresh)
-                page += 1
         chapters = []
         for row in rows[:MAX_CHAPTERS]:
             raw = {k: v for k, v in plain(row).items() if k not in ("title", "url", "manga_title", "poster")}

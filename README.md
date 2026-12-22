@@ -1,6 +1,6 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot. It searches **122 sites at once**,
+A Telegram manga/manhwa/manhua bot. It searches **118 sites at once**,
 downloads chapters as PDF/CBZ or a Telegraph reading page,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
@@ -11,8 +11,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 
 - **Search** every site at once with live results (and how long it took), or one site at a
   time; English and Spanish sites, 18+ behind a setting — or inline: type
-  `@yourbot <title>` in any chat and tap a result to open it here. `/random` opens a surprise
-  pick, and every manga page has a Share button. Paste a manga or chapter link to open it
+  `@yourbot <title>` in any chat and tap a result to open it here. Every manga page has a Share button. Paste a manga or chapter link to open it
   directly. Pictures can also be given as an image link or base64, not only as an upload.
 - **Download** one chapter, a page, a number range or everything — merged how you like
   (10 chapters per file, 50, …), as PDF or CBZ, original quality or any step from 95% down to 25%. Files are cached

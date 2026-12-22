@@ -291,7 +291,7 @@ async def backup_page(bot, query, tid, again=""):
     buttons = []
     for manga in mangas:
         exact = norm_title(manga.title) == norm_title(row["title"])
-        label = SITES[manga.site].name + ("" if exact else f": {cut(manga.title, 24)}")
+        label = engine.site_name(manga.site) + ("" if exact else f": {cut(manga.title, 24)}")
         buttons.append(ui.btn(label, f"tbt:{tid}:{manga.id}", "✅" if manga.id in active else "➕",
                               "green" if manga.id in active else None))
     text = ui.head("🌐 Backup sites") + ui.note(
@@ -336,7 +336,7 @@ async def backup_main(bot, query, tid, mid=""):
                            fails=0, error="", next_check=db.now())
     except IntegrityError:
         raise Gone("You already follow this manga there with that site.") from None
-    await ui.toast(query, f"{SITES[chosen.site].name} is the main site now")
+    await ui.toast(query, f"{engine.site_name(chosen.site)} is the main site now")
     await track_page(bot, query, tid)
 
 

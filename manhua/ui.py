@@ -274,15 +274,50 @@ def usable_picture(picture: Union[str, Path, None]) -> bool:
     return text.startswith(("http://", "https://")) or Path(text).exists()
 
 
+_PIC_IDS: dict[str, str] = {}  # picture -> Telegram file_id, so it is uploaded only once
+
+
+def _pic_key(picture) -> str:
+    try:
+        return f"{picture}:{Path(picture).stat().st_mtime_ns}"
+    except (OSError, ValueError):
+        return str(picture)
+
+
+def _photo_id(message) -> str | None:
+    """The file_id of the photo a sent message carries, if we can see it."""
+    try:
+        photo = getattr(message, "photo", None)
+        return str(photo[-1].file_id) if photo else None
+    except Exception:
+        return None
+
+
 def _media(picture: Union[str, Path, None]) -> list | None:
     if not picture:
         return None
-    return [InputRichMessageMedia(id="pic", media=InputMediaPhoto(str(picture)))]
+    return [InputRichMessageMedia(id="pic", media=InputMediaPhoto(_PIC_IDS.get(_pic_key(picture)) or str(picture)))]
+
+
+_CLASSIC: dict[int, tuple[bool, float]] = {}
 
 
 async def _classic(chat) -> bool:
-    """Classic (non-rich) messages are a per-user setting; channels and names have no settings."""
-    return isinstance(chat, int) and chat > 0 and bool((await db.settings(chat)).get("classic"))
+    """Classic (non-rich) messages are a per-user setting; channels and names have no settings.
+
+    Asked on every send, so answers are cached for a few seconds.
+    """
+    if not isinstance(chat, int) or chat <= 0:
+        return False
+    moment = time.monotonic()
+    hit = _CLASSIC.get(chat)
+    if hit and moment - hit[1] < 15:
+        return hit[0]
+    value = bool((await db.settings(chat)).get("classic"))
+    if len(_CLASSIC) > 5000:
+        _CLASSIC.clear()
+    _CLASSIC[chat] = (value, moment)
+    return value
 
 
 def _preview(url: str | None) -> LinkPreviewOptions:
@@ -313,11 +348,16 @@ async def _rich_only(bot, chat: int, html: str, markup, picture, effect) -> Mess
     from richgram.rich_ui import _input_rich
 
     try:
-        return await bot.send_rich_message(chat_id=chat, rich_text=_input_rich(html, media=_media(picture)),
+        sent = await bot.send_rich_message(chat_id=chat, rich_text=_input_rich(html, media=_media(picture)),
                                            reply_markup=markup, effect_id=effect)
     except (RPCError, OSError, ValueError) as exc:
         log.info("could not send the picture: %s", exc)
         return None
+    if picture:  # remember the uploaded copy: the next showing costs no upload
+        pid = _photo_id(sent)
+        if pid:
+            _PIC_IDS[_pic_key(picture)] = pid
+    return sent
 
 
 async def edit(bot, message: Message, html: str, markup=None, picture=None,

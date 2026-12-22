@@ -102,7 +102,7 @@ async def _bad(row: dict, problem: str) -> int:
             except SourceError:
                 continue
             count = await _good({**row, "fails": 0}, manga, chapters)
-            await db.set_track(row["id"], fails=fails, error=f"{problem}, using {engine.SITES[manga.site].name}"[:200])
+            await db.set_track(row["id"], fails=fails, error=f"{problem}, using {engine.site_name(manga.site)}"[:200])
             return count
     pause = await prefs.check_every(row["user_id"])
     await db.set_track(row["id"], checked=db.now(), fails=fails, error=problem[:200],

@@ -29,10 +29,10 @@ def ordered_sections(sections: dict) -> list:
 
 
 def home_keyboard():
-    """The start page buttons: search and random first, then your manga, links at the end."""
+    """The start page buttons: search first, then your manga, links paired at the end."""
     updates = ui.channel_url(config.UPDATE_CHANNEL)
     return ui.kb(
-        [ui.btn("Search", "find", "🔍", "blue"), ui.btn("Random", "random", "🎲")],
+        [ui.btn("Search", "find", "🔍", "blue")],
         [ui.btn("My manga", "l:1", "🔔"), ui.btn("Queue", "queue", "📋")],
         [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
         [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
@@ -93,7 +93,7 @@ async def home(bot, target, *_):
             ("🔔 <b>Follow</b>", "new chapters land in your DMs automatically"),
             ("📢 <b>Channels</b>", "link yours and I post new chapters there"),
         ])
-        + ui.note("Just send a title to begin — or tap 🎲 Random for a surprise.")
+        + ui.note("Just send a title to begin.")
         + ui.kv([
             ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
             ("Following", len(tracks)),
@@ -112,12 +112,6 @@ async def home(bot, target, *_):
     picture = config.START_PIC if ui.usable_picture(config.START_PIC) else None
     await ui.show(bot, target, text, ui.kb(*rows), picture)
 
-
-@button("random")
-async def random_button(bot, query, *_):
-    from . import search  # imported here to avoid a cycle at load time
-
-    await search.random_manga(bot, query, "")
 
 
 @button("joined", free=True)

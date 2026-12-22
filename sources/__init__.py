@@ -34,7 +34,6 @@ from sources.scrapers.hivetoons import HiveToonsWebs
 from sources.scrapers.manhuapluscom import ManhuaPlusComWebs
 from sources.scrapers.vortexscans import VortexScansWebs
 from sources.scrapers.kingofshojo import KingofShojoWebs
-from sources.scrapers.resetscans import ResetScansWebs
 from sources.scrapers.thunderscans import ThunderScansWebs
 __all__ = [
     'ComickWebs', 'MangaMobWebs', 'AsuraScansWebs',

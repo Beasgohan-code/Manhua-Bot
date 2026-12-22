@@ -947,7 +947,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 122
+    assert len(engine.SITES) == 118
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1154,7 +1154,7 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 122
+    assert len(engine.SITES) == 118
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1239,9 +1239,9 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 122
+    assert len(engine.SITES) == 118
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
-    assert engine._load("S:yiimanga/toongodcc").base == "https://toongod.cc/"
+    assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
 
 
 # ------------------------------------------------------------------ owner health logs
@@ -1581,7 +1581,7 @@ def test_home_keyboard_is_an_ordered_grid_with_both_channels():
     assert "https://t.me/ChisaSupport" in urls
     assert "https://t.me/ChisaUpdates" in urls
     assert all(len(row) <= 2 for row in grid)  # a grid, not a sea
-    assert [data for _, _, data in flat if data] == ["find", "random", "l:1", "queue", "ch", "s", "plan", "help"]
+    assert [data for _, _, data in flat if data] == ["find", "l:1", "queue", "ch", "s", "plan", "help"]
 
 
 def test_help_sections_have_a_fixed_order():
@@ -1742,7 +1742,7 @@ def test_retarget_url_moves_series_to_current_domain():
 def test_adult_sites_added_and_wired():
     from manhua import engine
 
-    assert len(engine.SITES) == 122
+    assert len(engine.SITES) == 118
     assert len([s for s in engine.SITES.values() if s.adult]) == 29
     for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
         assert engine.SITES[key].adult
@@ -1753,6 +1753,22 @@ def test_adult_sites_added_and_wired():
         for name in site.engines:
             if any(tag in name for tag in (":madara/", ":mangathemesia/", ":yiimanga/", ":goku/")):
                 assert name in engine._OPTIONS, name
+
+
+def test_sources_updated_and_dead_sites_removed():
+    # Domains updated from the Keiyoushi index; sites whose domains no longer resolve are out.
+    from manhua import engine
+
+    assert engine._OPTIONS["S:yiimanga/toongodcc"]["base_url"] == "https://www.toongod.org"
+    assert "kaliscan.org" in Path("sources/scrapers/kaliscans.py").read_text()
+    assert "lectortmo.online" in Path("plugins/tmo.py").read_text()
+    assert "kissmanga.in" in Path("plugins/kissmanga.py").read_text()
+    for gone in ("comick", "ninemanga", "ninemanga_es", "reset"):
+        assert gone not in engine.SITES, gone
+    # Old saved data naming a removed site shows the key instead of crashing.
+    assert engine.site_name("comick") == "comick"
+    assert engine.site_name("asura") == engine.SITES["asura"].name
+    assert engine.engine_count() == 131
 
 
 def test_theme_directory_and_param_overrides():
@@ -1815,45 +1831,12 @@ def test_home_shows_status_and_continue(tmp_path):
         assert "sites</b> at once" in text and "PDF or CBZ" in text  # the feature table reads clearly
         datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
         assert any(d.startswith("m:") for d in datas)  # Continue back to the series
-        assert any(d == "random" for d in datas)  # 🎲 Random sits next to Search
 
         await db.seen(4242, "Other", "other")
         await router.on_message(bot, message("/start", uid=4242))
         _chat, text, markup = bot.sent[-1]
         datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
         assert not any(d.startswith("m:") for d in datas)  # nothing followed, nothing to continue
-
-    run(tmp_path, body)
-
-
-def test_random_command_and_random_result(tmp_path, monkeypatch):
-    from manhua import db, engine
-    from manhua.handlers import search as search_h
-
-    async def body():
-        bot = FakeBot()
-        await db.seen(UID, "Test", "testuser")
-        picked = []
-
-        async def fake_open(bot_, target, mid, qid=""):
-            picked.append(mid)
-
-        async def fake_search(site, query, wait=None):
-            return [engine.Manga(site, "S:madara/test", "Solo Leveling",
-                                 "https://x.example/manga/solo/", None, {})]
-
-        monkeypatch.setattr(engine, "search", fake_search)
-        monkeypatch.setattr(engine, "pick_sites", lambda langs, adult, skip_down=True: ["asura"])
-        monkeypatch.setattr(search_h, "open_manga", fake_open)
-        await search_h.random_manga(bot, message("/random"), "")
-        assert picked and await db.ref(picked[0])  # opened, and the ref was stored
-
-        m1 = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
-        m2 = engine.Manga("asura", "W:asurascans", "Solo Leveling Ragnarok", "https://x.example/2", None, {})
-        await db.put_refs({m1.id: m1.dump(), m2.id: m2.dump(),
-                           "qtest": {"q": "solo", "sites": None, "groups": [[m1.id], [m2.id]], "asked": 2}})
-        await search_h.random_result(bot, SN(from_user=SN(id=UID)), "qtest")
-        assert picked[-1] in (m1.id, m2.id)
 
     run(tmp_path, body)
 
@@ -1970,25 +1953,6 @@ def test_page_gate_is_shared_and_bounded():
     assert files._download_gate()._value == config.PAGE_WORKERS
 
 
-def test_home_random_button_opens_random_manga(tmp_path, monkeypatch):
-    from manhua.handlers import search as search_h
-    from manhua.handlers import start as start_h
-
-    async def body():
-        bot = FakeBot()
-        calls = []
-
-        async def fake_random(bot_, target, _):
-            calls.append(target)
-
-        monkeypatch.setattr(search_h, "random_manga", fake_random)
-        q = query("random")
-        await start_h.random_button(bot, q)
-        assert calls == [q]  # the button runs the same /random flow
-
-    run(tmp_path, body)
-
-
 def test_premium_emoji_catalog_is_complete_and_valid():
     import json
 
@@ -2004,3 +1968,55 @@ def test_premium_emoji_catalog_is_complete_and_valid():
     for ch in ("🇬🇧", "🇪🇸", "🔞", "🧠", "🆕", "✍", "📦", "👁"):
         assert stock.get(ch.replace("\ufe0f", "")), ch
         assert ui.emoji.stock.get(ch.replace("\ufe0f", "")), ch
+
+
+def test_db_refs_loads_many_in_one_go(tmp_path):
+    from manhua import db
+
+    async def body():
+        await db.put_refs({"aaa": {"x": 1}, "bbb": {"y": 2}})
+        assert await db.batch_refs(["aaa", "bbb", "nope"]) == {"aaa": {"x": 1}, "bbb": {"y": 2}}
+        assert await db.batch_refs([]) == {}
+
+    run(tmp_path, body)
+
+
+def test_classic_lookup_is_cached(tmp_path, monkeypatch):
+    from manhua import db, ui
+
+    async def body():
+        calls = []
+
+        async def fake_settings(uid):
+            calls.append(uid)
+            return {"classic": True}
+
+        monkeypatch.setattr(db, "settings", fake_settings)
+        assert await ui._classic(909090) is True
+        assert await ui._classic(909090) is True
+        assert calls == [909090]  # one database read, then the cache answers
+        assert await ui._classic("@somechannel") is False
+        assert calls == [909090]
+
+    run(tmp_path, body)
+
+
+def test_button_is_answered_before_the_handler_runs(tmp_path):
+    from manhua import db, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        seen = []
+
+        @router.button("slowtest")
+        async def slow(bot_, q):
+            seen.append(getattr(q, "answered", False))
+
+        try:
+            await router.on_button(bot, query("slowtest"))
+        finally:
+            router.BUTTONS.pop("slowtest", None)
+        assert seen == [True]  # the spinner stopped before the handler even started
+
+    run(tmp_path, body)

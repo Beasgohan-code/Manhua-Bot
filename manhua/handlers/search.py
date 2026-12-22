@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import random
 import re
 import time
 
@@ -30,25 +29,6 @@ _live: dict[int, ui.Live] = {}
 
 
 # ------------------------------------------------------------------ searching
-@command("random", "surprise", about="A random manga from a random site", section="Reading")
-async def random_manga(bot, message, _):
-    uid = message.from_user.id
-    choice = await prefs.load(uid)
-    sites = engine.pick_sites(choice["langs"], choice["adult"])
-    random.shuffle(sites)
-    for site in sites[:4]:
-        try:
-            found = await engine.search(site, engine.PROBES[engine.SITES[site].lang][0])
-        except SourceError:
-            continue
-        if found:
-            manga = random.choice(found)
-            await db.put_refs({manga.id: manga.dump()})
-            return await open_manga(bot, message, manga.id)
-    await ui.send(bot, uid, ui.head("🎲 Random") + ui.note(
-        "Every site I tried came up empty. Try /random again in a moment."))
-
-
 @command("search", "s", "manga", about="Find a manga on every site at once", section="Reading", everywhere=True)
 async def search_command(bot, message, query):
     if ui.is_group(message):
@@ -96,7 +76,7 @@ def _progress(query: str, answered: int, total: int, found: list[Manga], elapsed
 
 
 def _sites(group: list[Manga]) -> str:
-    names = list(dict.fromkeys(SITES[m.site].name for m in group))
+    names = list(dict.fromkeys(engine.site_name(m.site) for m in group))
     return esc(names[0]) + (f" +{len(names) - 1}" if len(names) > 1 else "")
 
 
@@ -175,7 +155,7 @@ async def inline(bot, iq) -> None:
     answers = []
     for group in groups:
         manga = group[0]
-        names = list(dict.fromkeys(SITES[m.site].name for m in group))
+        names = list(dict.fromkeys(engine.site_name(m.site) for m in group))
         answers.append(InlineQueryResultArticle(
             id=manga.id,
             title=manga.title,
@@ -211,11 +191,13 @@ async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
     pages = -(-len(groups) // PER_PAGE)
     page = max(1, min(page, pages))
     lines, buttons = [], []
-    for index, ids in enumerate(groups[(page - 1) * PER_PAGE:page * PER_PAGE], (page - 1) * PER_PAGE + 1):
-        mangas = [Manga.load(m) for m in [await db.ref(i) for i in ids] if m]
+    page_groups = groups[(page - 1) * PER_PAGE:page * PER_PAGE]
+    loaded = await db.batch_refs([i for g in page_groups for i in g])  # one query, not one per result
+    for index, ids in enumerate(page_groups, (page - 1) * PER_PAGE + 1):
+        mangas = [Manga.load(loaded[i]) for i in ids if i in loaded]
         if not mangas:
             continue
-        names = list(dict.fromkeys(SITES[m.site].name for m in mangas))
+        names = list(dict.fromkeys(engine.site_name(m.site) for m in mangas))
         shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
         lines.append((index, f"<b>{esc(cut(mangas[0].title, 80))}</b>", esc(shown)))
         buttons.append(ui.btn(f"{index}. {cut(mangas[0].title, 45)}", f"m:{mangas[0].id}:{qid}"))
@@ -223,18 +205,7 @@ async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
     took = f" · searched in {data['took']}s" if data.get("took") else ""
     text += ui.foot(f"{len(groups)} title{'s' * (len(groups) != 1)} on {data['asked']} sites{took}")
     return text, ui.kb(*ui.rows(buttons, 1), ui.pager(page, pages, lambda n: f"r:{qid}:{n}"),
-                       [ui.btn("Random result", f"rr:{qid}", "🎲"), ui.btn("Search one site", f"w:{qid}", "🌐"),
-                        ui.btn("Home", "home", "🏠")])
-
-
-@button("rr")
-async def random_result(bot, query, qid):
-    """One result at random from a finished search."""
-    data = await db.ref(qid)
-    groups = (data or {}).get("groups") or []
-    if not groups:
-        raise Gone("This search is too old. Please send the title again.")
-    await open_manga(bot, query, random.choice(groups)[0], qid)
+                       [ui.btn("Search one site", f"w:{qid}", "🌐"), ui.btn("Home", "home", "🏠")])
 
 
 @button("sr")
@@ -265,7 +236,7 @@ async def one_site(bot, query, qid, lang="", page="1"):
     keys.sort(key=lambda k: engine.health.is_down(k))
     pages = -(-len(keys) // 21)
     number = max(1, min(int(page), pages))
-    buttons = [ui.btn(("🔴 " if engine.health.is_down(k) else "") + SITES[k].name, f"ws:{qid}:{k}")
+    buttons = [ui.btn(("🔴 " if engine.health.is_down(k) else "") + engine.site_name(k), f"ws:{qid}:{k}")
                for k in keys[(number - 1) * 21:number * 21]]
     tabs = [ui.btn(name, f"w:{qid}:{code}", color="blue" if code == lang else None) for code, name in FLAGS.items()]
     await ui.show(bot, query, ui.head("🌐 Search one site") + ui.note(
@@ -279,11 +250,11 @@ async def search_site(bot, query, qid, site):
     data = await db.ref(qid)
     if not data or site not in SITES:
         raise Gone("This search is too old. Please send the title again.")
-    await ui.toast(query, f"Searching {SITES[site].name}…")
+    await ui.toast(query, f"Searching {engine.site_name(site)}…")
     found = await engine.search(site, data["q"], 30)
     if not found:
         return await ui.send(bot, query.from_user.id, ui.note(
-            f"{esc(SITES[site].name)} has nothing for <b>{esc(cut(data['q'], 80))}</b>."))
+            f"{esc(engine.site_name(site))} has nothing for <b>{esc(cut(data['q'], 80))}</b>."))
     groups = engine.group_results(data["q"], found)[:60]
     new = "q" + digest(f"{data['q'].lower()}|{site}|{query.from_user.id}")
     await db.put_refs({**{m.id: m.dump() for g in groups for m in g},
@@ -305,7 +276,8 @@ async def siblings(uid: int, manga: Manga) -> list[Manga]:
     data = await db.ref(_last.get(uid, "")) or {}
     for ids in data.get("groups", []):
         if manga.id in ids:
-            others = [Manga.load(m) for m in [await db.ref(i) for i in ids if i != manga.id] if m]
+            loaded = await db.batch_refs([i for i in ids if i != manga.id])
+            others = [Manga.load(loaded[i]) for i in ids if i != manga.id and i in loaded]
             best: dict[str, Manga] = {}
             for other in others:
                 if other.site != manga.site:
@@ -332,8 +304,8 @@ async def open_manga(bot, target, mid, qid=""):
         manga, chapters = await engine.details(manga)
     except SourceError as exc:
         return await ui.show(bot, target, ui.head(f"⚠️ {esc(cut(manga.title, 100))}") + ui.note(
-            f"{esc(SITES[manga.site].name)}: {esc(str(exc))}." + (" Another site may work." if others else "")),
-            ui.kb(*ui.rows([ui.btn(SITES[m.site].name, f"m:{m.id}") for m in others[:12]], 3),
+            f"{esc(engine.site_name(manga.site))}: {esc(str(exc))}." + (" Another site may work." if others else "")),
+            ui.kb(*ui.rows([ui.btn(engine.site_name(m.site), f"m:{m.id}") for m in others[:12]], 3),
                   [ui.btn("Try again", f"m:{mid}", "🔄"), _back(uid)]))
     await _manga_page(bot, target, manga, chapters, others)
 
@@ -342,7 +314,7 @@ async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others
     uid, mid = target.from_user.id, manga.id
     await db.put_refs({mid: manga.dump()})  # so the Share link below keeps working
     unique = _select(chapters, 0)
-    facts = [("Site", esc(SITES[manga.site].name)), ("Chapters", len(unique)),
+    facts = [("Site", esc(engine.site_name(manga.site))), ("Chapters", len(unique)),
              ("Latest", esc(cut(chapters[0].title, 60)))]
     for title, *names in FACTS:
         value = next((manga.info[n] for n in names if manga.info.get(n)), None)
@@ -375,10 +347,10 @@ async def other_sites(bot, query, mid):
     if not others:
         raise Gone("I only found it on this site.")
     await ui.show(bot, query, ui.head(f"🌐 {esc(cut(manga.title, 100))}") + ui.note(
-        f"You are on <b>{esc(SITES[manga.site].name)}</b>. "
+        f"You are on <b>{esc(engine.site_name(manga.site))}</b>. "
         f"{len(others)} other site{'s' * (len(others) != 1)} {'has' if len(others) == 1 else 'have'} it too. "
         "When a download fails, I try them on my own."),
-        ui.kb(*ui.rows([ui.btn(SITES[m.site].name, f"m:{m.id}") for m in others[:30]], 3),
+        ui.kb(*ui.rows([ui.btn(engine.site_name(m.site), f"m:{m.id}") for m in others[:30]], 3),
               [ui.btn("Back", f"m:{mid}", "🔙")]))
 
 

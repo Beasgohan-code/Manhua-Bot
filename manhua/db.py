@@ -344,6 +344,17 @@ async def ref(key: str) -> Any:
     return None
 
 
+async def batch_refs(ids: list[str]) -> dict[str, Any]:
+    """Many refs in one query (a results page used to ask one by one)."""
+    missing = [i for i in ids if i not in _refs]
+    if missing:
+        if len(_refs) > 20000:
+            _refs.clear()
+        for row in await _all(sa.select(refs).where(refs.c.id.in_(missing))):
+            _refs[row["id"]] = row["data"]
+    return {i: _refs[i] for i in ids if i in _refs}
+
+
 # ------------------------------------------------------------------ tracked manga
 async def add_track(**values) -> tuple:
     """(row, created). The same manga for the same chat is only added once."""
