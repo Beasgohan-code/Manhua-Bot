@@ -1114,3 +1114,25 @@ def test_new_sites_wired_batch3():
     assert len(engine.SITES) == 100
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://toongod.cc/"
+
+
+# ------------------------------------------------------------------ owner health logs
+def test_owner_health_logs(tmp_path, monkeypatch):
+    async def body():
+        import config
+
+        from manhua import ownerlog
+
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        page = await ownerlog.report(bot, "💚 Bot health — started")
+        assert "Bot health" in page and "Online for" in page and "100 sites" in page
+        await ownerlog.startup(bot, 2)
+        assert "Brought back 2" in bot.text_sent_to(UID)
+        await ownerlog.offline(bot, "restart")
+        sent = [text for chat_id, text, _ in bot.sent if chat_id == UID]
+        assert any("going offline" in text for text in sent)
+        await router.on_message(bot, message("/health"))
+        assert "Bot health" in bot.text_sent_to(UID)
+
+    run(tmp_path, body)

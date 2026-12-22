@@ -23,7 +23,7 @@ from wzgram.types import (
 
 import config
 
-from .. import db, engine, jobs, prefs, ui, watch
+from .. import db, engine, jobs, ownerlog, prefs, ui, watch
 from .. import restart as restarter
 from ..engine import SITES
 from ..router import ADMIN, MENU, OWNER, Gone, ask, button, command
@@ -54,6 +54,11 @@ async def _named(uid: int) -> str:
 
 
 # ------------------------------------------------------------------ stats
+@command("health", about="Full health report: database, sites, queue, memory", level=ADMIN, section="Admin")
+async def health_command(bot, message, _):
+    await ui.send(bot, message.chat.id, await ownerlog.report(bot, "💚 Bot health"))
+
+
 @command("stats", "admin", "panel", about="Bot and server numbers", level=ADMIN, section="Admin")
 @button("stats", level=ADMIN)
 async def stats_page(bot, target, *_):
@@ -110,7 +115,8 @@ async def restart(bot, target, sure=""):
     asyncio.get_running_loop().call_later(0.5, lambda: asyncio.create_task(_restart(bot)))
 
 
-async def _restart(bot) -> None:
+async def _restart(bot, reason: str = "restart") -> None:
+    await ownerlog.offline(bot, reason)
     try:
         await watch.stop()
         await jobs.stop()
@@ -128,7 +134,8 @@ async def restart_command(bot, message, _):
         sent = None
     if sent is not None:
         restarter.save(sent.chat.id, sent.id)
-    await asyncio.sleep(0.5)  # let the message above reach Telegram first
+    await ownerlog.offline(bot, "restart")
+    await asyncio.sleep(0.5)  # let the messages above reach Telegram first
     os.chdir(config.ROOT)
     os.execv(sys.executable, [sys.executable, "-B", str(config.ROOT / "bot.py")])
 
@@ -144,7 +151,7 @@ async def update(bot, message, _):
         return
     await ui.edit(bot, status, ui.note("✅ Updated. Restarting…"))
     await asyncio.sleep(1)
-    await _restart(bot)
+    await _restart(bot, "update")
 
 
 _NO_GIT = "\0no-git"  # sentinel: git cannot be used here, fall back to the zipball

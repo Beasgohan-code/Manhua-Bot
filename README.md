@@ -32,7 +32,8 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 - **Admin:** `/stats`, `/dbstats`, site health (`/sites`), bans, premium (time-limited or
   forever), broadcasts (copy/forward, pinned or not), `/usettings`, `/emoji` to restyle the
   bot from an emoji pack or switch premium emojis off, daily database backup to your log
-  chat, `/export` + `/import` for your data (and whole-bot restore for the owner).
+  chat, health reports to the owner on start and going offline (`/health`), `/export` +
+  `/import` for your data (and whole-bot restore for the owner).
 - **Premium emojis** on buttons and in text. Note: Telegram only allows bots to use them
   when the **bot owner has Telegram Premium** (they work in private chats and groups,
   not in channel posts). `/emoji off` switches to plain emojis; if Telegram refuses them,

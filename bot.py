@@ -10,7 +10,7 @@ from wzgram import idle
 from wzgram.enums import ChatType
 
 import config
-from manhua import app, db, engine, files, jobs, router, ui, watch
+from manhua import app, db, engine, files, jobs, ownerlog, router, ui, watch
 from manhua import restart as restarter
 from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
@@ -95,6 +95,7 @@ async def _run(bot) -> None:
     watch.start()
     log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
              engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
+    await ownerlog.startup(bot, restored)
 
     pending = restarter.take()
     if pending:
@@ -114,8 +115,11 @@ async def _run(bot) -> None:
         except Exception:
             log.exception("could not announce in the update channel")
 
+    guardian = asyncio.create_task(ownerlog.watchdog(bot))
     await idle()
+    guardian.cancel()
     log.info("shutting down…")
+    await ownerlog.offline(bot, "shutdown")
     try:
         await watch.stop()
         await jobs.stop()

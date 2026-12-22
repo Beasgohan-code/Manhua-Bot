@@ -108,6 +108,9 @@ ADMIN_MODE_TXT = _text("ADMIN_MODE_TXT", default=(
     "<blockquote><b>🔒 Admin mode</b></blockquote>\n"
     "<blockquote>This bot is private right now — only premium users and admins can use it. "
     "Please try again later.</blockquote>"))
+# Health logs to the owners: a report on start, a note when going offline, then every HEALTH_HOURS.
+HEALTH_LOGS = _flag("HEALTH_LOGS", default=True)
+HEALTH_HOURS = max(1, _int("HEALTH_HOURS", default=6))
 
 # Link shortener: address with {} where the link goes, e.g. https://site.com/api?api=KEY&url={}
 SHORTENER = _text("SHORTENER_API", "SHORTENER")
