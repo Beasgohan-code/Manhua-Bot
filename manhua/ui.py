@@ -6,6 +6,7 @@ simple version, which is used when Telegram or the user's app cannot show the ri
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -88,9 +89,10 @@ class Emoji:
     async def verify(self, bot) -> list[str]:
         """Ask Telegram which IDs exist and stop using the others. Returns the unknown ones."""
         ids = list(self.names)
+        batches = [ids[i:i + 200] for i in range(0, len(ids), 200)]
         known = set()
-        for start in range(0, len(ids), 200):
-            for sticker in await bot.get_custom_emoji_stickers(ids[start:start + 200]):
+        for stickers in await asyncio.gather(*(bot.get_custom_emoji_stickers(b) for b in batches)):
+            for sticker in stickers:
                 known.add(str(getattr(sticker, "custom_emoji_id", "") or ""))
         lost = [key for key, value in self.ids.items() if value not in known]
         if known and lost:

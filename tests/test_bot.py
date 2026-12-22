@@ -428,8 +428,8 @@ def test_emoji_verify_drops_unknown(tmp_path):
     async def body():
         bot = FakeBot()
         ids = dict(list(ui.emoji.ids.items())[:3])
-        ui.emoji.use(ids)
         real = ui.emoji.ids.copy()
+        ui.emoji.use(ids)
         keep = next(iter(real.values()))
         bot.get_custom_emoji_stickers = lambda wanted: _known(bot, wanted, keep)
         lost = await ui.emoji.verify(bot)
@@ -1987,3 +1987,20 @@ def test_home_random_button_opens_random_manga(tmp_path, monkeypatch):
         assert calls == [q]  # the button runs the same /random flow
 
     run(tmp_path, body)
+
+
+def test_premium_emoji_catalog_is_complete_and_valid():
+    import json
+
+    import config
+
+    from manhua import ui
+
+    stock = json.loads((config.ROOT / "assets" / "emoji.json").read_text(encoding="utf-8"))
+    assert len(stock) >= 1000  # the full catalog replaced the old hand-picked 168
+    assert all(k and v.isdigit() for k, v in stock.items())
+    assert all("\ufe0f" not in k for k in stock)  # keys stored without the variation selector
+    # emojis the bot uses that used to render plain now have premium versions
+    for ch in ("🇬🇧", "🇪🇸", "🔞", "🧠", "🆕", "✍", "📦", "👁"):
+        assert stock.get(ch.replace("\ufe0f", "")), ch
+        assert ui.emoji.stock.get(ch.replace("\ufe0f", "")), ch
