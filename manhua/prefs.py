@@ -15,7 +15,7 @@ from . import db
 DEFAULTS: Dict[str, Any] = {
     # files
     "format": "pdf",  # pdf, cbz, both
-    "quality": 0,  # 0 = as on the site; otherwise a JPEG quality like Manhwa-Bot's compress (95, 85, 70, ...)
+    "quality": 0,  # 0 = as on the site; otherwise a JPEG quality (95, 85, 70, ...)
     "merge": 1,  # chapters per file
     "name": "",
     "caption": "",

@@ -38,6 +38,10 @@ async def start(bot, message, argument):
         wanted = await db.ref(f"g{value}")
         if wanted:
             return await search.run(bot, message, wanted["q"])
+    if kind == "m" and value:
+        from . import search
+        if await db.ref(value):
+            return await search.open_manga(bot, message, value)
     await home(bot, message)
 
 

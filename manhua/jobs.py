@@ -773,7 +773,7 @@ async def _extras(run: Run, choice: dict) -> None:
 
 
 async def _deletable(chat: int, ids: List[int]) -> Tuple[List[int], List[int]]:
-    """Promo copies that may be deleted. File posts are kept, as in the source bots."""
+    """Promo copies that may be deleted. File posts are kept."""
     try:
         posts = await bot.get_messages(chat, ids)
     except RPCError:

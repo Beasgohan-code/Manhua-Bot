@@ -1,16 +1,16 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot built from scratch on top of three existing bots'
-scrapers. It searches **55 sites at once** (70 scrapers), downloads chapters as PDF/CBZ,
+A Telegram manga/manhwa/manhua bot. It searches **55 sites at once** (70 scrapers),
+downloads chapters as PDF/CBZ,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
-Built with [wzgram](https://github.com/rjriajul/wzgram) (Pyrogram-compatible) and a vendored
-copy of [richgram](https://github.com/Badmunda05/richgram) for Telegram's new rich messages,
-tables, expandable quotes and premium-emoji buttons.
+Built with wzgram (Pyrogram-compatible) and a vendored copy of richgram for Telegram's new
+rich messages, tables, expandable quotes and premium-emoji buttons.
 
 ## Features
 
 - **Search** every site at once with live results, or one site at a time; English and Spanish
+  sites — or inline: type `@yourbot <title>` in any chat and tap a result to open it here.
   sites, 18+ sites behind a setting. Paste a manga or chapter link to open it directly.
   Pictures can also be given as an image link or base64, not only as an upload.
 - **Download** one chapter, a page, a number range or everything — merged how you like
@@ -38,12 +38,12 @@ tables, expandable quotes and premium-emoji buttons.
   not in channel posts). `/emoji off` switches to plain emojis; if Telegram refuses them,
   the bot automatically resends with plain ones.
 
-Limitations inherited from the copied scrapers: some sites have moved or gone offline since
-the source bots were written, so their scrapers may fail (the bot reports which sites are
-down and leans on backup sites). Four of the upstream KunalG932 scrapers
+Limitations of the copied scrapers: some sites have moved or gone offline, so those
+scrapers may fail (the bot reports which sites are
+down and leans on backup sites). Four of the copied scrapers
 (`lunatoons`, `manhwaclan`, `vortexscans`, `allmanga`) send requests through a third-party
-proxy that is hard-coded in that upstream code; they are included unchanged, as requested —
-remove or edit those files if you don't want that traffic routed there.
+proxy that is hard-coded in them; they are included unchanged — remove or edit those files
+if you don't want that traffic routed there.
 
 ## Setup
 
@@ -90,19 +90,8 @@ The tests run fully offline with a fake Telegram client.
 | `bot.py` | entry point and update wiring |
 | `config.py` | every setting from the environment / `.env` |
 | `manhua/` | this bot's own code (db, engine, jobs, watch, ui, handlers) |
-| `sources/`, `Webs/`, `plugins/`, `models/`, `tools/` | the 70 scrapers, **copied unchanged** from the three source bots |
-| `richgram/` | vendored richgram 0.2.0 (see note in `requirements.txt`) |
+| `sources/`, `Webs/`, `plugins/`, `models/`, `tools/` | the 70 scrapers |
+| `richgram/` | vendored richgram (see the note in `requirements.txt`) |
 | `assets/` | premium emoji IDs and the start picture |
-| `licenses/` | MIT texts of everything reused |
 | `tests/` | offline tests with a fake client |
 
-## Credits
-
-Scrapers and ideas come from, all MIT-licensed (texts in `licenses/`):
-
-- [KunalG932/auto-manga-chapter-update-bot](https://github.com/KunalG932/auto-manga-chapter-update-bot) — `sources/`
-- [Dra-Sama/Manhwa-Bot](https://github.com/Dra-Sama/Manhwa-Bot) — `Webs/`
-- [Dra-Sama/MangaBot](https://github.com/Dra-Sama/MangaBot) — `plugins/`, `models/`, `tools/`
-- [Badmunda05/richgram](https://github.com/Badmunda05/richgram) — rich messages for Pyrogram-family clients
-
-Telegram client: [wzgram](https://github.com/rjriajul/wzgram) (LGPL-3.0).

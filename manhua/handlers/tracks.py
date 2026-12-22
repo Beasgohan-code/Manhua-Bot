@@ -425,7 +425,7 @@ async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> O
     """The picture in a message, made small enough to store. Tells the user when there is none.
 
     Apart from a photo or image file, an image link and base64 data (``data:image/...`` or raw)
-    are accepted too — Manhwa-Bot's thumbnail setting took all three.
+    are accepted too.
     """
     import asyncio
 
@@ -513,7 +513,7 @@ async def forget(row: dict) -> None:
 
 @button("lda")
 async def delete_all(bot, target, *_):
-    """Manhwa-Bot's clean-all-subs: stop following everything of this user at once."""
+    """Stop following everything of this user at once."""
     rows = await db.user_tracks(target.from_user.id)
     if not rows:
         raise Gone("You do not follow anything yet.")

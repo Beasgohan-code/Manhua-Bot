@@ -528,7 +528,7 @@ def test_promo_clean_count(tmp_path):
         kept = db.get(f"promo:{UID}:{CHAT}")
         assert kept[:2] == [11, 12] and len(kept) == 3
 
-        # A promo that is a file is never deleted (the source bots skip those too).
+        # A promo that is a file is never deleted.
         async def with_doc(chat_id, ids=None, **kw):
             return [SN(id=i, document=SN(file_name="promo.pdf")) for i in ids]
         bot.get_messages = with_doc
@@ -595,3 +595,40 @@ def test_channel_page_bio(tmp_path):
         text = bot.edits[-1][2]
         assert "Best manga channel" in text and "1,234" in text
     run(tmp_path, body)
+
+
+class _IQ:
+    def __init__(self, text, uid=UID):
+        self.query = text
+        self.from_user = person(uid)
+        self.results = None
+        self.kwargs = {}
+
+    async def answer(self, results, **kw):
+        self.results = list(results)
+        self.kwargs = kw
+        return True
+
+
+def test_inline_search(tmp_path, monkeypatch):
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await stub_iq(bot)
+        iq = _IQ("solo leveling")
+        await search.inline(bot, iq)
+        assert iq.results and iq.results[0].title == "Solo Leveling"
+        button = iq.results[0].reply_markup.inline_keyboard[0][0]
+        assert button.url.startswith("https://t.me/manhua_test_bot?start=m_")
+        # Tapping it sends /start m_<id>, which opens the manga page.
+        await router.on_message(bot, message(f"/start m_{manga.id}"))
+        assert any("Solo Leveling" in edit[2] for edit in bot.edits) or "Solo Leveling" in bot.text_sent_to(UID)
+        short = _IQ("x")
+        await search.inline(bot, short)
+        assert short.results == [] and short.kwargs.get("switch_pm_parameter") == "find"
+    run(tmp_path, body)
+
+
+async def stub_iq(bot):
+    await db.seen(UID, "Test", "testuser")

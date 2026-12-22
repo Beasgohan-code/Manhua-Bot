@@ -38,6 +38,10 @@ def wire(bot) -> None:
     async def _stopped(client, stopped):
         await search.on_stop(client, stopped)
 
+    @bot.on_inline_query()
+    async def _inline(client, iq):
+        await search.inline(client, iq)
+
 
 async def amain(bot) -> None:
     await db.open()

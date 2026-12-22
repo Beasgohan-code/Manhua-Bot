@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
+
+from wzgram.enums import ParseMode
+from wzgram.types import (InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultArticle,
+                            InputTextMessageContent, LinkPreviewOptions)
 
 import config
 
@@ -117,6 +122,51 @@ async def on_stop(bot, stopped) -> None:
         live.stopped = True
 
 
+# ------------------------------------------------------------------ inline search
+async def inline(bot, iq) -> None:
+    """@botname solo leveling in any chat: results that open the manga in the bot."""
+    uid = iq.from_user.id
+    query = (iq.query or "").strip()
+    if len(query) < 2 or (await db.user(uid))["banned"]:
+        return await iq.answer([], cache_time=5, is_personal=True,
+                               switch_pm_text="Type a manga name to search",
+                               switch_pm_parameter="find")
+    choice = await prefs.load(uid)
+    keys = engine.pick_sites(choice["langs"], choice["adult"], skip_down=False)
+    found: List[Manga] = []
+    started = time.monotonic()
+    results = engine.search_all(query, keys, 8)
+    try:
+        async for _, mangas in results:  # keep what answered within a few seconds
+            found += mangas
+            if time.monotonic() - started > 6 or len(found) >= 60:
+                break
+    except Exception:
+        pass
+    finally:
+        await results.aclose()
+    groups = engine.group_results(query, found)[:48]
+    if groups:
+        await db.put_refs({m.id: m.dump() for group in groups for m in group})
+    answers = []
+    for group in groups:
+        manga = group[0]
+        names = list(dict.fromkeys(SITES[m.site].name for m in group))
+        answers.append(InlineQueryResultArticle(
+            id=manga.id,
+            title=manga.title,
+            description=", ".join(names[:4]) + (f" +{len(names) - 4} more" if len(names) > 4 else ""),
+            thumb_url=manga.poster if manga.poster and manga.poster.startswith("http") else None,
+            input_message_content=InputTextMessageContent(
+                message_text=f"📖 <b>{esc(cut(manga.title, 200))}</b>\n<blockquote>{esc(', '.join(names[:6]))}</blockquote>",
+                parse_mode=ParseMode.HTML, link_preview_options=LinkPreviewOptions(is_disabled=True)),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "Open in the bot", url=f"https://t.me/{bot.me.username}?start=m_{manga.id}")]]),
+        ))
+    await iq.answer(answers, cache_time=60, is_personal=True)
+
+
+
 async def _results(qid: str, page: int, uid: int) -> Tuple[str, object]:
     data = await db.ref(qid)
     if not data:
@@ -153,7 +203,7 @@ async def results(bot, query, qid, page="1"):
 # ------------------------------------------------------------------ one site only
 @button("w")
 async def one_site(bot, query, qid, lang="", page="1"):
-    """MangaBot's way: language first, then the site."""
+    """Language first, then the site."""
     uid = query.from_user.id
     data = await db.ref(qid)
     if not data:
@@ -513,7 +563,7 @@ async def stop_all(bot, query, *_):
 @command("clean_tasks", "clean_queue", "cancel", about="Stop all your downloads", section="Reading")
 async def clean(bot, message, link):
     uid = message.from_user.id
-    if link.startswith("http"):  # MangaBot: /cancel <link> ends a subscription
+    if link.startswith("http"):  # /cancel <link> ends a subscription
         found = [r for r in await db.user_tracks(uid)
                  if link.rstrip("/") in (r["url"].rstrip("/"), engine.site_url(Manga.load(r["manga"])).rstrip("/"))]
         for row in found:

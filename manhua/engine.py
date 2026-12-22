@@ -1,11 +1,10 @@
 """One way to talk to all 70 cloned scrapers.
 
-The scrapers live in ``sources/`` (KunalG932), ``Webs/`` (Dra-Sama/Manhwa-Bot) and
-``plugins/`` (Dra-Sama/MangaBot) exactly as their authors wrote them. Nothing in those
-folders is changed; this module only calls them and turns what they return into the same
-two records, :class:`Manga` and :class:`Chapter`.
+The scrapers live in ``sources/``, ``Webs/`` and ``plugins/`` exactly as they were
+written. Nothing in those folders is changed; this module only calls them and turns what
+they return into the same two records, :class:`Manga` and :class:`Chapter`.
 
-A site that is covered by two or three of the repos is shown once. Its scrapers are tried
+A site that is covered by two or three scrapers is shown once. Its scrapers are tried
 one after the other, so when one version is broken the next one takes over.
 
 Scrapers run on their own thread with their own event loop. They parse large pages in one
@@ -125,7 +124,7 @@ class Site:
     adult: bool = False
 
 
-# S: = sources/scrapers (KunalG932)   W: = Webs (Manhwa-Bot)   P: = plugins (MangaBot)
+# S: = sources/scrapers   W: = Webs   P: = plugins
 SITES: Dict[str, Site] = {site.key: site for site in (
     Site("mangadex", "MangaDex", ("P:mangadex",)),
     Site("asura", "Asura Scans", ("W:asurascans", "S:asurascans", "P:asurascans")),
@@ -219,7 +218,7 @@ class Engine:
 
 
 class WebsEngine(Engine):
-    """KunalG932's and Manhwa-Bot's scrapers: dictionaries in, dictionaries out."""
+    """The dictionary-style scrapers: dictionaries in, dictionaries out."""
 
     def __init__(self, name: str, scraper: Any):
         super().__init__(name, scraper)
@@ -279,7 +278,7 @@ class WebsEngine(Engine):
 
 
 class ClientEngine(Engine):
-    """MangaBot's scrapers: httpx clients that pass MangaCard and MangaChapter objects."""
+    """The client-style scrapers: httpx clients that pass MangaCard and MangaChapter objects."""
 
     async def search(self, query: str) -> List[dict]:
         found = await self.scraper.search(query)

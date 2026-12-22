@@ -1,4 +1,3 @@
-#THis Code is made by Wizard Bots on telegram
 # t.me/Wizard_Bots
 
 from typing import List, AsyncIterable

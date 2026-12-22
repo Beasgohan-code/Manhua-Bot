@@ -57,7 +57,7 @@ async def on_post(bot, message) -> None:
 
 
 async def _collect_promo(uid: int, choice: dict, message) -> None:
-    """Remember a dump-channel post as one of the user's promos (up to three), as KunalG932's bot does."""
+    """Remember a dump-channel post as one of the user's promos (up to three)."""
     promos = list(choice["promos"] or [])
     source = [message.chat.id, message.id]
     if source in promos or len(promos) >= 3:
