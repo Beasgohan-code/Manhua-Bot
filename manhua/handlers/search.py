@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 import time
 from urllib.parse import urlsplit
@@ -32,6 +33,25 @@ _live: dict[int, ui.Live] = {}
 
 
 # ------------------------------------------------------------------ searching
+@command("random", "surprise", about="A random manga from a random site", section="Reading")
+async def random_manga(bot, message, _):
+    uid = message.from_user.id
+    choice = await prefs.load(uid)
+    sites = engine.pick_sites(choice["langs"], choice["adult"])
+    random.shuffle(sites)
+    for site in sites[:4]:
+        try:
+            found = await engine.search(site, engine.PROBES[engine.SITES[site].lang][0])
+        except SourceError:
+            continue
+        if found:
+            manga = random.choice(found)
+            await db.put_refs({manga.id: manga.dump()})
+            return await open_manga(bot, message, manga.id)
+    await ui.send(bot, uid, ui.head("🎲 Random") + ui.note(
+        "Every site I tried came up empty. Try /random again in a moment."))
+
+
 @command("search", "s", "manga", about="Find a manga on every site at once", section="Reading", everywhere=True)
 async def search_command(bot, message, query):
     if ui.is_group(message):
@@ -195,7 +215,18 @@ async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
     text = ui.head(f"🔍 {esc(cut(data['q'], 80))}") + ui.table(("#", "Title", "Sites"), lines)
     text += ui.foot(f"{len(groups)} title{'s' * (len(groups) != 1)} on {data['asked']} sites")
     return text, ui.kb(*ui.rows(buttons, 1), ui.pager(page, pages, lambda n: f"r:{qid}:{n}"),
-                       [ui.btn("Search one site", f"w:{qid}", "🌐"), ui.btn("Home", "home", "🏠")])
+                       [ui.btn("Random result", f"rr:{qid}", "🎲"), ui.btn("Search one site", f"w:{qid}", "🌐"),
+                        ui.btn("Home", "home", "🏠")])
+
+
+@button("rr")
+async def random_result(bot, query, qid):
+    """One result at random from a finished search."""
+    data = await db.ref(qid)
+    groups = (data or {}).get("groups") or []
+    if not groups:
+        raise Gone("This search is too old. Please send the title again.")
+    await open_manga(bot, query, random.choice(groups)[0], qid)
 
 
 @button("r")
@@ -293,6 +324,7 @@ async def open_manga(bot, target, mid, qid=""):
 
 async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others: list[Manga]) -> None:
     uid, mid = target.from_user.id, manga.id
+    await db.put_refs({mid: manga.dump()})  # so the Share link below keeps working
     unique = _select(chapters, 0)
     facts = [("Site", esc(SITES[manga.site].name)), ("Chapters", len(unique)),
              ("Latest", esc(cut(chapters[0].title, 60)))]
@@ -311,7 +343,7 @@ async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others
          ui.btn("Post to a channel", f"p:{mid}", "📢")],
         [others and ui.btn(f"Other sites ({len(others)})", f"o:{mid}", "🌐"),
          ui.btn("Open site", url=engine.site_url(manga), icon="🔗")],
-        [_back(uid)],
+        [_back(uid), ui.btn("Share", copy_text=f"https://t.me/{bot.me.username}?start=m_{mid}", icon="🔗")],
     )
     await ui.show(bot, target, text, markup, await jobs.card(manga), manga.poster)
 
@@ -541,7 +573,7 @@ async def queue_page(bot, target, *_):
         if task.id in jobs.running:
             step = "▶ " + step
         if task.id in jobs.running and task.total:
-            step += f" {task.done * 100 // max(1, task.total)}%"
+            step += " " + ui.bar(task.done, task.total, 8)
         lines.append((esc(cut(task.manga.title, 40)), esc(task.label), step))
     text = ui.head("📋 Queue") + ui.table(("Manga", "Chapter", "Now"), lines)
     notes = [f"and {len(tasks) - 12} more" if len(tasks) > 12 else "", f"{auto} automatic posts" if auto else ""]

@@ -12,7 +12,7 @@ from richgram import rich_reply
 
 from .. import db, engine, jobs, prefs, ui
 from ..router import MENU, allowed, button, command
-from ..text import duration, esc
+from ..text import cut, duration, esc
 
 PARTY = 5046509860389126442  # message effect: confetti
 STARTED = int(time.time())  # the start page shows how long the bot has been up
@@ -83,19 +83,30 @@ async def in_private(bot, message, text: str, start: str) -> None:
 @button("home")
 async def home(bot, target, *_):
     user = target.from_user
+    uid = user.id
+    tracks = await db.user_tracks(uid)
     text = (
         ui.head(f"✨ {esc(bot.me.first_name)}", 2)
-        + f"<p>Hi {person(user)}! Send me the name of a manga, manhwa or manhua. "
-          f"I look for it on <b>{len(engine.SITES)} sites</b> at once.</p>"
-        + ui.table(None, [
-            ("🔍 <b>Search</b>", "Type a title or paste a link"),
-            ("🔔 <b>Follow</b>", "New chapters come to you"),
-            ("📥 <b>Download</b>", "PDF or CBZ, one chapter or all"),
-            ("📢 <b>Auto-post</b>", "Your channels, your design"),
+        + f"<p>Hi {person(user)}! Send me the name of a manga, manhwa or manhua — I search "
+          f"<b>{len(engine.SITES)} sites</b> at once and bring chapters back as PDF or CBZ. "
+          f"Follow a series and new chapters come to you; link a channel and the bot posts there itself.</p>"
+        + ui.kv([
+            ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
+            ("Following", len(tracks)),
+            ("Waiting now", len(jobs.of_user(uid))),
+            ("Sites", len(engine.SITES)),
         ])
     )
+    rows = [list(row) for row in home_keyboard().inline_keyboard]
+    if tracks:
+        try:  # the series checked most recently, one tap back in
+            manga = engine.Manga.load(max(tracks, key=lambda r: r.get("checked") or 0)["manga"])
+            await db.put_refs({manga.id: manga.dump()})
+            rows.insert(1, [ui.btn(f"Continue: {cut(manga.title, 32)}", f"m:{manga.id}", "▶️", "green")])
+        except Exception:
+            pass  # a broken saved series must never break the start page
     picture = config.START_PIC if Path(config.START_PIC).exists() else None
-    await ui.show(bot, target, text, home_keyboard(), picture)
+    await ui.show(bot, target, text, ui.kb(*rows), picture)
 
 
 @button("joined", free=True)

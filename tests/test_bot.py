@@ -1668,3 +1668,85 @@ def test_classic_handles_channel_names():
     assert _asyncio.run(ui._classic("ChisaUpdates")) is False
     assert _asyncio.run(ui._classic(-1001234567)) is False
     assert _asyncio.run(ui._classic(None)) is False
+
+
+def test_home_shows_status_and_continue(tmp_path):
+    from manhua import db, engine, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling",
+                             "https://asurascans.com/manga/solo-leveling/", None, {})
+        await db.add_track(user_id=UID, chat_id=UID, title=manga.title, source="asura", url=manga.url,
+                           manga=manga.dump(), backups=[], last_number=12.0, opts={}, paused=False,
+                           next_check=db.now() + 60, fails=0, error="", last_url="", checked=1700000000)
+        await router.on_message(bot, message("/start"))
+        _chat, text, markup = bot.sent[-1]
+        assert "Following" in text and "Free" in text
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert any(d.startswith("m:") for d in datas)  # Continue back to the series
+
+        await db.seen(4242, "Other", "other")
+        await router.on_message(bot, message("/start", uid=4242))
+        _chat, text, markup = bot.sent[-1]
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert not any(d.startswith("m:") for d in datas)  # nothing followed, nothing to continue
+
+    run(tmp_path, body)
+
+
+def test_random_command_and_random_result(tmp_path, monkeypatch):
+    from manhua import db, engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        picked = []
+
+        async def fake_open(bot_, target, mid, qid=""):
+            picked.append(mid)
+
+        async def fake_search(site, query, wait=None):
+            return [engine.Manga(site, "S:madara/test", "Solo Leveling",
+                                 "https://x.example/manga/solo/", None, {})]
+
+        monkeypatch.setattr(engine, "search", fake_search)
+        monkeypatch.setattr(engine, "pick_sites", lambda langs, adult, skip_down=True: ["asura"])
+        monkeypatch.setattr(search_h, "open_manga", fake_open)
+        await search_h.random_manga(bot, message("/random"), "")
+        assert picked and await db.ref(picked[0])  # opened, and the ref was stored
+
+        m1 = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
+        m2 = engine.Manga("asura", "W:asurascans", "Solo Leveling Ragnarok", "https://x.example/2", None, {})
+        await db.put_refs({m1.id: m1.dump(), m2.id: m2.dump(),
+                           "qtest": {"q": "solo", "sites": None, "groups": [[m1.id], [m2.id]], "asked": 2}})
+        await search_h.random_result(bot, SN(from_user=SN(id=UID)), "qtest")
+        assert picked[-1] in (m1.id, m2.id)
+
+    run(tmp_path, body)
+
+
+def test_manga_page_has_share_button(tmp_path, monkeypatch):
+    from manhua import engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+
+        async def no_card(manga):
+            return None
+
+        monkeypatch.setattr(search_h.jobs, "card", no_card)
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling",
+                             "https://asurascans.com/manga/solo-leveling/", None, {})
+        chapters = [engine.Chapter("Chapter 1", "https://asurascans.com/manga/solo-leveling/chapter-1/")]
+        await search_h._manga_page(bot, message("open"), manga, chapters, [])
+        _chat, _text, markup = bot.sent[-1]
+        # copy-text payloads live in button.copy_text.text in this fork
+        copies = [getattr(b.copy_text, "text", "") if getattr(b, "copy_text", None) else ""
+                  for row in markup.inline_keyboard for b in row]
+        assert any("start=m_" in c for c in copies)
+
+    run(tmp_path, body)

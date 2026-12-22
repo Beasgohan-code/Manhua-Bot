@@ -105,6 +105,7 @@ async def _main(bot, target, uid, choice):
         ("Update channel", esc(names.get(choice["news"], "")) or "none"),
         ("Dump channel", esc(names.get(choice["dump"], "")) or "none"),
         ("New chapters", on(choice["watch"])),
+        ("Sites", len(SITES)),
     ])
     await ui.show(bot, target, text, ui.kb(
         [ui.btn("Files", "s:files", "📄", "blue"), ui.btn("Names", "s:names", "✍️", "blue")],
