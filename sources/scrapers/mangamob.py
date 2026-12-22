@@ -51,18 +51,24 @@ class MangaMobWebs(Scraper):
     query = quote(query)
     request_url = f'https://comivex.com/browse-comics/?search={query}'
     page = await self.get(request_url, headers=self.headers)
+    if not page:
+      return []
     bs = BeautifulSoup(page, "html.parser")
-    cards = bs.find_all('div', class_='item item-spc')
     results = []
-    for card in cards:
-        a_tag = card.find('a')
-        if a_tag is not None:
-          name = a_tag.find("img").get('alt').strip()
-          url = urljoin(self.url, a_tag.get('href').strip())
+    for card in bs.find_all('div', class_='item item-spc'):
+        try:
+          a_tag = card.find('a')
+          if a_tag is None:
+            continue
           img_tag = card.find("img")
-          image =(
-            img_tag.get('src').strip()) if img_tag else None
-          results.append({"title": name, "url": url, "poster": image})
+          name = ((img_tag.get('alt') or '').strip() if img_tag else '') or a_tag.get_text(" ", strip=True)
+          href = (a_tag.get('href') or '').strip()
+          if not href or not name:
+            continue
+          image = ((img_tag.get('data-src') or img_tag.get('src') or '').strip() or None) if img_tag else None
+          results.append({"title": name, "url": urljoin(self.url, href), "poster": image})
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int = 1):
     results = data

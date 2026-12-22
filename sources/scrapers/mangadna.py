@@ -32,14 +32,23 @@ class ManhaDNAWebs(Scraper):
     try:
       bs = BeautifulSoup(html, "html.parser")
       con = bs.find(class_="listupd")
-      cards = con.find_all(class_="hinner")
+      cards = con.find_all(class_="hinner") if con else []
       for card in cards:
-        _tag = card.find(class_="htitle")
-        data = {}
-        data['url'] = urljoin(self.url, _tag.find_next("a").get("href"))
-        data['title'] = card.find_next("a").get("title")
-        data['poster'] = card.find_next("img").get("data-src")
-        results.append(data)
+        try:
+          _tag = card.find(class_="htitle")
+          link = (_tag.find("a") if _tag else None) or card.find("a")
+          href = (link.get("href") or "").strip() if link else ""
+          title = ((link.get("title") or "") if link else "") or (link.get_text(" ", strip=True) if link else "")
+          if not href or not title:
+            continue
+          img = card.find("img")
+          data = {}
+          data['url'] = urljoin(self.url, href)
+          data['title'] = title.strip()
+          data['poster'] = (img.get("data-src") or img.get("src")) if img else None
+          results.append(data)
+        except Exception:
+          continue
     except Exception as e:
       logger.exception(f"MangaDNA Error: {e}")
     finally:

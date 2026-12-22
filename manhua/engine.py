@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from . import db
 from .text import digest, norm_title, num, parse_number, read_info, title_from_url
@@ -327,7 +327,7 @@ class WebsEngine(Engine):
         for item in found or []:
             if isinstance(item, dict) and item.get("title") and item.get("url"):
                 raw = plain(item)
-                out.append({"title": raw["title"], "url": raw["url"], "poster": raw.get("poster"), "raw": raw})
+                out.append({"title": raw["title"], "url": raw["url"], "poster": _picture(raw.get("poster"), self.base), "raw": raw})
         return out
 
     async def _rows(self, data: dict) -> list[dict]:
@@ -378,7 +378,7 @@ class ClientEngine(Engine):
 
     async def search(self, query: str) -> list[dict]:
         found = await self.scraper.search(query)
-        return [{"title": str(card.name), "url": str(card.url), "poster": card.picture_url, "raw": {}}
+        return [{"title": str(card.name), "url": str(card.url), "poster": _picture(card.picture_url, self.base), "raw": {}}
                 for card in found or [] if card and card.name and card.url]
 
     async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
@@ -479,6 +479,14 @@ def explain(exc: BaseException) -> str:
         return "blocked by Cloudflare"
     if "ssl" in text or "certificate" in text:
         return "secure connection failed"
+    if "429" in text or "too many requests" in text or "rate limit" in text:
+        return "rate-limited by the site, try again shortly"
+    if "403" in text or "forbidden" in text:
+        return "the site refused us (blocked)"
+    if "404" in text or "not found" in text:
+        return "that page no longer exists on the site"
+    if any(code in text for code in (" 500", "'500", " 502", "'502", " 503", "'503", " 504", "'504")):
+        return "the site is having trouble right now"
     if "connect" in text or "proxy" in text:
         return "could not connect to the site"
     if kind in ("AttributeError", "TypeError", "KeyError", "IndexError", "ValueError", "JSONDecodeError"):
@@ -535,11 +543,23 @@ async def _search(site: Site, query: str, wait: float) -> list[Manga]:
     return await _thread.run(job(), wait * len(site.engines) + 1)
 
 
-def _picture(url: Any) -> str | None:
+def _picture(url: Any, base: str = "") -> str | None:
+    """Absolute http(s) address for a poster/page link, or None.
+
+    Many scrapers hand back site-relative paths (``/uploads/c.jpg``); resolve
+    those against the page they came from instead of throwing them away.
+    """
     if not isinstance(url, str) or not url.strip():
         return None
     url = url.strip()
-    return "https:" + url if url.startswith("//") else (url if url.startswith("http") else None)
+    if url.startswith("//"):
+        return "https:" + url
+    if url.startswith("http"):
+        return url
+    if base:
+        joined = urljoin(base, url)
+        return joined if joined.startswith("http") else None
+    return None
 
 
 async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> list[Manga]:
@@ -628,7 +648,7 @@ async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> tuple[
             break
     if not chapters:
         raise SourceError(problem or "no chapters found on the site")
-    full.poster = manga.poster or _picture(extra.get("poster"))
+    full.poster = manga.poster or _picture(extra.get("poster"), manga.url)
     full.info = {**manga.info, **(extra.get("info") or {})}
     if len(_details) > 300:
         for key, _ in sorted(_details.items(), key=lambda kv: kv[1][0])[:150]:
@@ -651,7 +671,7 @@ async def pages(manga: Manga, chapter: Chapter) -> tuple[list[str], str]:
         raise SourceError(explain(exc)) from None
     seen, urls = set(), []
     for url in found:
-        url = _picture(url)
+        url = _picture(url, chapter.url or manga.url)
         if url and url not in seen:
             seen.add(url)
             urls.append(url)

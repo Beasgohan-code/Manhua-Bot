@@ -54,6 +54,9 @@ class MangaClient(AsyncClient, metaclass=LanguageSingleton):
     def __init__(self, *args, name="client", **kwargs):
         if name == "client":
             raise NotImplementedError
+        # httpx defaults to a 5s timeout; manga sites routinely answer slower
+        # than that, and the engine allows 25s per search.
+        kwargs.setdefault("timeout", 30)
         super().__init__(*args, **kwargs)
         self.name = name
 

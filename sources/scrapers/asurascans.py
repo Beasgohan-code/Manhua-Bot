@@ -29,15 +29,25 @@ class AsuraScansWebs(Scraper):
     container = bs.find(class_="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 gap-3 p-4")
     results = []
     if container:
-      cards = container.find_all("a")
-      for card in cards:
-        data = {}
-        data['url'] = urljoin(self.url, card.get('href').strip())
-        data['poster'] = card.find_next('img').get('src').strip()
-        data['type'] = card.find_next('span').text.strip()
-        data['title'] = card.find_next('span', class_="block text-[13.3px] font-bold").text.strip()
-        data['id'] = data['url'].split("-")[-1]
-        results.append(data)
+      for card in container.find_all("a"):
+        try:
+          href = (card.get('href') or '').strip()
+          title_tag = card.find('span', class_="block text-[13.3px] font-bold")
+          title = title_tag.text.strip() if title_tag else ''
+          if not href or not title:
+            continue
+          img = card.find('img')
+          type_tag = card.find('span')
+          url = urljoin(self.url, href)
+          results.append({
+            'url': url,
+            'poster': ((img.get('data-src') or img.get('src') or '').strip() if img else ''),
+            'type': type_tag.text.strip() if type_tag else '',
+            'title': title,
+            'id': url.split("-")[-1],
+          })
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data

@@ -1,6 +1,8 @@
 # If you find any bugs, please let us know in the channel updates.
 # You can 'git pull' to stay updated with the latest changes.
 
+import asyncio
+
 import requests
 from cloudscraper import create_scraper
 from asyncio import to_thread
@@ -19,29 +21,37 @@ class Scraper:
     self.session = Scraper._shared_session
   def close(self):
     pass
+  async def _call(self, method, url, rjson, cs, args, kwargs):
+      # One retry for answers that fail fast (refused connection, hiccuping
+      # gateway). A slow answer is not retried: the caller sets the timeout
+      # budget, and doubling a 30s wait helps nobody.
+      sender = self.scraper if cs else self.session
+      func = getattr(sender, method)
+      response = None
+      for attempt in range(2):
+        try:
+          response = await to_thread(func, url, *args, **kwargs)
+        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError):
+          if attempt:
+            raise
+          await asyncio.sleep(0.6)
+          continue
+        if response.status_code in (429, 502, 503, 504) and not attempt:
+          await asyncio.sleep(0.6)
+          continue
+        break
+      if response is not None and response.status_code == 200:
+        return response.json() if rjson else response.text
+      return None
   async def get(self, url, rjson=None, cs=None, timeout=30, *args, **kwargs):
       if 'timeout' not in kwargs:
           kwargs['timeout'] = timeout
-      if cs:
-        response = await to_thread(self.scraper.get, url, *args, **kwargs)
-      else:
-        headers = kwargs.get('headers', {})
-        kwargs['headers'] = headers
-        response = await to_thread(self.session.get, url, *args, **kwargs)
-      if response.status_code == 200:
-        return response.json() if rjson else response.text
-      else:
-        return None
+      if not cs:
+        kwargs.setdefault('headers', {})
+      return await self._call('get', url, rjson, cs, args, kwargs)
   async def post(self, url, rjson=None, cs=None, timeout=30, *args, **kwargs):
     if 'timeout' not in kwargs:
         kwargs['timeout'] = timeout
-    if cs:
-      response = await to_thread(self.scraper.post, url, *args, **kwargs)
-    else:
-      headers = kwargs.get('headers', {})
-      kwargs['headers'] = headers
-      response = await to_thread(self.session.post, url, *args, **kwargs)
-    if response.status_code == 200:
-      return response.json() if rjson else response.text
-    else:
-      return None
+    if not cs:
+      kwargs.setdefault('headers', {})
+    return await self._call('post', url, rjson, cs, args, kwargs)

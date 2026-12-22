@@ -1265,3 +1265,164 @@ def test_replacement_accepts_photo_or_document():
     assert label == "photo" and isinstance(media, InputMediaPhoto)
     assert _replacement(SN(document=None, photo=None)) == (None, "")
     assert _replacement(None) == (None, "")
+
+
+def test_picture_resolves_relative_urls():
+    from manhua.engine import _picture
+
+    assert _picture("/uploads/c.jpg", "https://x.com/manga/solo/") == "https://x.com/uploads/c.jpg"
+    assert _picture("covers/c.jpg", "https://x.com/manga/solo/") == "https://x.com/manga/solo/covers/c.jpg"
+    assert _picture("//cdn.x.com/c.jpg") == "https://cdn.x.com/c.jpg"
+    assert _picture("https://cdn.x.com/c.jpg") == "https://cdn.x.com/c.jpg"
+    assert _picture("data:image/png;base64,zz", "https://x.com/") is None
+    assert _picture("", "https://x.com/") is None
+    assert _picture(None) is None
+    assert _picture("/c.jpg") is None  # no base to resolve against
+
+
+def test_explain_speaks_http():
+    from manhua.engine import explain
+
+    assert "rate-limit" in explain(RuntimeError("Client error '429 Too Many Requests' for url"))
+    assert "refused" in explain(RuntimeError("Client error '403 Forbidden' for url"))
+    assert "no longer exists" in explain(RuntimeError("Client error '404 Not Found' for url"))
+    assert "trouble" in explain(RuntimeError("Server error '503 Service Unavailable' for url"))
+
+
+def test_plugin_clients_get_a_real_timeout():
+    import asyncio as _asyncio
+
+    from plugins.reaperscans import ReaperScansClient
+
+    async def body():
+        client = ReaperScansClient()
+        try:
+            assert client.timeout.read == 30  # httpx default was 5s: slow sites died
+        finally:
+            await client.aclose()
+
+    _asyncio.run(body())
+
+
+def test_base_scraper_retries_transient_failures():
+    import asyncio as _asyncio
+
+    import requests as _requests
+
+    from sources.base.scraper import Scraper
+
+    class Resp:
+        def __init__(self, code, text=""):
+            self.status_code, self.text = code, text
+
+    class Flaky:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise _requests.exceptions.ConnectionError("refused")
+            return Resp(200, "hello")
+
+    class Busy:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            return Resp(503 if self.calls == 1 else 200, "ok")
+
+    class Dead:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            return Resp(404)
+
+    async def body():
+        scraper = Scraper.__new__(Scraper)
+        flaky = Flaky()
+        scraper.session = scraper.scraper = flaky
+        assert await scraper.get("https://x.com/") == "hello" and flaky.calls == 2
+        busy = Busy()
+        scraper.session = busy
+        assert await scraper.get("https://x.com/") == "ok" and busy.calls == 2
+        dead = Dead()
+        scraper.session = dead
+        assert await scraper.get("https://x.com/") is None and dead.calls == 1  # 404: no retry
+
+    _asyncio.run(body())
+
+
+def test_searches_survive_junk_cards_round_two():
+    import asyncio as _asyncio
+
+    from sources.scrapers.asurascans import AsuraScansWebs
+    from sources.scrapers.mangamob import MangaMobWebs
+    from sources.scrapers.manhuafast import ManhuaFastWebs
+    from sources.scrapers.manhuaus import ManhuaUSWebs
+
+    asura_html = ("<div class='grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 gap-3 p-4'>"
+                  "<a href='/series/solo-leveling-1'><img data-src='https://asuracomic.net/c.jpg'>"
+                  "<span>Manhwa</span><span class='block text-[13.3px] font-bold'>Solo Leveling</span></a>"
+                  "<a>no href at all</a></div>")
+    us_html = ("<div class='tab-content-wrap'>"
+               "<div class='row c-tabs-item__content'>"
+               "<div class='tab-thumb c-image-hover'><a href='https://manhuaus.com/manga/solo/'>"
+               "<img data-src='https://manhuaus.com/c.jpg'></a></div>"
+               "<div class='post-title'><a>Solo Leveling</a></div></div>"
+               "<div class='row c-tabs-item__content'><span>broken card</span></div></div>")
+    mob_html = ("<div class='item item-spc'><a href='/comic/solo'><img alt='Solo Leveling' src='/c.jpg'></a></div>"
+                "<div class='item item-spc'><a href='/comic/noimg'>No Image Tale</a></div>"
+                "<div class='item item-spc'><span>no link</span></div>")
+
+    async def body():
+        asura = AsuraScansWebs()
+
+        async def fake_a(url, headers=None, **kw):
+            return asura_html
+
+        asura.get = fake_a
+        found = await asura.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling"]
+        assert found[0]["poster"].endswith("c.jpg") and found[0]["type"] == "Manhwa"
+
+        us = ManhuaUSWebs()
+
+        async def fake_u(url, headers=None, **kw):
+            return us_html
+
+        us.get = fake_u
+        found = await us.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling"]
+
+        mob = MangaMobWebs()
+
+        async def fake_m(url, headers=None, **kw):
+            return mob_html
+
+        mob.get = fake_m
+        found = await mob.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling", "No Image Tale"]
+        assert found[0]["poster"] == "/c.jpg"  # engine resolves relatives later
+
+        fast = ManhuaFastWebs()
+
+        async def fake_none(url, headers=None, **kw):
+            return "<html><body>gone</body></html>"
+
+        fast.get = fake_none
+        assert await fast.get_pictures("https://manhuafast.net/ch/1/") == []
+
+        async def fake_pages(url, headers=None, **kw):
+            return ("<div class='reading-content'>"
+                    "<img class='page-break no-gaps' data-src='https://manhuafast.net/1.jpg'>"
+                    "<div class='page-break no-gaps'><img src='https://manhuafast.net/2.jpg'></div></div>")
+
+        fast.get = fake_pages
+        pages = await fast.get_pictures("https://manhuafast.net/ch/1/")
+        assert pages == ["https://manhuafast.net/1.jpg", "https://manhuafast.net/2.jpg"]
+
+    _asyncio.run(body())

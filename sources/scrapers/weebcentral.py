@@ -72,11 +72,12 @@ class WeebCentralWebs(Scraper):
       if chapters:
         bs = BeautifulSoup(chapters, "html.parser")
         tags_= bs.find(class_="flex flex-col gap-4")
-        tags_ = tags_.find_all("li")
+        tags_ = tags_.find_all("li") if tags_ else []
         geners = None
         if tags_:
           for tag in tags_:
-            tag_fornt = tag.findNext("strong").text.strip()
+            strong = tag.find("strong")
+            tag_fornt = strong.text.strip() if strong else ""
             tag_back = tag.find_all("span")
             tag_back = [i.text.strip() for i in tag_back]
             tag_back = ' '.join(tag_back) if tag_back else None

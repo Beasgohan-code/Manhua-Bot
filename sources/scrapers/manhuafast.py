@@ -59,7 +59,7 @@ class ManhuaFastWebs(Scraper):
     if content:
       bs = BeautifulSoup(content, "html.parser")
       con = bs.find(class_="summary_content_wrap")
-      generes = con.find_next(class_="genres-content")
+      generes = con.find_next(class_="genres-content") if con else None
       generes = ", ".join([g.text.strip() for g in generes.find_all("a")]) if generes else "N/A"
       des = bs.find(class_="summary__content show-more").text.strip() if bs.find(class_="summary__content show-more") else "N/A"
       results['msg'] = DEAULT_MSG_FORMAT.format(
@@ -116,14 +116,21 @@ class ManhuaFastWebs(Scraper):
     return chapters_list[(page - 1) * 60:page * 60] if page != 1 else chapters_list
   async def get_pictures(self, url, data=None):
     response = await self.get(url, headers=self.headers)
+    if not response:
+      return []
     bs = BeautifulSoup(response, "html.parser")
     div_tags = bs.find(class_="reading-content")
-    imgs_tags = div_tags.find_all(class_="page-break no-gaps")
+    if not div_tags:
+      return []
     image_links = []
-    for img in imgs_tags:
-      image_url = img.find_next('img').get('data-src').strip()
+    for img in div_tags.find_all(class_="page-break no-gaps"):
+      candidate = img if img.name == "img" else (img.find('img') or img.find_next('img'))
+      if candidate is None:
+        continue
+      image_url = (candidate.get('data-src') or candidate.get('src') or '').strip()
       image_url = image_url.replace('https:///', 'https://')
-      image_links.append(image_url)
+      if image_url:
+        image_links.append(image_url)
     return image_links
   async def get_updates(self, page:int=1):
     output = []
