@@ -23,7 +23,7 @@ def _pic(img) -> str:
     then a plain src, then the first srcset candidate."""
     if img is None:
         return ""
-    for attr in ("data-lazy-src", "data-src", "data-cfsrc", "data-original", "src"):
+    for attr in ("data-backup", "data-lazy-src", "data-src", "data-cfsrc", "data-original", "src"):
         value = (img.get(attr) or "").strip()
         if value:
             return value
@@ -51,7 +51,7 @@ class MadaraWebs(Scraper):
             return []
         bs = BeautifulSoup(content, "html.parser")
         results, seen = [], set()
-        for item in bs.select(".c-tabs-item__content, .tab-item"):
+        for item in bs.select(".c-tabs-item__content, .tab-item, div.page-item-detail"):
             link = item.select_one(".post-title a, a")
             if link is None or not link.get("href"):
                 continue
