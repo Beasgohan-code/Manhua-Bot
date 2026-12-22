@@ -102,6 +102,14 @@ def is_picture(data: bytes) -> bool:
 
 async def picture(url: str, referer: str = "", tries: int = 4) -> bytes:
     """One image. Sites that check where a request comes from get a few different answers."""
+    if url.startswith("file://"):
+        try:
+            data = Path(url[len("file://"):]).read_bytes()
+        except OSError as exc:
+            raise PagesMissing(f"missing local page for {url!r}") from exc
+        if is_picture(data):
+            return data
+        raise PagesMissing(f"not a picture for {url!r}")
     parts = urlsplit(url)
     referers = [referer, "", f"{parts.scheme}://{parts.netloc}/"]
     last = "no answer"
