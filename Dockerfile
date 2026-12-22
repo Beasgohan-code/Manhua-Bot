@@ -23,7 +23,7 @@ RUN mkdir -p /data
 # keep_alive.py listens on $PORT (Render injects its own value at runtime).
 EXPOSE 8080
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
-    CMD-SHELL python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8080')+'/health',timeout=5)"
+    CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8080')+'/health',timeout=5)"
 
 VOLUME ["/data"]
 CMD ["python", "bot.py"]
