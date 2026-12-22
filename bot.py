@@ -9,7 +9,7 @@ from wzgram import idle
 from wzgram.enums import ChatType
 
 import config
-from manhua import app, db, engine, files, jobs, router, ui, watch
+from manhua import app, db, engine, files, jobs, restart as restarter, router, ui, watch
 from manhua.handlers import admin, channels, posts, search  # noqa: F401  (importing registers the handlers)
 from manhua.handlers import settings, start, tracks  # noqa: F401
 
@@ -90,8 +90,17 @@ async def _run(bot) -> None:
                           ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
         except Exception:
             log.exception("could not announce in the update channel")
-    log.info("ready: @%s, %s sites, %s scrapers%s", bot.me.username, len(engine.SITES),
-             engine.scraper_count(), f", {restored} queued jobs brought back" if restored else "")
+    log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
+             engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
+
+    pending = restarter.take()
+    if pending:
+        try:
+            await bot.edit_message_text(pending["chat"], pending["message_id"],
+                                        "✅ Bot restarted and is back online.")
+        except Exception:
+            await ui.send(bot, pending["chat"], ui.head("✅ Restarted") + ui.note(
+                "The bot restarted successfully and is back online."))
 
     await idle()
     log.info("shutting down…")

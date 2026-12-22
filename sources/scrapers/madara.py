@@ -63,19 +63,9 @@ class MadaraWebs(Scraper):
         if not content:
             return results
         bs = BeautifulSoup(content, "html.parser")
-        anchors = (bs.select("li.wp-manga-chapter a") or bs.select(".chapter-item a")
-                   or bs.select("#chapterlist a, .listing-chapters_wrap a"))
-        chapters = []
-        for anchor in anchors:
-            href = (anchor.get("href") or "").strip()
-            if not href:
-                continue
-            title = " ".join(anchor.get_text(" ", strip=True).split())
-            group = ""
-            if title.endswith(")") and " (" in title:
-                title, _, group = title[:-1].rpartition(" (")
-                title, group = title.strip(), group.strip()
-            chapters.append({"title": title, "url": urljoin(self.url, href), "group": group})
+        chapters = self._chapter_rows(bs)
+        if not chapters:  # some Madara installs load the list by AJAX instead
+            chapters = await self._ajax_chapters(results["url"], bs, content)
         results["chapters"] = chapters
         img = bs.select_one(".summary_image img")
         if img and _pic(img):
@@ -98,6 +88,56 @@ class MadaraWebs(Scraper):
             title=results.get("title", ""), status=status, genres=genres,
             summary=summary, url=results["url"])
         return results
+
+    def _chapter_rows(self, bs) -> list:
+        anchors = (bs.select("li.wp-manga-chapter a") or bs.select(".chapter-item a")
+                   or bs.select("#chapterlist a, .listing-chapters_wrap a"))
+        chapters = []
+        for anchor in anchors:
+            href = (anchor.get("href") or "").strip()
+            if not href:
+                continue
+            title = " ".join(anchor.get_text(" ", strip=True).split())
+            group = ""
+            if title.endswith(")") and " (" in title:
+                title, _, group = title[:-1].rpartition(" (")
+                title, group = title.strip(), group.strip()
+            chapters.append({"title": title, "url": urljoin(self.url, href), "group": group})
+        return chapters
+
+    async def _ajax_chapters(self, manga_url: str, bs, content: str) -> list:
+        """The ways Madara installs hide the chapter list behind AJAX."""
+        headers = {**self.headers, "Referer": manga_url, "X-Requested-With": "XMLHttpRequest"}
+        node = bs.select_one("[data-post-id]")
+        manga_id = (node.get("data-post-id") or "").strip() if node is not None else ""
+        if not manga_id:
+            match = re.search(r"data-post-id=[\"']?(\d+)|post_id[\"']?\s*:\s*\"?(\d+)"
+                              r"|\"manga_id\"\s*:\s*\"?(\d+)|name=[\"']manga_id[\"']\s+value=[\"'](\d+)",
+                              content)
+            if match:
+                manga_id = next((g for g in match.groups() if g), "")
+        attempts = []
+        if manga_id:
+            attempts.append((f"{self.url}wp-admin/admin-ajax.php",
+                             {"action": "manga_get_chapters", "manga": manga_id}))
+            attempts.append((f"{self.url}wp-admin/admin-ajax.php",
+                             {"action": "wp-manga-get-chapters", "manga_id": manga_id, "offset": "0"}))
+        attempts.append((f"{manga_url.rstrip('/')}/ajax/chapters/", {}))
+        slug = urlparse(manga_url).path.rstrip("/").rsplit("/", 1)[-1]
+        if slug:
+            attempts.append((f"{self.url}index.php",
+                             {"manga-core": slug, "manga_ajax": "1", "maction": "get_chapters"}))
+        for url, data in attempts:
+            try:
+                response = await self.post(url, headers=headers, data=data)
+            except Exception:
+                continue
+            if not response or not isinstance(response, str):
+                continue
+            chapters = self._chapter_rows(BeautifulSoup(response, "html.parser"))
+            if chapters:
+                return chapters
+        return []
 
     def iter_chapters(self, data, page: int = 1):
         if not data or "chapters" not in data:

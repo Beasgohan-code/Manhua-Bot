@@ -174,9 +174,8 @@ async def token_used(bot, message, token: str) -> None:
             f"Downloads work for the next {config.TOKEN_HOURS} hours."),
             ui.kb([ui.btn("Search", "find", "🔍", "blue")]))
     elif result == "fast":
-        await ui.send(bot, uid, ui.head("⚠️ That was too fast") + ui.note(
-            "Please open the link yourself and follow its steps. Skipping tools do not work."),
-            ui.kb([ui.btn("Try again", url=await prefs.token_link(bot, uid), icon="🔓", color="blue")]))
+        await ui.send(bot, uid, config.BYPASS_TXT,
+                      ui.kb([ui.btn("Try again", url=await prefs.token_link(bot, uid), icon="🔓", color="blue")]))
     else:
         await ui.send(bot, uid, ui.note("⚠️ This link is not valid any more. Start a download to get a new one."))
 

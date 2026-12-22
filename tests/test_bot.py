@@ -819,7 +819,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 69
+    assert len(engine.SITES) == 88
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -842,3 +842,188 @@ def test_amain_starts_client_before_running(tmp_path, monkeypatch):
         assert seen["started"] is True
         assert client.started is False  # and stopped again on the way out
     run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ 88 sites, telegraph, restart
+def test_mangathemesia_scraper_parsing():
+    import asyncio as _asyncio
+    import base64
+    import json as _json
+
+    from sources.scrapers.mangathemesia import MangaThemesiaWebs
+
+    scraper = MangaThemesiaWebs(base_url="https://rizzfables.com", sf="rizzcomic")
+    search_html = ("<div class='listupd'><div class='bs'><div class='bsx'>"
+                   "<a title='Solo Leveling' href='https://rizzfables.com/manga/solo-leveling/'>"
+                   "<img data-src='https://rizzfables.com/cover.jpg'></a></div></div></div>")
+    manga_html = ("<div class='bigcontent'><h1 class='entry-title'>Solo Leveling</h1>"
+                  "<div class='thumb'><img data-src='https://rizzfables.com/cover.jpg'></div>"
+                  "<div class='gnr'><a>Action</a></div><div class='desc'>A hunter story.</div>"
+                  "<span>Status</span> Ongoing</div>"
+                  "<div class='bxcl'><ul>"
+                  "<li><div class='lch'><a href='https://rizzfables.com/solo-leveling-chapter-2/'>Chapter 2</a></div></li>"
+                  "<li><div class='lch'><a href='https://rizzfables.com/solo-leveling-chapter-1/'>Chapter 1</a></div></li>"
+                  "</ul></div>")
+    chapter1_html = ("<div id='readerarea'><img data-src='https://cdn.example/1.jpg'>"
+                     "<img src='https://cdn.example/2.jpg'>"
+                     "<img data-src='data:image/gif;base64,x'></div>")
+    payload = "ts_reader.run(" + _json.dumps(
+        {"images": ["https://cdn.example/3.jpg", "https://cdn.example/4.jpg"]}) + ")"
+    chapter2_html = ('<script src="data:text/javascript;base64,'
+                     + base64.b64encode(payload.encode()).decode() + '"></script>')
+
+    async def fake_get(url, headers=None, **kw):
+        if "?title=" in url:
+            return search_html
+        if "chapter-2" in url:
+            return chapter2_html
+        if "chapter-1" in url:
+            return chapter1_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("cover.jpg")
+        data = await scraper.get_chapters({"title": "", "url": found[0]["url"], "poster": None})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2"
+        assert "Ongoing" in data["msg"] and "Action" in data["msg"]
+        pics = await scraper.get_pictures(rows[1]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+        pics2 = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics2 == ["https://cdn.example/3.jpg", "https://cdn.example/4.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_madara_ajax_chapters():
+    import asyncio as _asyncio
+
+    from sources.scrapers.madara import MadaraWebs
+
+    scraper = MadaraWebs(base_url="https://toonily.com", sf="toonily")
+    manga_html = ("<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<div data-post-id='4242'></div>")
+    ajax_html = ("<ul><li class='wp-manga-chapter'>"
+                 "<a href='https://toonily.com/manga/solo/chapter-1/'>Chapter 1 (Asura)</a></li></ul>")
+    calls = []
+
+    async def fake_get(url, headers=None, **kw):
+        return manga_html
+
+    async def fake_post(url, headers=None, data=None, **kw):
+        calls.append((url, data))
+        return ajax_html
+
+    scraper.get = fake_get
+    scraper.post = fake_post
+
+    async def body():
+        data = await scraper.get_chapters({"title": "Solo Leveling", "url": "https://toonily.com/manga/solo/"})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 1 and rows[0]["title"] == "Chapter 1" and rows[0]["group"] == "Asura"
+        assert calls and calls[0][0].endswith("wp-admin/admin-ajax.php")
+        assert calls[0][1] == {"action": "manga_get_chapters", "manga": "4242"}
+
+    _asyncio.run(body())
+
+
+def test_make_telegraph(tmp_path, monkeypatch):
+    import config
+    import requests
+
+    from manhua import files, prefs
+
+    assert "telegraph" in prefs.FORMATS
+    page = tmp_path / "0001.jpg"
+    page.write_bytes(b"fake-jpeg")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+
+    class Reply:
+        def __init__(self, payload):
+            self._p = payload
+            self.ok = True
+
+        def json(self):
+            return self._p
+
+        def raise_for_status(self):
+            pass
+
+    def fake_get(url, **kw):
+        return Reply({"ok": True, "result": {"access_token": "tok123"}})
+
+    def fake_post(url, **kw):
+        if url.endswith("/upload"):
+            return Reply([{"src": "/file/abc.jpg"}])
+        return Reply({"ok": True, "result": {"url": "https://telegra.ph/Solo-1-01-01"}})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests, "post", fake_post)
+    url = files.make_telegraph([page], "Solo Leveling 1")
+    assert url == "https://telegra.ph/Solo-1-01-01"
+    assert (tmp_path / "telegraph.json").exists()
+
+
+def test_restart_marker_and_command(tmp_path, monkeypatch):
+    async def body():
+        import os as _os
+
+        from manhua import restart as restarter
+        from manhua.handlers import admin
+
+        monkeypatch.setattr(restarter, "_PATH", tmp_path / "restart.json")
+        restarter.save(5, 9)
+        assert restarter.take() == {"chat": 5, "message_id": 9}
+        assert restarter.take() is None
+
+        done = []
+        monkeypatch.setattr(_os, "execv", lambda exe, argv: done.append((exe, argv)))
+        monkeypatch.setattr(_os, "chdir", lambda path: None)
+        await admin.restart_command(FakeBot(), message("/restart"), "")
+        assert done and done[0][1][-1].endswith("bot.py")
+        note = restarter.take()
+        assert note and note["chat"] == UID
+
+    run(tmp_path, body)
+
+
+def test_env_text_overrides(tmp_path, monkeypatch):
+    async def body():
+        import config
+        from manhua.handlers import start as start_handler
+
+        assert config.BYPASS_TXT and config.ADMIN_MODE_TXT
+
+        async def fake_use(uid, token):
+            return "fast"
+
+        async def fake_link(bot, uid):
+            return "https://short.example/abc"
+
+        monkeypatch.setattr(prefs, "use_token", fake_use)
+        monkeypatch.setattr(prefs, "token_link", fake_link)
+        monkeypatch.setattr(config, "BYPASS_TXT", "CUSTOMBYPASS")
+        bot = FakeBot()
+        await start_handler.token_used(bot, message("/start tok"), "tok")
+        assert "CUSTOMBYPASS" in bot.text_sent_to(UID)
+
+    run(tmp_path, body)
+
+
+def test_new_sites_wired_batch2():
+    for key in ("toonily", "mangasnosekai", "taurusfansub", "frierenonline", "manhuanext",
+                "mangagg", "inmortalscan", "lilymanga", "hadesnofansub", "webtoonxyz",
+                "mangadass", "rizzcomic", "bloomscans", "comicasura", "rokaricomics",
+                "mangatv", "evascans", "madarascans", "athreascans"):
+        assert key in engine.SITES, key
+    assert engine.SITES["bloomscans"].lang == "es"
+    assert engine.SITES["mangasnosekai"].lang == "es"
+    assert len(engine.SITES) == 88
+    assert engine.engine_count() == len(
+        {e for s in engine.SITES.values() for e in s.engines})
+    assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
+    assert engine._load("S:madara/toonily").base == "https://toonily.com/"

@@ -1,6 +1,6 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot. It searches **69 sites at once**,
+A Telegram manga/manhwa/manhua bot. It searches **88 sites at once**,
 downloads chapters as PDF/CBZ,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 

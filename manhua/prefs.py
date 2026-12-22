@@ -46,7 +46,7 @@ DEFAULTS: Dict[str, Any] = {
     "news_buttons": "",
     "news_sticker": None,
 }
-FORMATS = {"pdf": "PDF", "cbz": "CBZ", "both": "PDF + CBZ"}
+FORMATS = {"pdf": "PDF", "cbz": "CBZ", "both": "PDF + CBZ", "telegraph": "Telegraph"}
 QUALITY = {0: "Original", 95: "95%", 90: "90%", 85: "High (85%)", 80: "80%", 70: "Medium (70%)", 60: "60%",
            50: "Small (50%)", 40: "40%", 25: "Tiny (25%)"}
 

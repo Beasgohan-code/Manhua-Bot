@@ -447,3 +447,68 @@ def card(data: bytes, out: Path) -> Path:
         back.paste(front, (left, top), shape)
         back.save(out, "JPEG", quality=88, optimize=True)
     return out
+
+
+# ------------------------------------------------------------------ telegraph reading pages
+_TELEGRAPH = "https://api.telegra.ph"
+
+
+def _telegraph_token() -> str:
+    """An anonymous Telegraph account, created once and kept in DATA_DIR."""
+    import json
+
+    import requests
+
+    store = config.DATA_DIR / "telegraph.json"
+    try:
+        token = json.loads(store.read_text(encoding="utf-8")).get("access_token")
+        if token:
+            return token
+    except (OSError, ValueError, AttributeError):
+        pass
+    reply = requests.get(f"{_TELEGRAPH}/createAccount", timeout=30, params={
+        "short_name": "ManhuaBot", "author_name": "Manhua Bot"})
+    reply.raise_for_status()
+    token = ((reply.json().get("result") or {}).get("access_token"))
+    if not token:
+        raise ValueError("Telegraph refused to create an account")
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps({"access_token": token}), encoding="utf-8")
+    return token
+
+
+def make_telegraph(pages: Sequence[Path], title: str) -> str:
+    """Upload every page and return a Telegraph page showing them all.
+
+    Runs in a worker thread (plain requests). Raises ValueError with a
+    readable message when Telegraph refuses, so the job can report it.
+    """
+    import requests
+
+    token = _telegraph_token()
+    nodes = []
+    for path in pages:
+        with open(path, "rb") as handle:
+            reply = requests.post(f"{_TELEGRAPH}/upload", timeout=120,
+                                  files={"file": (Path(path).name, handle)})
+        src = None
+        try:
+            data = reply.json()
+            src = (data[0] or {}).get("src") if isinstance(data, list) and data else None
+        except ValueError:
+            pass
+        if not src:
+            raise ValueError(f"Telegraph rejected a page ({Path(path).name}); "
+                             "try a lower quality or the PDF format")
+        nodes.append({"tag": "img", "attrs": {"src": src}})
+    reply = requests.post(f"{_TELEGRAPH}/createPage", timeout=60, json={
+        "access_token": token, "title": title[:120] or "Manga chapter",
+        "content": nodes, "return_content": False})
+    url = None
+    try:
+        url = (reply.json().get("result") or {}).get("url")
+    except ValueError:
+        pass
+    if not url:
+        raise ValueError("Telegraph refused to create the page")
+    return url

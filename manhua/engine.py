@@ -196,6 +196,25 @@ SITES: Dict[str, Site] = {site.key: site for site in (
     Site("apollcomics", "Apoll Comics", ("S:madara/apollcomics",), lang="es"),
     Site("barmanga", "BarManga", ("S:madara/barmanga",), lang="es"),
     Site("dragontranslation", "Dragon Translation", ("S:madara/dragontranslation",), lang="es"),
+    Site("toonily", "Toonily", ("S:madara/toonily",)),
+    Site("mangasnosekai", "Mangas No Sekai", ("S:madara/mangasnosekai",), lang="es"),
+    Site("taurusfansub", "Taurus Fansub", ("S:madara/taurusfansub",), lang="es"),
+    Site("frierenonline", "Frieren Online", ("S:madara/frierenonline",)),
+    Site("manhuanext", "ManhuaNext", ("S:madara/manhuanext",)),
+    Site("mangagg", "MangaGG", ("S:madara/mangagg",)),
+    Site("inmortalscan", "Inmortal Scan", ("S:madara/inmortalscan",), lang="es"),
+    Site("lilymanga", "Lily Manga", ("S:madara/lilymanga",)),
+    Site("hadesnofansub", "Hades no Fansub", ("S:madara/hadesnofansub",), lang="es"),
+    Site("webtoonxyz", "WebtoonXYZ", ("S:madara/webtoonxyz",)),
+    Site("mangadass", "Manga Dass", ("S:madara/mangadass",)),
+    Site("rizzcomic", "Rizz Comic", ("S:mangathemesia/rizzcomic",)),
+    Site("bloomscans", "Bloom Scans", ("S:mangathemesia/bloomscans",), lang="es"),
+    Site("comicasura", "Comic Asura", ("S:mangathemesia/comicasura",)),
+    Site("rokaricomics", "Rokari Comics", ("S:mangathemesia/rokaricomics",)),
+    Site("mangatv", "Manga TV", ("S:mangathemesia/mangatv",), lang="es"),
+    Site("evascans", "Eva Scans", ("S:mangathemesia/evascans",)),
+    Site("madarascans", "Madara Scans", ("S:mangathemesia/madarascans",)),
+    Site("athreascans", "Athrea Scans", ("S:mangathemesia/athreascans",)),
 )}
 LANGUAGES = {"es-la": "es"}
 _OPTIONS = {
@@ -216,12 +235,37 @@ _OPTIONS = {
     "S:madara/apollcomics": {"base_url": "https://apollcomics.es", "sf": "apollcomics"},
     "S:madara/barmanga": {"base_url": "https://archiviumbar.com", "sf": "barmanga"},
     "S:madara/dragontranslation": {"base_url": "https://dragontranslation.org", "sf": "dragontranslation"},
+    "S:madara/toonily": {"base_url": "https://toonily.com", "sf": "toonily"},
+    "S:madara/mangasnosekai": {"base_url": "https://mangasnosekai.com", "sf": "mangasnosekai"},
+    "S:madara/taurusfansub": {"base_url": "https://lectortaurus.com", "sf": "taurusfansub"},
+    "S:madara/frierenonline": {"base_url": "https://www.frieren.online", "sf": "frierenonline"},
+    "S:madara/manhuanext": {"base_url": "https://manhuanext.com", "sf": "manhuanext"},
+    "S:madara/mangagg": {"base_url": "https://mangagg.com", "sf": "mangagg"},
+    "S:madara/inmortalscan": {"base_url": "https://scan-inmortal.com", "sf": "inmortalscan"},
+    "S:madara/lilymanga": {"base_url": "https://lilymanga.net", "sf": "lilymanga"},
+    "S:madara/hadesnofansub": {"base_url": "https://lectorhades.latamtoon.com", "sf": "hadesnofansub"},
+    "S:madara/webtoonxyz": {"base_url": "https://www.webtoon.xyz", "sf": "webtoonxyz"},
+    "S:madara/mangadass": {"base_url": "https://mangadass.com", "sf": "mangadass"},
+    # Sites on the MangaThemesia WordPress theme (sources/scrapers/mangathemesia.py).
+    "S:mangathemesia/rizzcomic": {"base_url": "https://rizzfables.com", "sf": "rizzcomic"},
+    "S:mangathemesia/bloomscans": {"base_url": "https://bloomscans.com", "sf": "bloomscans"},
+    "S:mangathemesia/comicasura": {"base_url": "https://comicasura.net", "sf": "comicasura"},
+    "S:mangathemesia/rokaricomics": {"base_url": "https://rokaricomics.com", "sf": "rokaricomics"},
+    "S:mangathemesia/mangatv": {"base_url": "https://mangatv.net", "sf": "mangatv"},
+    "S:mangathemesia/evascans": {"base_url": "https://evascans.net", "sf": "evascans"},
+    "S:mangathemesia/madarascans": {"base_url": "https://madarascans.net", "sf": "madarascans"},
+    "S:mangathemesia/athreascans": {"base_url": "https://athreascans.com", "sf": "athreascans"},
 }
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 
 
 def scraper_count() -> int:
     return len({name.split("/")[0] for site in SITES.values() for name in site.engines})
+
+
+def engine_count() -> int:
+    """Every engine entry, counting site and language variants separately."""
+    return len({name for site in SITES.values() for name in site.engines})
 
 
 # ------------------------------------------------------------------ adapters

@@ -98,6 +98,16 @@ FSUB = [pair for pair in (_fsub_pair(p) for p in _text("FSUB_CHANNELS", "FORCE_S
         if pair[1]]
 FSUB_TEXT = _text("FORCE_SUB_TEXT")  # the owner can word the join page
 PRIVATE = _flag("PRIVATE_MODE", "IS_PRIVATE")
+# Wording for two special pages; the operator can replace either through the environment.
+BYPASS_TXT = _text("BYPASS_TXT", default=(
+    "<blockquote><b>🔑 That unlock link doesn't count</b></blockquote>\n"
+    "<blockquote>It was already opened, opened too quickly, or opened by someone else. "
+    "Please request a fresh link and open it yourself — skipping tools and shared links "
+    "don't work.</blockquote>"))
+ADMIN_MODE_TXT = _text("ADMIN_MODE_TXT", default=(
+    "<blockquote><b>🔒 Admin mode</b></blockquote>\n"
+    "<blockquote>This bot is private right now — only premium users and admins can use it. "
+    "Please try again later.</blockquote>"))
 
 # Link shortener: address with {} where the link goes, e.g. https://site.com/api?api=KEY&url={}
 SHORTENER = _text("SHORTENER_API", "SHORTENER")

@@ -83,6 +83,8 @@ def setup_logging() -> None:
                         datefmt="%H:%M:%S")
     for name in ("pyrogram", "wzgram", "httpx", "httpcore", "urllib3", "asyncio"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    # Sites occasionally serve odd encodings; bs4 replacing a character is not an error.
+    logging.getLogger("bs4.dammit").setLevel(logging.ERROR)
     rich = logging.getLogger("richgram")
     rich.setLevel(logging.DEBUG)
     rich.addFilter(_Louder())

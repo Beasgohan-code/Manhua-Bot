@@ -95,11 +95,10 @@ async def gate(bot, target, entry: Entry) -> bool:
     if entry.level or await prefs.is_admin(uid):
         return True
     if config.PRIVATE and not await prefs.is_premium(uid):
-        text = "This bot is private."
         if is_button:
-            await ui.toast(target, text, True)
+            await ui.toast(target, "This bot is private.", True)
         else:
-            await ui.send(bot, uid, ui.head("🔒 " + text) + ui.note("Ask its owner for access."))
+            await ui.send(bot, uid, config.ADMIN_MODE_TXT)
         return False
     if config.FSUB and not entry.free:
         missing = await prefs.not_joined(bot, uid)

@@ -19,7 +19,7 @@ from wzgram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandS
 
 import config
 
-from .. import db, engine, jobs, prefs, ui, watch
+from .. import db, engine, jobs, prefs, restart as restarter, ui, watch
 from ..engine import SITES
 from ..router import ADMIN, MENU, OWNER, Gone, ask, button, command
 from ..text import cut, duration, esc, parse_duration, size_text
@@ -112,6 +112,20 @@ async def _restart(bot) -> None:
     except Exception:
         log.exception("stopping before restart")
     os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+@command("restart", about="Restart the bot process (same code, fresh start)", level=OWNER, section="Owner")
+async def restart_command(bot, message, _):
+    try:
+        sent = await ui.send(bot, message.chat.id, ui.head("♻️ Restarting…") + ui.note(
+            "The bot process is restarting now; this message turns into a confirmation when it is back."))
+    except Exception:
+        sent = None
+    if sent is not None:
+        restarter.save(sent.chat.id, sent.id)
+    await asyncio.sleep(0.5)  # let the message above reach Telegram first
+    os.chdir(config.ROOT)
+    os.execv(sys.executable, [sys.executable, "-B", str(config.ROOT / "bot.py")])
 
 
 @command("update", "pull", about="Update the bot from GitHub, then restart", level=OWNER, section="Owner")

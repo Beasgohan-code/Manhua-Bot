@@ -340,6 +340,7 @@ class Ready:
     pages: int
     path: Optional[Path] = None
     row: Optional[dict] = None
+    link: Optional[str] = None  # telegraph pages have a link instead of a file
 
 
 async def _process(task: Task) -> None:
@@ -387,6 +388,8 @@ async def _known(task: Task, kind: str, choice: dict, pictures: dict, values: di
              (k == "mark" and choice["mark"]) or (k == "thumb" and choice["thumb"] == "own")) else ""
              for k in prefs.PICTURES]
     key = digest("|".join([*(c.url for c in task.chapters), *map(str, look)]), 40)
+    if kind == "telegraph":  # a reading page is uploaded fresh each time, never cached as a file
+        return Ready(kind, key, name, 0, 0)
     row = await db.cached(key)
     return Ready(kind, key, f"{name}.{kind}", (row or {}).get("size", 0), (row or {}).get("pages", 0), row=row)
 
@@ -415,6 +418,16 @@ async def _build(task: Task, ready: List[Ready], choice: dict, pictures: dict, v
     values["pages"] = count
     out = []
     for item in ready:
+        if item.kind == "telegraph":
+            pages = [page.path for part in parts for page in part.pages]
+            title = f"{task.manga.title} {values['num']}".strip()
+            try:
+                link = await asyncio.to_thread(files.make_telegraph, pages, title)
+            except Exception as exc:
+                raise JobError(f"Telegraph: {exc}") from exc
+            size = sum(Path(p).stat().st_size for p in pages)
+            out.append(Ready(item.kind, item.key, item.name, size, count, link=link))
+            continue
         path = folder / f"file.{item.kind}"
         if item.kind == "pdf":
             await asyncio.to_thread(files.make_pdf, parts, path, Path(item.name).stem, first, last,
@@ -586,14 +599,18 @@ async def _deliver(task: Task, ready: List[Ready], choice: dict, values: dict, c
     sent = []
     for index, item in enumerate(ready):
         caption = make_caption(choice, values, item)
-        try:
-            message = await _send(task, item, chat, caption, markup)
-        except _Rebuild:
-            pictures = {name: await db.pic(prefs.pic_key(task.uid, name)) for name in prefs.PICTURES}
-            blank = Ready(item.kind, item.key, item.name, 0, 0)
-            ready[index] = item = (await _build(task, [blank], choice, pictures, values))[0]
-            task.step = "send"
-            message = await _send(task, item, chat, make_caption(choice, values, item), markup)
+        if item.kind == "telegraph":
+            text = caption + f'\n\n📖 <a href="{item.link}">Read on Telegraph</a>'
+            message = await calm(bot.send_message, chat, text, reply_markup=markup)
+        else:
+            try:
+                message = await _send(task, item, chat, caption, markup)
+            except _Rebuild:
+                pictures = {name: await db.pic(prefs.pic_key(task.uid, name)) for name in prefs.PICTURES}
+                blank = Ready(item.kind, item.key, item.name, 0, 0)
+                ready[index] = item = (await _build(task, [blank], choice, pictures, values))[0]
+                task.step = "send"
+                message = await _send(task, item, chat, make_caption(choice, values, item), markup)
         if message is None:
             raise JobError("Telegram did not accept the file")
         own_posts[(chat, message.id)] = time.monotonic()
