@@ -1225,3 +1225,43 @@ def test_hardened_searches_survive_junk_cards():
         assert found[0]["poster"].endswith("c.jpg")
 
     _asyncio.run(body())
+
+
+def test_manhwaclan_and_reaper_survive_bad_pages():
+    from plugins.manhwaclan import ManhwaClanClient
+    from plugins.reaperscans import ReaperScansClient
+
+    clan = ManhwaClanClient.__new__(ManhwaClanClient)
+    assert clan.mangas_from_page(b"<html><body>nothing here</body></html>") == []
+    page = ("<div class='tab-content-wrap'>"
+            "<div class='tab-thumb c-image-hover'><a href='https://manhwaclan.com/manga/solo/'>"
+            "<img alt='Solo Leveling' src='https://manhwaclan.com/c.jpg'></a></div>"
+            "<div class='tab-thumb c-image-hover'><span>no link</span></div></div>").encode()
+    found = clan.mangas_from_page(page)
+    assert len(found) == 1 and found[0].name == "Solo Leveling"
+    assert found[0].picture_url.endswith("c.jpg")
+    assert clan.chapters_from_page(b"<html></html>") == []
+
+    reaper = ReaperScansClient.__new__(ReaperScansClient)
+    assert reaper.mangas_from_page({"result": "error"}) == []
+    found = reaper.mangas_from_page({"meta": {"total": 2}, "data": [
+        {"title": "Solo Leveling", "series_slug": "solo-leveling", "thumbnail": None},
+        {"series_slug": "no-title"}]})
+    assert len(found) == 1 and found[0].name == "Solo Leveling" and found[0].picture_url == ""
+    chapters = reaper.chapters_from_page("fresh-slug", {"data": [
+        {"free_chapters": [{"chapter_name": "Chapter 1", "chapter_slug": "ch-1"},
+                           {"chapter_name": "Chapter 2"}]}]})
+    assert len(chapters) == 1 and chapters[0].name == "Chapter 1"
+
+
+def test_replacement_accepts_photo_or_document():
+    from manhua.handlers.posts import _replacement
+
+    from wzgram.types import InputMediaDocument, InputMediaPhoto
+
+    media, label = _replacement(SN(document=SN(file_id="doc1", file_name="chapter.pdf"), photo=None))
+    assert label == "chapter.pdf" and isinstance(media, InputMediaDocument)
+    media, label = _replacement(SN(document=None, photo=[SN(file_id="small"), SN(file_id="large")]))
+    assert label == "photo" and isinstance(media, InputMediaPhoto)
+    assert _replacement(SN(document=None, photo=None)) == (None, "")
+    assert _replacement(None) == (None, "")

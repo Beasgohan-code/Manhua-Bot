@@ -24,34 +24,39 @@ class ReaperScansClient(MangaClient):
         super().__init__(*args, name=name, headers=self.pre_headers, **kwargs)
 
     def mangas_from_page(self, data):
-        names = []
-        url = []
-        images = []
-        if data["meta"]["total"] > 0:
-            for manga in data["data"]:
-                names.append(manga["title"])
-                url.append(f'https://reaperscans.com/series/{manga["series_slug"]}')
-                thumb = manga["thumbnail"]
-                if not thumb.startswith("https://media.reaperscans.com/"):
-                    images.append(f'https://media.reaperscans.com/file/4SRBHm/{thumb}')
-                else:
-                    images.append(thumb)
-                chapters[f'{manga["series_slug"]}'] = manga["free_chapters"]
-        mangas = [MangaCard(self, *tup) for tup in zip(names, url, images)]
-        
+        if not isinstance(data, dict) or not (data.get("meta") or {}).get("total"):
+            return []
+        mangas = []
+        for manga in data.get("data") or []:
+            title = manga.get("title")
+            slug = manga.get("series_slug")
+            if not title or not slug:
+                continue
+            thumb = manga.get("thumbnail") or ""
+            if thumb.startswith("https://media.reaperscans.com/"):
+                image = thumb
+            elif thumb:
+                image = f"https://media.reaperscans.com/file/4SRBHm/{thumb}"
+            else:
+                image = ""
+            chapters[slug] = manga.get("free_chapters") or []
+            mangas.append(MangaCard(self, title, f"https://reaperscans.com/series/{slug}", image))
         return mangas
 
+
     def chapters_from_page(self, slugs: str, data: bytes, manga: MangaCard = None):
-        if slugs in chapters:
-            raws = chapters[slugs]
-            texts = [chapter["chapter_name"] for chapter in raws]
-            links = [f'https://reaperscans.com/series/{slugs}/{chapter["chapter_slug"]}' for chapter in raws]
-            return list(map(lambda x: MangaChapter(self, x[0], x[1], manga, []), zip(texts, links)))
-        
-        texts = [chapter["chapter_name"] for mangas in data["data"] for chapter in mangas["free_chapters"]]
-        links = [f'https://reaperscans.com/series/{slugs}/{chapter["chapter_slug"]}' for mangas in data["data"] for chapter in mangas["free_chapters"]]
-        
-        return list(map(lambda x: MangaChapter(self, x[0], x[1], manga, []), zip(texts, links)))
+        raws = chapters.get(slugs)
+        if raws is None:
+            raws = [chapter for mangas in (data or {}).get("data") or []
+                    for chapter in mangas.get("free_chapters") or []]
+        out = []
+        for chapter in raws:
+            name = chapter.get("chapter_name")
+            slug = chapter.get("chapter_slug")
+            if name and slug:
+                out.append(MangaChapter(self, name, f"https://reaperscans.com/series/{slugs}/{slug}", manga, []))
+        return out
+
 
     async def updates_from_page(self, content): #### This Fuction Need Further Modification. For Now It Might Not Work ####
         bs = BeautifulSoup(content, "html.parser")

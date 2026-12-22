@@ -72,7 +72,7 @@ check happy. The `.dockerignore` keeps `.env`, sessions and local data out of th
 ### Local
 
 ```bash
-python3.11 -m venv .venv && . .venv/bin/activate
+python3.12 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env   # fill in the required values
 python bot.py

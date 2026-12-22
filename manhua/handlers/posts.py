@@ -8,7 +8,7 @@ import re
 
 from wzgram.enums import ParseMode
 from wzgram.errors import RPCError
-from wzgram.types import InputMediaDocument
+from wzgram.types import InputMediaDocument, InputMediaPhoto
 
 import config
 
@@ -106,11 +106,26 @@ async def _usage(bot, message, text: str) -> None:
     await ui.send(bot, message.chat.id, ui.note(text))
 
 
+def _replacement(reply):
+    """The replied message's media as a replacement: (media, label), or (None, "").
+
+    A document is the usual case; a photo is accepted too, like Fiona's /replace.
+    """
+    doc = getattr(reply, "document", None)
+    if doc is not None:
+        return InputMediaDocument(doc.file_id), doc.file_name or "file"
+    photo = getattr(reply, "photo", None)
+    if photo:
+        return InputMediaPhoto(photo[-1].file_id), "photo"
+    return None, ""
+
+
 @command("replace", about="Swap the file in a channel post: reply to the new file with the post's link",
          section="Channels")
 async def replace(bot, message, text):
     reply, link = message.reply_to_message, _POST.search(text or "")
-    if link is None or reply is None or reply.document is None:
+    media, label = _replacement(reply)
+    if link is None or media is None:
         return await _usage(bot, message, "Send me the new file, then reply to it with "
                                           "<code>/replace https://t.me/channel/123</code>.")
     ref = int(f"-100{link.group(1)}") if link.group(1) else link.group(2)
@@ -123,17 +138,17 @@ async def replace(bot, message, text):
     if not post or post.empty or post.document is None:
         return await _usage(bot, message, "⚠️ That post has no file.")
     caption = (reply.caption or post.caption)
+    media.caption = caption.html if caption else ""
+    media.parse_mode = ParseMode.HTML
     try:
-        await bot.edit_message_media(chat, post_id, InputMediaDocument(
-            reply.document.file_id, caption=caption.html if caption else "", parse_mode=ParseMode.HTML),
-            reply_markup=post.reply_markup)
+        await bot.edit_message_media(chat, post_id, media, reply_markup=post.reply_markup)
     except RPCError as exc:
         log.info("replace in %s: %s", chat, exc)
         return await _usage(bot, message, "⚠️ I could not change that post. I need the right to edit messages there.")
     jobs.own_posts[(chat, post_id)] = asyncio.get_running_loop().time()
     await ui.send(bot, message.chat.id, ui.head("✅ File replaced") + ui.kv([
         ("Old", esc(cut(post.document.file_name or "file", 60))),
-        ("New", esc(cut(reply.document.file_name or "file", 60)))]),
+        ("New", esc(cut(label, 60)))]),
         ui.kb([ui.btn("Open the post", url=jobs.post_link(channel, post_id), icon="🔗")]))
 
 

@@ -26,34 +26,38 @@ class ManhwaClanClient(MangaClient):
 
     def mangas_from_page(self, page: bytes):
       bs = BeautifulSoup(page, "html.parser")
-      
       con = bs.find(class_="tab-content-wrap")
-      cards = con.find_all(class_="tab-thumb c-image-hover")
-      
-      mangas = [card.findNext('a') for card in cards]
-      
-      names = [manga.findNext("img").get("alt") for manga in mangas]
-      url = [manga.get("href") for manga in mangas]
-      images = [manga.findNext("img").get("src") for manga in mangas]
-      
-      mangas = [MangaCard(self, *tup) for tup in zip(names, url, images)]
-      
+      if not con:
+        return []
+      mangas = []
+      for card in con.find_all(class_="tab-thumb c-image-hover"):
+        link = card.find('a') or card.findNext('a')
+        if link is None:
+          continue
+        img = link.find('img') or card.find('img')
+        name = (img.get("alt") if img else "") or link.get_text(" ", strip=True)
+        href = link.get("href") or ""
+        if not href or not name:
+          continue
+        mangas.append(MangaCard(self, name, href, (img.get("src") or "") if img else ""))
       return mangas
-    
+
+
     def chapters_from_page(self, page: bytes, manga: MangaCard = None):
         bs = BeautifulSoup(page, "html.parser")
-        
         con = bs.find(class_="page-content-listing single-page")
-        
-        cards = con.find_all("li")
-        
-        mangas = [card.findNext('a') for card in cards]
-        
-        texts = [manga.string.strip() for manga in mangas]
-        
-        links = [manga.get("href") for manga in mangas]
-        
-        return list(map(lambda x: MangaChapter(self, x[0], x[1], manga, []), zip(texts, links)))
+        if not con:
+            return []
+        out = []
+        for card in con.find_all("li"):
+            link = card.find('a') or card.findNext('a')
+            if link is None or not link.get("href"):
+                continue
+            text = link.get_text(" ", strip=True)
+            if text:
+                out.append(MangaChapter(self, text, link["href"], manga, []))
+        return out
+
 
     async def updates_from_page(self):
         page = await self.get_url(self.updates_url)
