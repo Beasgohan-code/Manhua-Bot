@@ -132,7 +132,11 @@ PORT = _int("PORT")
 SUPPORT = _text("SUPPORT_URL", default="https://t.me/ChisaSupport")
 if SUPPORT.lower() in ("off", "none", "-"):
     SUPPORT = ""
-START_PIC = _text("START_PIC", default=str(ROOT / "assets" / "start.jpg"))
+# Page pictures: web addresses or local files (set START_PIC/PLAN_PIC/HELP_PIC to change).
+# Web ones are loaded by Telegram itself, so no download is needed.
+START_PIC = _text("START_PIC", default="https://iili.io/dvYuEtKj.jpg")
+PLAN_PIC = _text("PLAN_PIC", default="https://iili.io/omoKzxQ2.jpg")
+HELP_PIC = _text("HELP_PIC", default="https://iili.io/XJruKwox.jpg")
 
 
 def missing() -> list[str]:

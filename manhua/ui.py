@@ -264,6 +264,14 @@ Target = Union[Message, CallbackQuery]
 _PIC = '<img src="tg://photo?id=pic"/>'
 
 
+def usable_picture(picture: Union[str, Path, None]) -> bool:
+    """A picture that can be shown: a web address, or a file that exists."""
+    if not picture:
+        return False
+    text = str(picture)
+    return text.startswith(("http://", "https://")) or Path(text).exists()
+
+
 def _media(picture: Union[str, Path, None]) -> list | None:
     if not picture:
         return None

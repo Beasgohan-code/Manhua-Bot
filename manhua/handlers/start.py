@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 from wzgram.errors import RPCError
 
@@ -106,7 +105,7 @@ async def home(bot, target, *_):
             rows.insert(1, [ui.btn(f"Continue: {cut(manga.title, 32)}", f"m:{manga.id}", "▶️", "green")])
         except Exception:
             pass  # a broken saved series must never break the start page
-    picture = config.START_PIC if Path(config.START_PIC).exists() else None
+    picture = config.START_PIC if ui.usable_picture(config.START_PIC) else None
     await ui.show(bot, target, text, ui.kb(*rows), picture)
 
 
@@ -136,7 +135,8 @@ async def help_page(bot, target, *_):
         text += ui.details(label, ui.table(None, sorted(rows)), index == 0)
     if await prefs.is_admin(uid):
         text += ui.foot("Admin commands are only shown to admins.")
-    await ui.show(bot, target, text, ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+    picture = config.HELP_PIC if ui.usable_picture(config.HELP_PIC) else None
+    await ui.show(bot, target, text, ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]), picture)
 
 
 # ------------------------------------------------------------------ plan
@@ -165,9 +165,10 @@ async def plan(bot, target, *_):
         left = row["token_until"] - db.now()
         text += ui.note(f"Downloads are unlocked for {duration(left)}." if left > 0
                         else "Downloads need a quick unlock first. Premium users skip it.")
+    picture = config.PLAN_PIC if ui.usable_picture(config.PLAN_PIC) else None
     await ui.show(bot, target, text, ui.kb(
         [not premium and config.SUPPORT and ui.btn("Get premium", url=config.SUPPORT, icon="👑", color="green")],
-        [ui.btn("Home", "home", "🏠")]))
+        [ui.btn("Home", "home", "🏠")]), picture)
 
 
 @command("ping", about="How fast the bot answers", section="Reading")

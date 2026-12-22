@@ -810,6 +810,22 @@ def test_settings_shows_languages(tmp_path):
     run(tmp_path, body)
 
 
+def test_page_pictures_are_the_users_images():
+    import config
+
+    from manhua import ui
+
+    # the three pictures the owner chose — for home, plan and help, and no others
+    assert config.START_PIC == "https://iili.io/dvYuEtKj.jpg"
+    assert config.PLAN_PIC == "https://iili.io/omoKzxQ2.jpg"
+    assert config.HELP_PIC == "https://iili.io/XJruKwox.jpg"
+    for pic in (config.START_PIC, config.PLAN_PIC, config.HELP_PIC):
+        assert ui.usable_picture(pic)  # web addresses are shown as-is
+    assert not ui.usable_picture(None)
+    assert not ui.usable_picture("/no/such/file.jpg")
+    assert ui.usable_picture(__file__)  # an existing local file still works
+
+
 def test_download_files_carry_buttons(tmp_path, monkeypatch):
     manga, chapters = fake_site(monkeypatch)
 
