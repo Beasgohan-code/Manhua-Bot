@@ -42,28 +42,44 @@ class MangaDexClient(MangaClient):
         self.language_param = '&'.join([f'translatedLanguage[]={lang}' for lang in self.languages])
 
     def mangas_from_page(self, page: bytes):
-        dt = json.loads(page.decode())
+        if not page:
+            return []
+        try:
+            dt = json.loads(page.decode())
+        except (ValueError, AttributeError):
+            return []
+        cards = dt.get('data') or []
 
-        cards = dt['data']
+        def first_title(card):
+            titles = (card.get('attributes') or {}).get('title') or {}
+            return next(iter(titles.values()), 'Unknown') if titles else 'Unknown'
 
-        names = [list(card['attributes']['title'].values())[0] for card in cards]
-        ids = [card["id"] for card in cards]
+        names = [first_title(card) for card in cards]
+        ids = [card.get("id", "") for card in cards]
 
-        url = [f'https://api.mangadex.org/manga/{card["id"]}/feed?{self.language_param}' for card in cards]
+        url = [f'https://api.mangadex.org/manga/{card.get("id")}/feed?{self.language_param}' for card in cards]
 
-        cover_filename = lambda x: list(filter(lambda y: y['type'] == 'cover_art', x))[0]['attributes']['fileName']
+        def cover_url(card):
+            cover = next((r for r in (card.get('relationships') or []) if r.get('type') == 'cover_art'), None)
+            filename = (cover.get('attributes') or {}).get('fileName') if cover else None
+            return (f'https://uploads.mangadex.org/covers/{card.get("id")}/{filename}.512.jpg'
+                    if filename else '')
 
-        images = [f'https://uploads.mangadex.org/covers/{card["id"]}/{cover_filename(card["relationships"])}.512.jpg'
-                  for card in cards]
+        images = [cover_url(card) for card in cards]
 
         mangas = [MangaDexMangaCard(self, *tup) for tup in zip(names, url, images, ids)]
 
         return mangas
 
     def chapters_from_page(self, page: bytes, manga: MangaCard = None):
-        dt = json.loads(page.decode())
+        if not page:
+            return []
+        try:
+            dt = json.loads(page.decode())
+        except (ValueError, AttributeError):
+            return []
 
-        dt_chapters = dt['data']
+        dt_chapters = dt.get('data') or []
 
         visited = set()
         chapters = []
@@ -85,14 +101,18 @@ class MangaDexClient(MangaClient):
         return list(map(lambda x: MangaDexMangaChapter(self, x[0], x[1], manga, [], x[2]), zip(texts, links, ids)))
 
     async def pictures_from_chapters(self, content: bytes, response=None):
-        dt = json.loads(content)
-
-        if dt.get('result') == 'error':
+        try:
+            dt = json.loads(content)
+        except (ValueError, TypeError):
             return []
 
+        if dt.get('result') == 'error' or not dt.get('baseUrl'):
+            return []
+
+        chapter = dt.get('chapter') or {}
         base_url = dt['baseUrl']
-        chapter_hash = dt['chapter']['hash']
-        file_names = dt['chapter']['data']
+        chapter_hash = chapter.get('hash', '')
+        file_names = chapter.get('data') or []
 
         images_url = [f"{base_url}/data/{chapter_hash}/{file}" for file in file_names]
 

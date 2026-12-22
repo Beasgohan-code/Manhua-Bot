@@ -783,6 +783,22 @@ async def from_url(url: str) -> Manga | None:
 PROBES = {"en": ("solo", "the"), "es": ("amor", "el")}
 
 
+async def _answers(key: str) -> bool:
+    """Does the site answer at all from here, even when its search finds nothing?
+
+    Many sites block server/datacenter IPs (Cloudflare): the homepage then
+    also fails, which is a different problem from a changed search page.
+    """
+    try:
+        adapter = _load(SITES[key].engines[0])
+        getter = getattr(adapter.scraper, "get", None) or getattr(adapter.scraper, "get_url", None)
+        if getter is None or not adapter.base:
+            return False
+        return bool(await getter(adapter.base))
+    except Exception:
+        return False
+
+
 async def check_site(key: str) -> tuple[str, bool, str, float]:
     """Search one site with a common word. (site, works, detail, seconds)"""
     start = time.monotonic()
@@ -795,6 +811,9 @@ async def check_site(key: str) -> tuple[str, bool, str, float]:
             break
         if found:
             return key, True, f"{len(found)} results", time.monotonic() - start
+    if note == "found nothing":  # empty replies: blocked/dead, or only the search changed?
+        note = ("answers, but search finds nothing" if await _answers(key)
+                else "no answer from this server (blocked or dead)")
     return key, False, note, time.monotonic() - start
 
 

@@ -1136,3 +1136,51 @@ def test_owner_health_logs(tmp_path, monkeypatch):
         assert "Bot health" in bot.text_sent_to(UID)
 
     run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ site repair pass
+def test_mangadex_parsing_survives_coverless_cards():
+    """Regression (live /sites: MangaDex 'the site's page changed'):
+    a search result without cover_art used to crash the whole search."""
+    import json as _json
+
+    from plugins.mangadex import MangaDexClient
+
+    webs = MangaDexClient.__new__(MangaDexClient)
+    webs.language_param = "translatedLanguage[]=en"
+    payload = {"result": "ok", "data": [
+        {"id": "a1", "attributes": {"title": {"en": "Solo Leveling"}},
+         "relationships": [{"type": "cover_art", "attributes": {"fileName": "c1.jpg"}}]},
+        {"id": "b2", "attributes": {"title": {}}, "relationships": []},
+        {"id": "c3", "attributes": {"title": {"ja": "タイトル"}}, "relationships": []},
+    ]}
+    cards = webs.mangas_from_page(_json.dumps(payload).encode())
+    assert len(cards) == 3
+    assert cards[1].name == "Unknown"
+    assert cards[2].name == "タイトル"
+    assert cards[1].picture_url == ""  # no cover: empty, not a crash
+    assert webs.mangas_from_page(b"") == []
+    assert webs.mangas_from_page(b"not json") == []
+    assert webs.chapters_from_page(b"") == []
+
+
+def test_check_site_classifies_silence(tmp_path, monkeypatch):
+    async def body():
+        async def empty_search(key, word, limit=30):
+            return []
+
+        async def no_answer(key):
+            return False
+
+        async def answers(key):
+            return True
+
+        monkeypatch.setattr(engine, "search", empty_search)
+        monkeypatch.setattr(engine, "_answers", no_answer)
+        _, ok, note, _ = await engine.check_site("toonily")
+        assert not ok and "no answer from this server" in note
+        monkeypatch.setattr(engine, "_answers", answers)
+        _, ok, note, _ = await engine.check_site("toonily")
+        assert not ok and "search finds nothing" in note
+
+    run(tmp_path, body)

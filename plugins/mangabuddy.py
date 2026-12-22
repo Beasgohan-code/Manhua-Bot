@@ -18,7 +18,7 @@ class MangaBuddyCard(MangaCard):
 
 
 class MangaBuddyClient(MangaClient):
-    base_url = urlparse("https://mangabuddy.com/")
+    base_url = urlparse("https://mangak.io/")
     search_url = urljoin(base_url.geturl(), "search")
     search_param = 'q'
     home_page = urljoin(base_url.geturl(), "home-page")
@@ -39,7 +39,7 @@ class MangaBuddyClient(MangaClient):
         mangas = [card.a for card in cards if card.a is not None]
         names = [manga.get("title").strip() for manga in mangas]
         read_url = [urljoin(self.base_url.geturl(), manga.get('href').strip()) for manga in mangas]
-        url = [f'https://mangabuddy.com/api/manga{manga.get("href").strip()}/chapters?source=detail' for manga in mangas]
+        url = [f'https://mangak.io/api/manga{manga.get("href").strip()}/chapters?source=detail' for manga in mangas]
         images = [manga.find("img").get('data-src').strip() for manga in mangas]
 
         mangas = [MangaBuddyCard(self, *tup) for tup in zip(names, url, images, read_url)]
@@ -71,7 +71,7 @@ class MangaBuddyClient(MangaClient):
         for manga_item in manga_items:
 
             manga_url_part = manga_item.findNext('a').get('href')
-            manga_url = f'https://mangabuddy.com/api/manga{manga_url_part}/chapters?source=detail'
+            manga_url = f'https://mangak.io/api/manga{manga_url_part}/chapters?source=detail'
 
             chapter_item = manga_item.findNext("div", {"class": "chap-item"})
             if not chapter_item or not chapter_item.a:

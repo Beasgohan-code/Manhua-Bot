@@ -13,7 +13,7 @@ BYPASS_URL = "https://nanobridge.nanobridge-proxy.workers.dev/proxy?url={}"
 class LunatoonsWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://lunatoons.org"
+    self.url = "https://lunatoons.net"
     self.sf = "lutoo"
     self.headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:97.0) Gecko/20100101 Firefox/97.0"}
   async def search(self, query: str = ""):

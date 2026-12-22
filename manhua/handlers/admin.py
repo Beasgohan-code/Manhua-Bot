@@ -311,6 +311,8 @@ async def sites_check(bot, query, *_):
         text = ui.head("📡 Checked") + ui.note(f"<b>{len(results) - len(bad)} of {len(results)}</b> sites work.")
         if bad:
             text += ui.table(("Site", "Problem"), [(esc(SITES[k].name), esc(cut(note, 80))) for k, _, note, _ in bad[:30]])
+            text += ui.note("Many sites block server IPs (Cloudflare): “no answer from this server” "
+                            "usually means blocked here, not dead. Working sites are always tried first.")
         await live.finish(text, ui.kb([ui.btn("Sites", "sites", "📡"), ui.btn("Admin", "stats", "🛠")]))
     finally:
         live.close()
