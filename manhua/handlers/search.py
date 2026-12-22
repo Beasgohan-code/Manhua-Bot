@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from wzgram.enums import ParseMode
-from wzgram.types import (InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResultArticle,
-                            InputTextMessageContent, LinkPreviewOptions)
+from wzgram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    LinkPreviewOptions,
+)
 
 import config
 
@@ -23,8 +27,8 @@ PER_PAGE = 8
 CHAPTERS = 28
 MERGES = {1: "1", 2: "2", 5: "5", 10: "10", 20: "20", 50: "50"}
 FLAGS = {"en": "🇬🇧 English", "es": "🇪🇸 Español", "18": "🔞 18+"}
-_last: Dict[int, str] = {}  # the search a user came from, for the way back
-_live: Dict[int, ui.Live] = {}
+_last: dict[int, str] = {}  # the search a user came from, for the way back
+_live: dict[int, ui.Live] = {}
 
 
 # ------------------------------------------------------------------ searching
@@ -64,7 +68,7 @@ async def on_text(bot, message, text: str) -> None:
 PLAIN["text"] = on_text
 
 
-def _progress(query: str, answered: int, total: int, found: List[Manga]) -> str:
+def _progress(query: str, answered: int, total: int, found: list[Manga]) -> str:
     text = ui.head(f"🔍 {esc(cut(query, 80))}")
     text += f"<tg-thinking>{answered} of {total} sites have answered</tg-thinking>"
     groups = engine.group_results(query, found)[:6]
@@ -73,12 +77,12 @@ def _progress(query: str, answered: int, total: int, found: List[Manga]) -> str:
     return text
 
 
-def _sites(group: List[Manga]) -> str:
+def _sites(group: list[Manga]) -> str:
     names = list(dict.fromkeys(SITES[m.site].name for m in group))
     return esc(names[0]) + (f" +{len(names) - 1}" if len(names) > 1 else "")
 
 
-async def run(bot, target, query: str, sites: Optional[List[str]] = None) -> None:
+async def run(bot, target, query: str, sites: list[str] | None = None) -> None:
     """Search and show what is found while the slower sites are still answering."""
     uid = target.from_user.id
     choice = await prefs.load(uid)
@@ -86,7 +90,7 @@ async def run(bot, target, query: str, sites: Optional[List[str]] = None) -> Non
     if uid in _live:
         _live[uid].stopped = True
     live = _live[uid] = ui.Live(bot, uid)
-    found: List[Manga] = []
+    found: list[Manga] = []
     answered = 0
     try:
         await live.start(_progress(query, 0, len(keys), []))
@@ -133,7 +137,7 @@ async def inline(bot, iq) -> None:
                                switch_pm_parameter="find")
     choice = await prefs.load(uid)
     keys = engine.pick_sites(choice["langs"], choice["adult"], skip_down=False)
-    found: List[Manga] = []
+    found: list[Manga] = []
     started = time.monotonic()
     results = engine.search_all(query, keys, 8)
     try:
@@ -167,7 +171,7 @@ async def inline(bot, iq) -> None:
 
 
 
-async def _results(qid: str, page: int, uid: int) -> Tuple[str, object]:
+async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
     data = await db.ref(qid)
     if not data:
         raise Gone("This search is too old. Please send the title again.")
@@ -249,13 +253,13 @@ async def load(mid: str) -> Manga:
     return Manga.load(data)
 
 
-async def siblings(uid: int, manga: Manga) -> List[Manga]:
+async def siblings(uid: int, manga: Manga) -> list[Manga]:
     """The same manga on other sites, from the user's last search."""
     data = await db.ref(_last.get(uid, "")) or {}
     for ids in data.get("groups", []):
         if manga.id in ids:
             others = [Manga.load(m) for m in [await db.ref(i) for i in ids if i != manga.id] if m]
-            best: Dict[str, Manga] = {}
+            best: dict[str, Manga] = {}
             for other in others:
                 if other.site != manga.site:
                     best.setdefault(other.site, other)
@@ -287,7 +291,7 @@ async def open_manga(bot, target, mid, qid=""):
     await _manga_page(bot, target, manga, chapters, others)
 
 
-async def _manga_page(bot, target, manga: Manga, chapters: List[Chapter], others: List[Manga]) -> None:
+async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others: list[Manga]) -> None:
     uid, mid = target.from_user.id, manga.id
     unique = _select(chapters, 0)
     facts = [("Site", esc(SITES[manga.site].name)), ("Chapters", len(unique)),
@@ -341,16 +345,16 @@ async def follow(bot, query, mid):
 
 
 # ------------------------------------------------------------------ chapters
-def _groups(chapters: List[Chapter]) -> List[str]:
+def _groups(chapters: list[Chapter]) -> list[str]:
     return sorted({c.group for c in chapters if c.group}, key=str.lower)
 
 
-def _select(chapters: List[Chapter], group: int) -> List[Chapter]:
+def _select(chapters: list[Chapter], group: int) -> list[Chapter]:
     """Each chapter once, newest first; only those of one scanlation group if one is chosen."""
     names = _groups(chapters)
     if 0 < group <= len(names):
         chapters = [c for c in chapters if c.group == names[group - 1]]
-    seen: Dict[str, Chapter] = {}
+    seen: dict[str, Chapter] = {}
     for chapter in chapters:
         seen.setdefault(chapter.ident, chapter)
     return list(seen.values())
@@ -413,7 +417,7 @@ async def group_list(bot, query, mid, page="1"):
 
 
 # ------------------------------------------------------------------ downloading
-async def queue_up(bot, target, manga: Manga, chapters: List[Chapter], merge: int = 1) -> None:
+async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: int = 1) -> None:
     """Put chapters (oldest first) into the queue and show a status message."""
     uid = target.from_user.id
     if await start.token_page(bot, target):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
@@ -16,7 +16,7 @@ from ..text import cut, digest, duration, esc, norm_title, num
 
 PER_PAGE = 10
 BANNERS = {"cover": "Manga cover", "own": "My picture", "channel": "From the channel", "none": "None"}
-_checked: Dict[int, float] = {}
+_checked: dict[int, float] = {}
 
 
 async def own(target, tid) -> dict:
@@ -47,7 +47,7 @@ def site(row: dict) -> str:
     return SITES[row["source"]].name if row["source"] in SITES else row["source"]
 
 
-def latest(row: dict) -> Optional[float]:
+def latest(row: dict) -> float | None:
     known = [n for n in ((row["opts"] or {}).get("latest"), row["last_number"]) if n is not None]
     return max(known) if known else None
 
@@ -258,11 +258,11 @@ async def start_page(bot, query, tid, choice=""):
 
 
 # ------------------------------------------------------------------ backup sites
-async def _look_for(row: dict) -> List[str]:
+async def _look_for(row: dict) -> list[str]:
     """The same manga on other sites. Exact titles first."""
     lang = SITES[row["source"]].lang if row["source"] in SITES else "en"
     keys = [k for k in engine.pick_sites([lang], True) if k != row["source"]]
-    best: Dict[str, Manga] = {}
+    best: dict[str, Manga] = {}
     async for key, mangas in engine.search_all(row["title"], keys, 14):
         ranked = sorted(mangas, key=lambda m: -engine.score(row["title"], m.title))
         if ranked and engine.score(row["title"], ranked[0].title) >= 0.8:
@@ -348,7 +348,7 @@ async def options_page(bot, query, tid):
     general = await prefs.load(row["user_id"])
     channel = row["chat_id"] != row["user_id"]
 
-    def line(key: str, names: Dict[str, str], standard: Optional[str]) -> List:
+    def line(key: str, names: dict[str, str], standard: str | None) -> list:
         now = options.get(key)
         buttons = [] if standard is None else [
             ui.btn(f"As in settings ({standard})", f"tv:{tid}:{key}:-", color="green" if now is None else None)]
@@ -421,7 +421,7 @@ def as_bytes(data) -> bytes:
     return bytes(getbuffer()) if getbuffer else bytes(data.read())
 
 
-async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> Optional[bytes]:
+async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> bytes | None:
     """The picture in a message, made small enough to store. Tells the user when there is none.
 
     Apart from a photo or image file, an image link and base64 data (``data:image/...`` or raw)
@@ -457,7 +457,7 @@ async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> O
     return None
 
 
-async def _channel_picture(bot, chat: int) -> Optional[bytes]:
+async def _channel_picture(bot, chat: int) -> bytes | None:
     """The first picture among the first posts, which usually is the channel's cover post."""
     from wzgram.errors import RPCError
 

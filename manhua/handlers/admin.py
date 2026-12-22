@@ -12,14 +12,19 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 from wzgram.errors import RPCError
-from wzgram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat, BotCommandScopeDefault
+from wzgram.types import (
+    BotCommand,
+    BotCommandScopeAllPrivateChats,
+    BotCommandScopeChat,
+    BotCommandScopeDefault,
+)
 
 import config
 
-from .. import db, engine, jobs, prefs, restart as restarter, ui, watch
+from .. import db, engine, jobs, prefs, ui, watch
+from .. import restart as restarter
 from ..engine import SITES
 from ..router import ADMIN, MENU, OWNER, Gone, ask, button, command
 from ..text import cut, duration, esc, parse_duration, size_text
@@ -35,7 +40,7 @@ def _person(row: dict) -> str:
     return f'<a href="https://t.me/{esc(row["username"])}">{name}</a>' if row["username"] else name
 
 
-async def _who(bot, message, text: str) -> Optional[int]:
+async def _who(bot, message, text: str) -> int | None:
     """A user ID or @name from the argument, or the replied-to user."""
     reply = getattr(message, "reply_to_message", None)
     author = getattr(reply, "from_user", None) if reply else None
@@ -132,12 +137,17 @@ async def restart_command(bot, message, _):
 async def update(bot, message, _):
     status = await ui.send(bot, message.chat.id, ui.note("⬇️ Updating…"))
     out = await asyncio.to_thread(_git_pull)
+    if out == _NO_GIT:  # no git usable here (e.g. a slim Docker image): update from a zipball instead
+        out = await asyncio.to_thread(_zip_update)
     if out:
         await ui.edit(bot, status, ui.head("❌ Update failed") + ui.note(f"<code>{esc(cut(out, 800))}</code>"))
         return
     await ui.edit(bot, status, ui.note("✅ Updated. Restarting…"))
     await asyncio.sleep(1)
     await _restart(bot)
+
+
+_NO_GIT = "\0no-git"  # sentinel: git cannot be used here, fall back to the zipball
 
 
 def _git_pull() -> str:
@@ -150,13 +160,66 @@ def _git_pull() -> str:
             run("config", "user.name", config.GITHUB_USERNAME)
             fetched = run("fetch", "--depth=1", config.UPSTREAM_REPO, config.UPSTREAM_BRANCH)
             if fetched.returncode != 0:
+                if "not a git repository" in fetched.stderr:
+                    return _NO_GIT
                 return (fetched.stderr or fetched.stdout)[-1500:]
             done = run("reset", "--hard", "FETCH_HEAD")
         else:
+            if not (config.ROOT / ".git").exists():
+                return _NO_GIT
             done = run("pull", "--ff-only")
         return "" if done.returncode == 0 else (done.stderr or done.stdout)[-1500:]
+    except FileNotFoundError:
+        return _NO_GIT  # no git binary in this image at all
     except Exception as exc:
         return str(exc)
+
+
+def _zipball_url(repo: str, branch: str) -> str:
+    """The codeload address of a GitHub repository branch (the address itself when not GitHub)."""
+    cleaned = repo.strip().rstrip("/").removesuffix(".git")
+    if "github.com/" in cleaned:
+        return f"https://codeload.github.com/{cleaned.split('github.com/', 1)[1]}/zip/refs/heads/{branch}"
+    return cleaned
+
+
+def _extract_zipball(data: bytes, dest) -> int:
+    """Write a repository zipball over dest, skipping data/, .git and .env; returns the file count."""
+    import io
+    import zipfile
+
+    changed = 0
+    root = Path(dest).resolve()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            parts = Path(info.filename).parts
+            if len(parts) < 2 or info.is_dir():
+                continue
+            rel = Path(*parts[1:])  # drop the "<repo>-<branch>/" top folder
+            if rel.parts[0] in ("data", ".git") or rel.name == ".env":
+                continue
+            target = (root / rel).resolve()
+            if root not in target.parents:
+                continue  # a crafted "../" entry stays out
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(archive.read(info))
+            changed += 1
+    return changed
+
+
+def _zip_update() -> str:
+    """Update without git: download the branch zipball and write it over this checkout."""
+    import requests
+
+    repo = config.UPSTREAM_REPO or "https://github.com/Beasgohan-code/Manhua-Bot"
+    url = _zipball_url(repo, config.UPSTREAM_BRANCH)
+    try:
+        reply = requests.get(url, timeout=180, headers={"User-Agent": "ManhuaBot"})
+        reply.raise_for_status()
+        changed = _extract_zipball(reply.content, config.ROOT)
+    except Exception as exc:
+        return f"{url}\n{exc}"
+    return "" if changed else "the downloaded archive contained no files"
 
 
 # ------------------------------------------------------------------ database

@@ -9,7 +9,6 @@ needed, and a lost file (container rebuilt in between) just means no edit.
 
 import json
 import logging
-from typing import Optional
 
 import config
 
@@ -25,7 +24,7 @@ def save(chat_id: int, message_id: int) -> None:
         log.debug("could not leave the restart note: %s", exc)
 
 
-def take() -> Optional[dict]:
+def take() -> dict | None:
     """Read the note and delete it; None when there is nothing to confirm."""
     try:
         data = json.loads(_PATH.read_text(encoding="utf-8"))

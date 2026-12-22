@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 from urllib.parse import quote
 
 import config
 
 from . import db
 
-DEFAULTS: Dict[str, Any] = {
+DEFAULTS: dict[str, Any] = {
     # files
     "format": "pdf",  # pdf, cbz, both
     "quality": 0,  # 0 = as on the site; otherwise a JPEG quality (95, 85, 70, ...)
@@ -58,7 +58,7 @@ THUMBS = {"cover": "Manga cover", "first": "First page", "last": "Last page", "o
 PICTURES = {"first": "First page", "last": "Last page", "thumb": "Preview", "mark": "Watermark"}
 
 
-async def load(uid: int, extra: Optional[dict] = None) -> Dict[str, Any]:
+async def load(uid: int, extra: dict | None = None) -> dict[str, Any]:
     return {**DEFAULTS, **await db.settings(uid), **(extra or {})}
 
 
@@ -86,11 +86,11 @@ async def check_every(uid: int, wanted: int = 0) -> int:
 
 
 # ------------------------------------------------------------------ joining channels first
-_member: Dict[Tuple[int, Any], float] = {}
-_links: Dict[Any, Tuple[str, str]] = {}
+_member: dict[tuple[int, Any], float] = {}
+_links: dict[Any, tuple[str, str]] = {}
 
 
-async def not_joined(bot, uid: int) -> List[Tuple[str, str]]:
+async def not_joined(bot, uid: int) -> list[tuple[str, str]]:
     """(name, link) of the channels a user still has to join."""
     from wzgram.enums import ChatMemberStatus as Status
     from wzgram.errors import RPCError, UserNotParticipant
@@ -126,7 +126,7 @@ async def not_joined(bot, uid: int) -> List[Tuple[str, str]]:
 
 
 # ------------------------------------------------------------------ link shortener
-_pending: Dict[int, Tuple[str, float, str]] = {}
+_pending: dict[int, tuple[str, float, str]] = {}
 WAIT = 40  # a real visit to the shortener takes longer than this
 
 

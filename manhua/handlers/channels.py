@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 from wzgram.enums import ButtonStyle, ChatMemberStatus, ChatType
 from wzgram.errors import RPCError
@@ -115,7 +115,7 @@ async def add(bot, query, *back):
 
 
 async def choose(bot, target, text: str, make: Callable[[int], str], here: str, back: str, extra=(),
-                 now: Optional[int] = None) -> None:
+                 now: int | None = None) -> None:
     """A list of the user's channels to pick one from."""
     rows = await db.user_channels(target.from_user.id)
     buttons = [ui.btn(cut(r["title"] or str(r["chat_id"]), 30), make(r["chat_id"]), "📢",
@@ -242,7 +242,7 @@ async def begin(bot, query, mid, chat, start):
     uid = query.from_user.id
     others = (await siblings(uid, manga))[:4]
 
-    async def go(target, value: Optional[float]) -> None:
+    async def go(target, value: float | None) -> None:
         full, chapters = await engine.details(manga)
         track, _ = await watch.follow(uid, row["chat_id"], full, chapters, value, others)
         found = (await watch.check([track])).get(track["id"], 0)
@@ -302,7 +302,7 @@ async def _welcome(bot, uid: int, chat) -> None:
 
 
 async def _thrown_out(bot, chat) -> None:
-    told: List[int] = []
+    told: list[int] = []
     for row in await db.chat_tracks(chat.id):
         await db.set_track(row["id"], paused=True, error="the bot may not post there")
         if row["user_id"] not in told:

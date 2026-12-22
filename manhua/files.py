@@ -10,9 +10,9 @@ import asyncio
 import io
 import logging
 import zipfile
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
@@ -43,7 +43,7 @@ SPLIT_TO = 6_000
 WIDTHS = {85: 1600, 70: 1200, 50: 900}
 
 
-def limit_for(quality: int) -> Optional[int]:
+def limit_for(quality: int) -> int | None:
     """How wide pages may be at this quality. 0 keeps the site's own size."""
     if not quality:
         return None
@@ -69,11 +69,11 @@ class Part:
     """One chapter inside a file."""
 
     name: str
-    pages: List[Page] = field(default_factory=list)
+    pages: list[Page] = field(default_factory=list)
 
 
 # ------------------------------------------------------------------ downloading
-_session: Optional[AsyncSession] = None
+_session: AsyncSession | None = None
 
 
 def session() -> AsyncSession:
@@ -142,14 +142,14 @@ async def picture(url: str, referer: str = "", tries: int = 4) -> bytes:
     raise PagesMissing(f"{last} for a page")
 
 
-async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int = 0, mark: Optional[Path] = None,
-                  tick: Optional[Callable[[int, int], None]] = None) -> Tuple[List[Page], int]:
+async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int = 0, mark: Path | None = None,
+                  tick: Callable[[int, int], None] | None = None) -> tuple[list[Page], int]:
     """All pages of a chapter, in order, and how many could not be loaded."""
     folder.mkdir(parents=True, exist_ok=True)
     gate = asyncio.Semaphore(config.PAGE_WORKERS)
     done = 0
 
-    async def one(index: int, url: str, tries: int = 4) -> Optional[List[Page]]:
+    async def one(index: int, url: str, tries: int = 4) -> list[Page] | None:
         nonlocal done
         async with gate:
             try:
@@ -206,7 +206,7 @@ def _calm_row(image: Image.Image, top: int, bottom: int) -> int:
     return top + place
 
 
-def prepare(data: bytes, path: Path, quality: int = 0, mark: Optional[Path] = None) -> List[Page]:
+def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None) -> list[Page]:
     """Check one downloaded page and store it as JPEG. Very long strips become several pages."""
     with Image.open(io.BytesIO(data)) as image:
         kind, turned = image.format, image.getexif().get(0x0112, 1) not in (0, 1)
@@ -248,7 +248,7 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Optional[Path] = No
         return pages
 
 
-_marks: Dict[Tuple[str, int], Image.Image] = {}
+_marks: dict[tuple[str, int], Image.Image] = {}
 
 
 def _marked(image: Image.Image, mark: Path) -> Image.Image:
@@ -286,10 +286,10 @@ def _pdf_link(url: str) -> bytes:
     return b"<</Type/Annot/Subtype/Link/Rect[0 0 14400 14400]/Border[0 0 0]/A<</S/URI/URI(" + safe + b")>>>>"
 
 
-def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Optional[Page] = None,
-             last: Optional[Page] = None, link: str = "", password: str = "") -> Path:
+def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Page | None = None,
+             last: Page | None = None, link: str = "", password: str = "") -> Path:
     """Write the pages to a PDF. Several chapters get bookmarks."""
-    offsets: List[int] = []
+    offsets: list[int] = []
 
     with open(out, "wb") as file:
         file.write(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
@@ -298,7 +298,7 @@ def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Optional[
             offsets.append(0)
             return len(offsets)
 
-        def put(number: int, body: bytes, stream: Optional[bytes] = None) -> None:
+        def put(number: int, body: bytes, stream: bytes | None = None) -> None:
             offsets[number - 1] = file.tell()
             file.write(b"%d 0 obj\n" % number)
             if stream is None:
@@ -310,7 +310,7 @@ def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Optional[
             file.write(b"\nendobj\n")
 
         root, tree, about = reserve(), reserve(), reserve()
-        kids: List[int] = []
+        kids: list[int] = []
 
         def add(page: Page, url: str = "") -> int:
             wide = PAGE_WIDTH
@@ -329,7 +329,7 @@ def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Optional[
             kids.append(number)
             return number
 
-        marks: List[Tuple[str, int]] = []
+        marks: list[tuple[str, int]] = []
         if first:
             add(first, link)
         for part in parts:
@@ -372,7 +372,7 @@ def make_pdf(parts: Sequence[Part], out: Path, title: str = "", first: Optional[
 
 # ------------------------------------------------------------------ CBZ
 def make_cbz(parts: Sequence[Part], out: Path, series: str = "", number: str = "", web: str = "",
-             first: Optional[Page] = None, last: Optional[Page] = None) -> Path:
+             first: Page | None = None, last: Page | None = None) -> Path:
     """A comic archive with the details comic readers look for."""
     many = len(parts) > 1
     count = 0
@@ -396,7 +396,7 @@ def make_cbz(parts: Sequence[Part], out: Path, series: str = "", number: str = "
 
 
 # ------------------------------------------------------------------ small pictures
-def thumb(source, out: Path) -> Optional[Path]:
+def thumb(source, out: Path) -> Path | None:
     """A file preview: at most 320 pixels, and only the top of long strips."""
     try:
         with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as image:

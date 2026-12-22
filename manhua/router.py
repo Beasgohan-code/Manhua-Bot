@@ -6,8 +6,9 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 from wzgram.errors import MessageNotModified, RPCError, UserIsBlocked
 from wzgram.types import CallbackQuery, Message
@@ -32,11 +33,11 @@ class Entry:
     free: bool = False  # works before joining the channels
 
 
-COMMANDS: Dict[str, Entry] = {}
-BUTTONS: Dict[str, Entry] = {}
-MENU: List[Tuple[str, Entry]] = []
-PLAIN: Dict[str, Callable[..., Awaitable[Any]]] = {}  # "text": what a message without a command does
-WAITING: Dict[int, Tuple[Callable, float, str]] = {}
+COMMANDS: dict[str, Entry] = {}
+BUTTONS: dict[str, Entry] = {}
+MENU: list[tuple[str, Entry]] = []
+PLAIN: dict[str, Callable[..., Awaitable[Any]]] = {}  # "text": what a message without a command does
+WAITING: dict[int, tuple[Callable, float, str]] = {}
 
 
 def command(*names: str, about: str = "", level: int = USER, section: str = "", everywhere: bool = False,
@@ -108,7 +109,7 @@ async def gate(bot, target, entry: Entry) -> bool:
     return True
 
 
-async def join_page(bot, target, missing: List[Tuple[str, str]]) -> None:
+async def join_page(bot, target, missing: list[tuple[str, str]]) -> None:
     text = ui.head("🔒 One step first") + ui.note(
         config.FSUB_TEXT or "Join " + ("this channel" if len(missing) == 1 else f"these {len(missing)} channels")
         + " to use the bot, then press the green button.")
@@ -118,10 +119,10 @@ async def join_page(bot, target, missing: List[Tuple[str, str]]) -> None:
 
 
 # ------------------------------------------------------------------ messages
-_COMMAND = re.compile(r"^/([A-Za-z0-9_]+)(?:@(\w+))?(?:\s+(.*))?$", re.S)
+_COMMAND = re.compile(r"^/([A-Za-z0-9_]+)(?:@(\w+))?(?:\s+(.*))?$", re.DOTALL)
 
 
-def split_command(text: str, username: str) -> Tuple[Optional[str], str]:
+def split_command(text: str, username: str) -> tuple[str | None, str]:
     found = _COMMAND.match(text or "")
     if not found or (found.group(2) and found.group(2).lower() != (username or "").lower()):
         return None, ""
@@ -200,7 +201,7 @@ async def on_button(bot, query: CallbackQuery) -> None:
             await ui.toast(query)
 
 
-async def _trouble(bot, uid: int, exc: Exception, query: Optional[CallbackQuery] = None) -> None:
+async def _trouble(bot, uid: int, exc: Exception, query: CallbackQuery | None = None) -> None:
     """Nobody is left without an answer when something breaks."""
     if isinstance(exc, (UserIsBlocked, MessageNotModified)):
         return

@@ -8,7 +8,7 @@ import io
 import logging
 import random
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from wzgram.errors import RPCError
 
@@ -22,12 +22,12 @@ log = logging.getLogger("watch")
 
 DAY = 86400
 AT_ONCE = 100  # chapters queued for one manga per check; the rest follows at the next one
-_loops: List[asyncio.Task] = []
+_loops: list[asyncio.Task] = []
 _busy: set = set()
 
 
 # ------------------------------------------------------------------ where a track starts
-def baseline(chapters: List[Chapter], start: Optional[float]) -> Tuple[Optional[float], List[str]]:
+def baseline(chapters: list[Chapter], start: float | None) -> tuple[float | None, list[str]]:
     """(floor, chapters to count as sent). ``start`` None: only new ones, 0: everything, n: from chapter n on."""
     numbers = [c.number for c in chapters if c.number is not None]
     if start is None:
@@ -37,8 +37,8 @@ def baseline(chapters: List[Chapter], start: Optional[float]) -> Tuple[Optional[
     return round(start - 0.001, 3), [c.ident for c in chapters if c.number is None]
 
 
-async def follow(uid: int, chat: int, manga: Manga, chapters: List[Chapter], start: Optional[float] = None,
-                 backups: Optional[List[Manga]] = None) -> Tuple[dict, bool]:
+async def follow(uid: int, chat: int, manga: Manga, chapters: list[Chapter], start: float | None = None,
+                 backups: list[Manga] | None = None) -> tuple[dict, bool]:
     """Follow a manga for a chat. Returns the row and whether it is new."""
     floor, known = baseline(chapters, start)
     row, created = await db.add_track(
@@ -50,7 +50,7 @@ async def follow(uid: int, chat: int, manga: Manga, chapters: List[Chapter], sta
     return row, created
 
 
-async def restart_at(row: dict, chapters: List[Chapter], start: Optional[float]) -> None:
+async def restart_at(row: dict, chapters: list[Chapter], start: float | None) -> None:
     """Move the starting point of a followed manga."""
     floor, known = baseline(chapters, start)
     await db.forget_sent(row["id"])
@@ -61,12 +61,12 @@ async def restart_at(row: dict, chapters: List[Chapter], start: Optional[float])
 
 
 # ------------------------------------------------------------------ finding new chapters
-async def fresh(row: dict, chapters: List[Chapter]) -> List[Chapter]:
+async def fresh(row: dict, chapters: list[Chapter]) -> list[Chapter]:
     """What this track has not posted yet, oldest first, each chapter once."""
     options = row["opts"] or {}
     done = await db.was_sent(row["id"]) | jobs.queued_idents(row["id"])
     retry, now, floor = options.get("retry") or {}, db.now(), row["last_number"]
-    best: Dict[str, Chapter] = {}
+    best: dict[str, Chapter] = {}
     for chapter in chapters:  # newest first; the first of several groups wins unless one is preferred
         if chapter.number is not None and floor is not None and chapter.number <= floor:
             continue
@@ -81,7 +81,7 @@ async def fresh(row: dict, chapters: List[Chapter]) -> List[Chapter]:
     return sorted(best.values(), key=lambda c: -order[c.url])
 
 
-async def _good(row: dict, manga: Manga, chapters: List[Chapter]) -> int:
+async def _good(row: dict, manga: Manga, chapters: list[Chapter]) -> int:
     new = (await fresh(row, chapters))[:AT_ONCE]
     pause = await prefs.check_every(row["user_id"])
     await db.set_track(row["id"], checked=db.now(), next_check=db.now() + pause + random.randint(0, 60),
@@ -119,16 +119,16 @@ async def _bad(row: dict, problem: str) -> int:
     return 0
 
 
-async def check(rows: List[dict]) -> Dict[int, Any]:
+async def check(rows: list[dict]) -> dict[int, Any]:
     """Look at the sites of these tracks. {track id: number of new chapters, or the problem as text}"""
-    groups: Dict[Tuple[str, str], List[dict]] = {}
+    groups: dict[tuple[str, str], list[dict]] = {}
     for row in rows:
         if row["id"] not in _busy:
             groups.setdefault((row["source"], row["url"]), []).append(row)
-    out: Dict[int, Any] = {}
+    out: dict[int, Any] = {}
     gate = asyncio.Semaphore(6)
 
-    async def one(same: List[dict]) -> None:
+    async def one(same: list[dict]) -> None:
         async with gate:
             _busy.update(row["id"] for row in same)
             try:
@@ -149,7 +149,7 @@ async def check(rows: List[dict]) -> Dict[int, Any]:
     return out
 
 
-async def _watching(rows: List[dict]) -> List[dict]:
+async def _watching(rows: list[dict]) -> list[dict]:
     """Leave out users who switched monitoring off or are banned."""
     out = []
     for row in rows:

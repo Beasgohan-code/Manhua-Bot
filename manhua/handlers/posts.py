@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import List, Optional
 
 from wzgram.enums import ParseMode
 from wzgram.errors import RPCError
@@ -20,7 +19,7 @@ from ..text import cut, esc, norm_title, num, parse_number, read_post
 from . import channels
 
 log = logging.getLogger("posts")
-COMIC = re.compile(r"\.(?:pdf|cbz|cbr|zip|epub)$", re.I)
+COMIC = re.compile(r"\.(?:pdf|cbz|cbr|zip|epub)$", re.IGNORECASE)
 
 
 # ------------------------------------------------------------------ files posted by hand
@@ -66,12 +65,12 @@ async def _collect_promo(uid: int, choice: dict, message) -> None:
     log.info("promo collected from dump channel %s for %s", message.chat.id, uid)
 
 
-def _chapters(low: float, high: float) -> List[Chapter]:
+def _chapters(low: float, high: float) -> list[Chapter]:
     numbers = [low] if low == high else [n for n in {low, high, *map(float, range(int(low) + 1, int(high)))}]
     return [Chapter(f"Chapter {num(n)}", "", n) for n in sorted(numbers)[:1000]]
 
 
-async def _by_hand(bot, uid: int, chat: int, title: str, chapters: List[Chapter], message) -> None:
+async def _by_hand(bot, uid: int, chat: int, title: str, chapters: list[Chapter], message) -> None:
     """Take a chapter off the list of the manga that is followed there, and tell the update channel."""
     rows = [r for r in await db.chat_tracks(chat) if r["user_id"] == uid]
     wanted = norm_title(title)
@@ -172,7 +171,7 @@ def parse_minutes(text: str) -> int:
     return max(0, min(60 * 24 * 60, int(value))) if value else 0
 
 
-async def _post(bot, uid: int, message, rows: List[dict], minutes: int) -> None:
+async def _post(bot, uid: int, message, rows: list[dict], minutes: int) -> None:
     status = await ui.send(bot, uid, ui.note(f"📣 Posting to {len(rows)} channels…"))
     done, problems = 0, []
     for row in rows:
@@ -190,7 +189,7 @@ async def _post(bot, uid: int, message, rows: List[dict], minutes: int) -> None:
     await ui.edit(bot, status, text)
 
 
-async def _copy_to(bot, chat: int, source: int, message: int) -> Optional[int]:
+async def _copy_to(bot, chat: int, source: int, message: int) -> int | None:
     try:
         sent = await jobs.calm(bot.copy_message, chat, source, message)
         return sent.id if sent else None

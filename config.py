@@ -3,7 +3,7 @@
 import os
 import re
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 
@@ -46,7 +46,7 @@ def _flag(*names: str, default: bool = False) -> bool:
     return default if not value else value in ("1", "true", "yes", "on")
 
 
-def _ids(*names: str) -> List[int]:
+def _ids(*names: str) -> list[int]:
     out = []
     for part in _text(*names).replace(",", " ").split():
         try:
@@ -82,10 +82,10 @@ CONSTANT_DUMP = chat_ref(_text("CONSTANT_DUMP_CHANNEL")) if _text("CONSTANT_DUMP
 UPDATE_CHANNEL = chat_ref(_text("UPDATE_CHANNEL")) if _text("UPDATE_CHANNEL") else None
 # /update from a repository other than this checkout's own remote: fetch it and reset to it.
 UPSTREAM_REPO = _text("UPSTREAM_REPO")
-UPSTREAM_BRANCH = _text("UPSTREAM_BRANCH", default="master")
+UPSTREAM_BRANCH = _text("UPSTREAM_BRANCH", default="main")
 GITHUB_EMAIL = _text("GITHUB_EMAIL", default="bot@example.com")
 GITHUB_USERNAME = _text("GITHUB_USERNAME", default="manhua-bot")
-def _fsub_pair(part: str) -> Tuple[Optional[str], Any]:
+def _fsub_pair(part: str) -> tuple[str | None, Any]:
     """``Label:@name`` or ``Label:-100...`` -> (label, ref); a plain ref -> (None, ref)."""
     if "://" not in part and ":" in part:
         label, _, ref = part.rpartition(":")
@@ -127,6 +127,6 @@ SUPPORT = _text("SUPPORT_URL")
 START_PIC = _text("START_PIC", default=str(ROOT / "assets" / "start.jpg"))
 
 
-def missing() -> List[str]:
+def missing() -> list[str]:
     need = {"API_ID": API_ID, "API_HASH": API_HASH, "BOT_TOKEN": BOT_TOKEN, "OWNER_ID": OWNERS}
     return [name for name, value in need.items() if not value]

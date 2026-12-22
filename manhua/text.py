@@ -5,16 +5,16 @@ from __future__ import annotations
 import hashlib
 import html
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
 from urllib.parse import urlsplit
 
 _WORD = (
     r"(?:chapters?|chap|ch|episodes?|epis[oó]dio|episodio|ep|cap[ií]tulos?|cap|"
     r"chapitre|chương|kapitel|глава|issue)"
 )
-_AFTER_WORD = re.compile(r"(?<![a-z])" + _WORD + r"[\s.:#_\-]*?(\d+(?:[.\-_]\d{1,3})?)(?!\d)", re.I)
+_AFTER_WORD = re.compile(r"(?<![a-z])" + _WORD + r"[\s.:#_\-]*?(\d+(?:[.\-_]\d{1,3})?)(?!\d)", re.IGNORECASE)
 _HASH = re.compile(r"#\s*(\d+(?:\.\d+)?)")
-_SKIP = re.compile(r"\b(?:vol(?:ume)?|season|s|part|v)[\s.\-_]*\d+(?:\.\d+)?", re.I)
+_SKIP = re.compile(r"\b(?:vol(?:ume)?|season|s|part|v)[\s.\-_]*\d+(?:\.\d+)?", re.IGNORECASE)
 _ANY = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?!\w)")
 
 
@@ -32,14 +32,14 @@ def cut(text: str, size: int) -> str:
 
 
 # ------------------------------------------------------------------ chapter numbers
-def _number(text: str) -> Optional[float]:
+def _number(text: str) -> float | None:
     try:
         return round(float(text.replace("-", ".").replace("_", ".")), 3)
     except ValueError:
         return None
 
 
-def parse_number(title: str, url: str = "") -> Optional[float]:
+def parse_number(title: str, url: str = "") -> float | None:
     """Chapter number from a title such as ``Vol. 3 Ch. 12.5 - Name``, else from the link."""
     title = title or ""
     found = _AFTER_WORD.search(title) or _HASH.search(title)
@@ -56,7 +56,7 @@ def parse_number(title: str, url: str = "") -> Optional[float]:
     return None
 
 
-def num(value: Optional[float], pad: int = 0) -> str:
+def num(value: float | None, pad: int = 0) -> str:
     """``12.0`` -> ``12``; with ``pad=3`` -> ``012``."""
     if value is None:
         return "?"
@@ -64,14 +64,14 @@ def num(value: Optional[float], pad: int = 0) -> str:
     return whole.zfill(pad) + (f".{rest}" if rest else "")
 
 
-def num_range(numbers: List[Optional[float]], pad: int = 0) -> str:
+def num_range(numbers: list[float | None], pad: int = 0) -> str:
     known = sorted({n for n in numbers if n is not None})
     if not known:
         return "?"
     return num(known[0], pad) if len(known) == 1 else f"{num(known[0], pad)} ~ {num(known[-1], pad)}"
 
 
-def parse_picks(text: str) -> List[tuple]:
+def parse_picks(text: str) -> list[tuple]:
     """``1-5, 8, 10-`` -> [(1, 5), (8, 8), (10, inf)]"""
     out = []
     for part in re.split(r"[,;\s]+", re.sub(r"\s*(?:-|–|to|\.\.)\s*", "-", text.strip().lower())):
@@ -85,7 +85,7 @@ def parse_picks(text: str) -> List[tuple]:
 
 
 # ------------------------------------------------------------------ titles
-_NOISE = re.compile(r"\b(?:manhwa|manhua|manga|webtoon|comic|raw|official|remake|colou?red)\b", re.I)
+_NOISE = re.compile(r"\b(?:manhwa|manhua|manga|webtoon|comic|raw|official|remake|colou?red)\b", re.IGNORECASE)
 
 
 def norm_title(title: str) -> str:
@@ -106,10 +106,10 @@ def title_from_url(url: str) -> str:
 
 
 # ------------------------------------------------------------------ files other people post
-_ENDING = re.compile(r"\.(?:pdf|cbz|cbr|zip|epub)$", re.I)
-_AD = re.compile(r"@\w+|(?:https?://|t\.me/)\S+", re.I)
+_ENDING = re.compile(r"\.(?:pdf|cbz|cbr|zip|epub)$", re.IGNORECASE)
+_AD = re.compile(r"@\w+|(?:https?://|t\.me/)\S+", re.IGNORECASE)
 _SPAN = re.compile(
-    r"(?<![a-z])" + _WORD + r"[\s.:#\-]*?(\d+(?:\.\d+)?)(?:\s*(?:-|–|~|to)\s*(\d+(?:\.\d+)?))?(?![\d.]*\d)", re.I)
+    r"(?<![a-z])" + _WORD + r"[\s.:#\-]*?(\d+(?:\.\d+)?)(?:\s*(?:-|–|~|to)\s*(\d+(?:\.\d+)?))?(?![\d.]*\d)", re.IGNORECASE)
 _BOXED = re.compile(r"[\[(]\s*(\d+(?:\.\d+)?)(?:\s*[-–~]\s*(\d+(?:\.\d+)?))?\s*[\])]")
 _LAST = re.compile(r"[\s\-–]+(\d+(?:\.\d+)?)(?:\s*[-–~]\s*(\d+(?:\.\d+)?))?\s*$")
 
@@ -143,13 +143,13 @@ def _bare(text: str) -> str:
 
 # ------------------------------------------------------------------ what scrapers write as info
 _FIELD = re.compile(
-    r"(?:<b>|\*\*)\s*([A-Za-z ]{3,20}?)\s*:?\s*(?:</b>|\*\*)\s*:?\s*(?:<code>|`)?\s*(.*?)\s*(?:</code>|`|$)", re.M)
-_QUOTE = re.compile(r"<blockquote[^>]*>(.*?)</blockquote>", re.S)
+    r"(?:<b>|\*\*)\s*([A-Za-z ]{3,20}?)\s*:?\s*(?:</b>|\*\*)\s*:?\s*(?:<code>|`)?\s*(.*?)\s*(?:</code>|`|$)", re.MULTILINE)
+_QUOTE = re.compile(r"<blockquote[^>]*>(.*?)</blockquote>", re.DOTALL)
 
 
-def read_info(message: str) -> Dict[str, str]:
+def read_info(message: str) -> dict[str, str]:
     """Status, genres, summary... out of the text block a scraper prepares."""
-    out: Dict[str, str] = {}
+    out: dict[str, str] = {}
     for key, value in _FIELD.findall(message or ""):
         value = strip_tags(value)
         if value and value.lower() not in ("n/a", "none", "unknown", "?", "none..."):
@@ -185,13 +185,13 @@ FIELDS = {
     "source": "site", "pages": "number of pages", "size": "file size", "format": "PDF or CBZ",
     "group": "scanlation group", "date": "today's date", "channel": "channel name", "link": "link to the post",
 }
-_SLOT = re.compile(r"\{([a-z_]+)\}", re.I)
+_SLOT = re.compile(r"\{([a-z_]+)\}", re.IGNORECASE)
 
 
-def fill(template: str, values: Dict[str, Any], escape: bool = True) -> str:
+def fill(template: str, values: dict[str, Any], escape: bool = True) -> str:
     """Fill a user's template. Unknown names stay as they are instead of failing."""
 
-    def one(match: "re.Match") -> str:
+    def one(match: re.Match) -> str:
         key = match.group(1).lower()
         key = key if key in values else ALIASES.get(key, key)
         if key not in values:
@@ -202,7 +202,7 @@ def fill(template: str, values: Dict[str, Any], escape: bool = True) -> str:
     return _SLOT.sub(one, template)
 
 
-def file_name(template: str, values: Dict[str, Any], limit: int = 0) -> str:
+def file_name(template: str, values: dict[str, Any], limit: int = 0) -> str:
     """A name every system accepts. ``limit`` shortens the title, not the chapter number."""
     if limit:
         rest = fill(template, {**values, "manga": ""}, escape=False)
@@ -233,7 +233,7 @@ def duration(seconds: float) -> str:
     return " ".join(parts[:2]) or f"{seconds}s"
 
 
-def parse_duration(text: str) -> Optional[int]:
+def parse_duration(text: str) -> int | None:
     """``30`` or ``30d`` -> days, ``12h``, ``45m``; ``0`` or ``forever`` -> -1. In seconds."""
     text = text.strip().lower()
     if text in ("0", "forever", "life", "lifetime", "permanent"):

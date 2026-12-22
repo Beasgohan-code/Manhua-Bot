@@ -11,7 +11,8 @@ import gzip
 import json
 import logging
 import time
-from typing import Any, Dict, Iterable, List, Optional
+from collections.abc import Iterable
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import sqlalchemy as sa
@@ -118,9 +119,9 @@ conf = sa.Table(
     sa.Column("value", sa.JSON),
 )
 
-_engine: Optional[AsyncEngine] = None
-_users: Dict[int, dict] = {}
-_conf: Dict[str, Any] = {}
+_engine: AsyncEngine | None = None
+_users: dict[int, dict] = {}
+_conf: dict[str, Any] = {}
 
 
 def now() -> int:
@@ -141,7 +142,7 @@ def _address(url: str) -> tuple:
     parts = urlsplit(url)
     if parts.scheme.startswith("sqlite"):
         return "sqlite+aiosqlite" + url[len(parts.scheme):], {}
-    options: Dict[str, Any] = {}
+    options: dict[str, Any] = {}
     query = []
     for key, value in parse_qsl(parts.query):
         if key == "sslmode":
@@ -154,10 +155,10 @@ def _address(url: str) -> tuple:
     return urlunsplit(("postgresql+asyncpg", parts.netloc, parts.path, urlencode(query), "")), options
 
 
-async def open(url: Optional[str] = None) -> None:
+async def open(url: str | None = None) -> None:
     global _engine
     address, options = _address(config.DATABASE_URL if url is None else url)
-    settings: Dict[str, Any] = {"connect_args": options}
+    settings: dict[str, Any] = {"connect_args": options}
     if address.startswith("postgresql"):
         settings.update(pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=1800)
     _engine = create_async_engine(address, **settings)
@@ -184,12 +185,12 @@ async def _run(statement) -> Any:
         return await con.execute(statement)
 
 
-async def _all(statement) -> List[dict]:
+async def _all(statement) -> list[dict]:
     async with _engine.connect() as con:
         return [dict(row) for row in (await con.execute(statement)).mappings()]
 
 
-async def _one(statement) -> Optional[dict]:
+async def _one(statement) -> dict | None:
     rows = await _all(statement.limit(1))
     return rows[0] if rows else None
 
@@ -203,7 +204,7 @@ def _insert(table):
     return (postgresql if _engine.dialect.name == "postgresql" else sqlite).insert(table)
 
 
-async def _upsert(table, values: dict, update: Optional[Iterable[str]] = None) -> None:
+async def _upsert(table, values: dict, update: Iterable[str] | None = None) -> None:
     keys = [c.name for c in table.primary_key.columns]
     statement = _insert(table).values(**values)
     fields = {k: values[k] for k in (update if update is not None else values) if k not in keys}
@@ -268,15 +269,15 @@ async def set_setting(uid: int, key: str, value: Any) -> dict:
     return current
 
 
-async def user_ids() -> List[int]:
+async def user_ids() -> list[int]:
     return [row["id"] for row in await _all(sa.select(users.c.id).where(users.c.banned.is_(False)))]
 
 
-async def list_users(*where) -> List[dict]:
+async def list_users(*where) -> list[dict]:
     return await _all(sa.select(users).where(*where).order_by(users.c.joined))
 
 
-async def find_user(text: str) -> Optional[int]:
+async def find_user(text: str) -> int | None:
     text = str(text).strip().lstrip("@")
     if text.lstrip("-").isdigit():
         return int(text)
@@ -311,10 +312,10 @@ async def put(key: str, value: Any) -> None:
 
 
 # ------------------------------------------------------------------ button payloads
-_refs: Dict[str, Any] = {}
+_refs: dict[str, Any] = {}
 
 
-async def put_refs(items: Dict[str, Any]) -> None:
+async def put_refs(items: dict[str, Any]) -> None:
     """Remember what short button codes stand for, so buttons survive a restart."""
     fresh = {k: v for k, v in items.items() if _refs.get(k) != v}
     if len(_refs) > 20000:
@@ -355,30 +356,30 @@ async def add_track(**values) -> tuple:
     return await _one(sa.select(tracks).where(same)), True
 
 
-async def track(tid: int) -> Optional[dict]:
+async def track(tid: int) -> dict | None:
     return await _one(sa.select(tracks).where(tracks.c.id == tid))
 
 
-async def find_track(uid: int, chat: int, source: str, url: str) -> Optional[dict]:
+async def find_track(uid: int, chat: int, source: str, url: str) -> dict | None:
     return await _one(sa.select(tracks).where(
         tracks.c.user_id == uid, tracks.c.chat_id == chat, tracks.c.source == source, tracks.c.url == url))
 
 
-async def user_tracks(uid: int) -> List[dict]:
+async def user_tracks(uid: int) -> list[dict]:
     return await _all(sa.select(tracks).where(tracks.c.user_id == uid).order_by(sa.func.lower(tracks.c.title)))
 
 
-async def chat_tracks(chat: int) -> List[dict]:
+async def chat_tracks(chat: int) -> list[dict]:
     return await _all(sa.select(tracks).where(tracks.c.chat_id == chat))
 
 
-async def due_tracks(limit: int = 60) -> List[dict]:
+async def due_tracks(limit: int = 60) -> list[dict]:
     return await _all(
         sa.select(tracks).where(tracks.c.paused.is_(False), tracks.c.next_check <= now())
         .order_by(tracks.c.next_check).limit(limit))
 
 
-async def same_manga(source: str, url: str) -> List[dict]:
+async def same_manga(source: str, url: str) -> list[dict]:
     return await _all(sa.select(tracks).where(
         tracks.c.source == source, tracks.c.url == url, tracks.c.paused.is_(False)))
 
@@ -407,7 +408,7 @@ async def mark_sent(tid: int, idents: Iterable[str]) -> None:
 
 
 # ------------------------------------------------------------------ files already on Telegram
-async def cached(key: str) -> Optional[dict]:
+async def cached(key: str) -> dict | None:
     return await _one(sa.select(files).where(files.c.key == key))
 
 
@@ -424,14 +425,14 @@ async def forget_file(unique_id: str = "", key: str = "") -> int:
 
 
 # ------------------------------------------------------------------ pictures users set
-async def put_pic(key: str, data: Optional[bytes]) -> None:
+async def put_pic(key: str, data: bytes | None) -> None:
     if data is None:
         await _run(sa.delete(pics).where(pics.c.key == key))
     else:
         await _upsert(pics, {"key": key, "data": data})
 
 
-async def pic(key: str) -> Optional[bytes]:
+async def pic(key: str) -> bytes | None:
     row = await _one(sa.select(pics.c.data).where(pics.c.key == key))
     return bytes(row["data"]) if row else None
 
@@ -442,7 +443,7 @@ async def add_task(**values) -> int:
     return (await _run(sa.insert(tasks).values(**values))).inserted_primary_key[0]
 
 
-async def all_tasks() -> List[dict]:
+async def all_tasks() -> list[dict]:
     return await _all(sa.select(tasks).order_by(tasks.c.id))
 
 
@@ -456,15 +457,15 @@ async def add_channel(uid: int, chat: int, title: str, username: str) -> None:
         "user_id": uid, "chat_id": chat, "title": title, "username": username or "", "at": now()})
 
 
-async def user_channels(uid: int) -> List[dict]:
+async def user_channels(uid: int) -> list[dict]:
     return await _all(sa.select(channels).where(channels.c.user_id == uid).order_by(channels.c.title))
 
 
-async def channel(chat: int) -> Optional[dict]:
+async def channel(chat: int) -> dict | None:
     return await _one(sa.select(channels).where(channels.c.chat_id == chat))
 
 
-async def chat_owners(chat: int) -> List[int]:
+async def chat_owners(chat: int) -> list[int]:
     """Users who added this channel."""
     return [row["user_id"] for row in await _all(sa.select(channels.c.user_id).where(channels.c.chat_id == chat))]
 
@@ -479,7 +480,7 @@ async def delete_later(chat: int, ids: Iterable[int], at: int) -> None:
         await _upsert(deletes, {"chat_id": chat, "message_id": message_id, "at": at})
 
 
-async def due_deletes() -> List[dict]:
+async def due_deletes() -> list[dict]:
     return await _all(sa.select(deletes).where(deletes.c.at <= now()).limit(500))
 
 
@@ -491,7 +492,7 @@ async def done_delete(chat: int, message_id: int) -> None:
 TABLES = {t.name: t for t in (users, tracks, sent, files, pics, tasks, refs, channels, deletes, conf)}
 
 
-async def stats() -> Dict[str, int]:
+async def stats() -> dict[str, int]:
     return {
         "users": await _count(users),
         "banned": await _count(users, users.c.banned.is_(True)),
@@ -530,7 +531,7 @@ async def dump() -> bytes:
     return gzip.compress(json.dumps(data, ensure_ascii=False).encode())
 
 
-async def restore(blob: bytes) -> Dict[str, int]:
+async def restore(blob: bytes) -> dict[str, int]:
     """Merge a backup into the database. Rows from the backup win."""
     data = json.loads(gzip.decompress(blob))
     if not isinstance(data, dict) or data.get("version") != 1:

@@ -819,7 +819,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 88
+    assert len(engine.SITES) == 100
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1026,8 +1026,91 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 88
+    assert len(engine.SITES) == 100
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
     assert engine._load("S:madara/toonily").base == "https://toonily.com/"
+
+
+# ------------------------------------------------------------------ 100 sites, zipball updates
+def test_yiimanga_scraper_parsing():
+    import asyncio as _asyncio
+
+    from sources.scrapers.yiimanga import YiimangaWebs
+
+    scraper = YiimangaWebs(base_url="https://manhwabuddy.com", sf="manhwabuddy")
+    search_html = ("<div class='latest-list'><div class='latest-item'>"
+                   "<div class='latest-left'><img src='https://manhwabuddy.com/c.jpg'></div>"
+                   "<div class='latest-right'><a href='https://manhwabuddy.com/manga/solo-leveling/'>"
+                   "<h3>Solo Leveling</h3></a></div></div></div>")
+    manga_html = ("<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<img class='img-cover' src='https://manhwabuddy.com/cover.jpg'>"
+                  "<ul class='main-info-list'>"
+                  "<li><h5>Status</h5><span>Ongoing</span></li>"
+                  "<li><h5>Genres</h5><span><a>Action</a><a>Fantasy</a></span></li></ul>"
+                  "<div class='description-summary'><p>A hunter story.</p></div>"
+                  "<ul class='chapter-list'>"
+                  "<li><a href='https://manhwabuddy.com/manga/solo/chapter-2/'>"
+                  "<span class='chapter-name'>Chapter 2</span></a></li>"
+                  "<li><a href='https://manhwabuddy.com/manga/solo/chapter-1/'>"
+                  "<span class='chapter-name'>Chapter 1</span></a></li></ul>")
+    chapter_html = ("<div class='reading-content'><img src='https://cdn.example/1.jpg'>"
+                    "<img data-src='https://cdn.example/2.jpg'></div>")
+
+    async def fake_get(url, headers=None, **kw):
+        if "/search/" in url:
+            return search_html
+        if "chapter-" in url:
+            return chapter_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("c.jpg")
+        data = await scraper.get_chapters({"title": "", "url": found[0]["url"], "poster": None})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2"
+        assert "Ongoing" in data["msg"] and "Action" in data["msg"]
+        pics = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_zipball_update_helpers(tmp_path):
+    import io
+    import zipfile
+
+    from manhua.handlers import admin
+
+    assert admin._zipball_url("https://github.com/o/r.git", "main") == \
+        "https://codeload.github.com/o/r/zip/refs/heads/main"
+    assert admin._zipball_url("https://example.com/x.zip", "main") == "https://example.com/x.zip"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("repo-main/bot.py", "new bot")
+        archive.writestr("repo-main/data/secret.txt", "keep")
+        archive.writestr("repo-main/.env", "TOKEN=x")
+        archive.writestr("repo-main/manhua/engine.py", "new engine")
+        archive.writestr("repo-main/../../evil.txt", "no")
+    changed = admin._extract_zipball(buffer.getvalue(), tmp_path)
+    assert changed == 2
+    assert (tmp_path / "bot.py").read_text() == "new bot"
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / ".env").exists()
+    assert not (tmp_path.parent / "evil.txt").exists()
+
+
+def test_new_sites_wired_batch3():
+    for key in ("richtoscan", "begatranslation", "dragontea", "brainrotcomics", "toonizy",
+                "inventariooculto", "kissmangain", "manhwabuddy", "toongodcc", "manhwaonline",
+                "manhwagalaxy", "manhwaddict"):
+        assert key in engine.SITES, key
+    assert engine.SITES["richtoscan"].lang == "es"
+    assert len(engine.SITES) == 100
+    assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
+    assert engine._load("S:yiimanga/toongodcc").base == "https://toongod.cc/"

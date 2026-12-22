@@ -7,7 +7,7 @@ import datetime
 import io
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 from urllib.parse import urlsplit
 
 import config
@@ -15,7 +15,16 @@ import config
 from .. import db, engine, jobs, prefs, ui
 from ..engine import SITES, Manga
 from ..router import OWNER, Gone, ask, button, command
-from ..text import DEFAULT_CAPTION, DEFAULT_NAME, DEFAULT_UPDATE, FIELDS, cut, esc, file_name, fill
+from ..text import (
+    DEFAULT_CAPTION,
+    DEFAULT_NAME,
+    DEFAULT_UPDATE,
+    FIELDS,
+    cut,
+    esc,
+    file_name,
+    fill,
+)
 from . import channels
 from .search import FLAGS, MERGES
 from .tracks import as_bytes, picture_from
@@ -25,13 +34,13 @@ log = logging.getLogger("settings")
 PADS = {0: "7", 2: "07", 3: "007", 4: "0007"}
 LENGTHS = {0: "Full", 40: "40", 60: "60", 80: "80"}
 EVERY = {0: "Fast", 30: "30 min", 60: "1 h", 180: "3 h", 360: "6 h", 720: "12 h", 1440: "1 day"}
-CHOICES: Dict[str, dict] = {"format": prefs.FORMATS, "quality": prefs.QUALITY, "merge": MERGES, "pad": PADS,
+CHOICES: dict[str, dict] = {"format": prefs.FORMATS, "quality": prefs.QUALITY, "merge": MERGES, "pad": PADS,
                             "name_len": LENGTHS, "thumb": prefs.THUMBS, "every": EVERY}
 TOGGLES = ("mark", "adult", "watch", "classic", "auto", "listen")
 PROMO_LADDER = (99, 3, 2, 1, 0)  # 99 = delete all  (stored as True)
 MESSAGES = {"before": "Post before the files", "after": "Post after the files", "sticker": "Sticker after the files",
             "news_sticker": "Sticker after the news"}
-_acting: Dict[int, int] = {}  # owner -> the user whose settings are open (/usettings)
+_acting: dict[int, int] = {}  # owner -> the user whose settings are open (/usettings)
 
 
 def who(target) -> int:
@@ -53,12 +62,12 @@ async def _head(target, title: str) -> str:
     return text
 
 
-def _pick_rows(key: str, now: Any, page: str, per: int = 5) -> List[List]:
+def _pick_rows(key: str, now: Any, page: str, per: int = 5) -> list[list]:
     buttons = _pick(key, now, page)
     return [buttons[i:i + per] for i in range(0, len(buttons), per)]
 
 
-def _pick(key: str, now: Any, page: str, names: Optional[dict] = None, title: str = "") -> List:
+def _pick(key: str, now: Any, page: str, names: dict | None = None, title: str = "") -> list:
     """A row of values, the chosen one in green."""
     return [ui.btn(f"{title}{name}", f"sv:{key}:{value}:{page}", color="green" if value == now else None)
             for value, name in (names or CHOICES[key]).items()]
@@ -524,7 +533,7 @@ SAVED = ("title", "source", "url", "manga", "backups", "last_number", "paused", 
 @button("sx")
 async def export(bot, target, *_):
     uid = who(target)
-    data: Dict[str, Any] = {"manhua_user": 1, "user": uid, "settings": await db.settings(uid), "tracks": [],
+    data: dict[str, Any] = {"manhua_user": 1, "user": uid, "settings": await db.settings(uid), "tracks": [],
                             "pictures": {}}
     for row in await db.user_tracks(uid):
         item = {key: row[key] for key in SAVED}
@@ -641,7 +650,7 @@ def _fits(uid: int, key: str, value: Any, mine: set) -> bool:
         isinstance(s, list) and len(s) == 2 and s[0] == uid and isinstance(s[1], int) for s in sources)
 
 
-async def _known(data: dict) -> Optional[Manga]:
+async def _known(data: dict) -> Manga | None:
     """A manga from a file, only if every address in it belongs to one of the sites."""
     manga = Manga.load(data)
     site = SITES.get(manga.site)

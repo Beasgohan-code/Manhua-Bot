@@ -21,9 +21,10 @@ import logging
 import re
 import threading
 import time
+from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any
 from urllib.parse import urlsplit
 
 from . import db
@@ -62,9 +63,9 @@ class Manga:
     engine: str
     title: str
     url: str
-    poster: Optional[str] = None
-    raw: Dict[str, Any] = field(default_factory=dict)
-    info: Dict[str, str] = field(default_factory=dict)
+    poster: str | None = None
+    raw: dict[str, Any] = field(default_factory=dict)
+    info: dict[str, str] = field(default_factory=dict)
 
     @property
     def id(self) -> str:
@@ -75,7 +76,7 @@ class Manga:
                 "poster": self.poster, "raw": self.raw, "info": self.info}
 
     @classmethod
-    def load(cls, data: dict) -> "Manga":
+    def load(cls, data: dict) -> Manga:
         return cls(**{k: data.get(k) for k in ("site", "engine", "title", "url", "poster")},
                    raw=data.get("raw") or {}, info=data.get("info") or {})
 
@@ -84,9 +85,9 @@ class Manga:
 class Chapter:
     title: str
     url: str
-    number: Optional[float] = None
+    number: float | None = None
     group: str = ""
-    raw: Dict[str, Any] = field(default_factory=dict)
+    raw: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.title = " ".join((self.title or "").split()) or "Chapter"
@@ -110,7 +111,7 @@ class Chapter:
         return {"title": self.title, "url": self.url, "number": self.number, "group": self.group, "raw": self.raw}
 
     @classmethod
-    def load(cls, data: dict) -> "Chapter":
+    def load(cls, data: dict) -> Chapter:
         return cls(data["title"], data["url"], data.get("number"), data.get("group") or "", data.get("raw") or {})
 
 
@@ -119,13 +120,13 @@ class Chapter:
 class Site:
     key: str
     name: str
-    engines: Tuple[str, ...]
+    engines: tuple[str, ...]
     lang: str = "en"
     adult: bool = False
 
 
 # S: = sources/scrapers   W: = Webs   P: = plugins
-SITES: Dict[str, Site] = {site.key: site for site in (
+SITES: dict[str, Site] = {site.key: site for site in (
     Site("mangadex", "MangaDex", ("P:mangadex",)),
     Site("asura", "Asura Scans", ("W:asurascans", "S:asurascans", "P:asurascans")),
     Site("weebcentral", "Weeb Central", ("W:weebcentral", "S:weebcentral")),
@@ -215,6 +216,18 @@ SITES: Dict[str, Site] = {site.key: site for site in (
     Site("evascans", "Eva Scans", ("S:mangathemesia/evascans",)),
     Site("madarascans", "Madara Scans", ("S:mangathemesia/madarascans",)),
     Site("athreascans", "Athrea Scans", ("S:mangathemesia/athreascans",)),
+    Site("richtoscan", "RictoScan", ("S:madara/richtoscan",), lang="es"),
+    Site("begatranslation", "Bega Translation", ("S:madara/begatranslation",), lang="es"),
+    Site("dragontea", "DragonTea", ("S:madara/dragontea",)),
+    Site("brainrotcomics", "BrainRot Comics", ("S:madara/brainrotcomics",)),
+    Site("toonizy", "Toonizy", ("S:madara/toonizy",)),
+    Site("inventariooculto", "Inventario Oculto", ("S:madara/inventariooculto",), lang="es"),
+    Site("kissmangain", "Kissmanga.in", ("S:madara/kissmangain",)),
+    Site("manhwabuddy", "ManhwaBuddy", ("S:yiimanga/manhwabuddy",)),
+    Site("toongodcc", "ToonGod", ("S:yiimanga/toongodcc",)),
+    Site("manhwaonline", "ManhwaOnline", ("S:yiimanga/manhwaonline",)),
+    Site("manhwagalaxy", "ManhwaGalaxy", ("S:yiimanga/manhwagalaxy",)),
+    Site("manhwaddict", "Manhwaddict", ("S:yiimanga/manhwaddict",)),
 )}
 LANGUAGES = {"es-la": "es"}
 _OPTIONS = {
@@ -255,6 +268,19 @@ _OPTIONS = {
     "S:mangathemesia/evascans": {"base_url": "https://evascans.net", "sf": "evascans"},
     "S:mangathemesia/madarascans": {"base_url": "https://madarascans.net", "sf": "madarascans"},
     "S:mangathemesia/athreascans": {"base_url": "https://athreascans.com", "sf": "athreascans"},
+    "S:madara/richtoscan": {"base_url": "https://r1.richtoon.top", "sf": "richtoscan"},
+    "S:madara/begatranslation": {"base_url": "https://begatranslation.com", "sf": "begatranslation"},
+    "S:madara/dragontea": {"base_url": "https://dragontea.ink", "sf": "dragontea"},
+    "S:madara/brainrotcomics": {"base_url": "https://brainrotcomics.com", "sf": "brainrotcomics"},
+    "S:madara/toonizy": {"base_url": "https://toonizy.com", "sf": "toonizy"},
+    "S:madara/inventariooculto": {"base_url": "https://inventariooculto.com", "sf": "inventariooculto"},
+    "S:madara/kissmangain": {"base_url": "https://kissmanga.in", "sf": "kissmangain"},
+    # Sites on the YiiManga WordPress theme (sources/scrapers/yiimanga.py).
+    "S:yiimanga/manhwabuddy": {"base_url": "https://manhwabuddy.com", "sf": "manhwabuddy"},
+    "S:yiimanga/toongodcc": {"base_url": "https://toongod.cc", "sf": "toongodcc"},
+    "S:yiimanga/manhwaonline": {"base_url": "https://manhwaonline.org", "sf": "manhwaonline"},
+    "S:yiimanga/manhwagalaxy": {"base_url": "https://manhwagalaxy.com", "sf": "manhwagalaxy"},
+    "S:yiimanga/manhwaddict": {"base_url": "https://manhwaddict.com", "sf": "manhwaddict"},
 }
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 
@@ -281,13 +307,13 @@ class Engine:
         url = getattr(self.scraper, "url", None) or getattr(self.scraper, "base_url", "")
         return url if isinstance(url, str) else url.geturl()
 
-    async def search(self, query: str) -> List[dict]:
+    async def search(self, query: str) -> list[dict]:
         raise NotImplementedError
 
-    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
+    async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
         raise NotImplementedError
 
-    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+    async def pages(self, manga: Manga, chapter: Chapter) -> list[str]:
         raise NotImplementedError
 
 
@@ -299,7 +325,7 @@ class WebsEngine(Engine):
         first = next(iter(inspect.signature(scraper.get_pictures).parameters))
         self.data_first = first == "data"
 
-    async def search(self, query: str) -> List[dict]:
+    async def search(self, query: str) -> list[dict]:
         found = await self.scraper.search(query)
         out = []
         for item in found or []:
@@ -308,7 +334,7 @@ class WebsEngine(Engine):
                 out.append({"title": raw["title"], "url": raw["url"], "poster": raw.get("poster"), "raw": raw})
         return out
 
-    async def _rows(self, data: dict) -> List[dict]:
+    async def _rows(self, data: dict) -> list[dict]:
         rows = self.scraper.iter_chapters(data, 1)
         if inspect.isawaitable(rows):
             rows = await rows
@@ -316,7 +342,7 @@ class WebsEngine(Engine):
             rows = [row async for row in rows]
         return [row for row in rows or [] if isinstance(row, dict) and row.get("url")]
 
-    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
+    async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
         start = {**manga.raw, "title": manga.title, "url": manga.url}
         start.setdefault("poster", manga.poster)
         data = await self.scraper.get_chapters(dict(start))
@@ -344,7 +370,7 @@ class WebsEngine(Engine):
         extra = {"title": data.get("title"), "poster": data.get("poster"), "info": read_info(data.get("msg") or "")}
         return extra, chapters
 
-    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+    async def pages(self, manga: Manga, chapter: Chapter) -> list[str]:
         data = {**chapter.raw, "title": chapter.title, "url": chapter.url,
                 "manga_title": manga.title, "poster": manga.poster}
         call = self.scraper.get_pictures
@@ -354,20 +380,20 @@ class WebsEngine(Engine):
 class ClientEngine(Engine):
     """The client-style scrapers: httpx clients that pass MangaCard and MangaChapter objects."""
 
-    async def search(self, query: str) -> List[dict]:
+    async def search(self, query: str) -> list[dict]:
         found = await self.scraper.search(query)
         return [{"title": str(card.name), "url": str(card.url), "poster": card.picture_url, "raw": {}}
                 for card in found or [] if card and card.name and card.url]
 
-    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
-        out: List[Chapter] = []
+    async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
+        out: list[Chapter] = []
         async for item in self.scraper.iter_chapters(manga.url, manga.title):
             out.append(Chapter(str(item.name), str(item.url)))
             if len(out) >= MAX_CHAPTERS:
                 break
         return {}, out
 
-    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+    async def pages(self, manga: Manga, chapter: Chapter) -> list[str]:
         from plugins.client import MangaCard, MangaChapter
 
         card = MangaCard(self.scraper, manga.title, manga.url, manga.poster or "")
@@ -380,9 +406,9 @@ class _Thread:
     """An event loop of its own for the scrapers, replaced if it ever gets stuck."""
 
     def __init__(self) -> None:
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.loop: asyncio.AbstractEventLoop | None = None
         self.beat = 0.0
-        self.engines: Dict[str, Engine] = {}
+        self.engines: dict[str, Engine] = {}
         self.lock = threading.Lock()
 
     def _serve(self, loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
@@ -469,8 +495,8 @@ class Health:
     """Remembers which sites answer, so a search does not wait for dead ones."""
 
     def __init__(self) -> None:
-        self.fails: Dict[str, int] = {}
-        self.error: Dict[str, str] = {}
+        self.fails: dict[str, int] = {}
+        self.error: dict[str, str] = {}
 
     def good(self, site: str) -> None:
         self.fails.pop(site, None)
@@ -488,9 +514,9 @@ health = Health()
 
 
 # ------------------------------------------------------------------ searching
-async def _search(site: Site, query: str, wait: float) -> List[Manga]:
-    async def job() -> List[Manga]:
-        problem: Optional[Exception] = None
+async def _search(site: Site, query: str, wait: float) -> list[Manga]:
+    async def job() -> list[Manga]:
+        problem: Exception | None = None
         for name in site.engines:
             try:
                 rows = await asyncio.wait_for(_load(name).search(query), wait)
@@ -513,14 +539,14 @@ async def _search(site: Site, query: str, wait: float) -> List[Manga]:
     return await _thread.run(job(), wait * len(site.engines) + 1)
 
 
-def _picture(url: Any) -> Optional[str]:
+def _picture(url: Any) -> str | None:
     if not isinstance(url, str) or not url.strip():
         return None
     url = url.strip()
     return "https:" + url if url.startswith("//") else (url if url.startswith("http") else None)
 
 
-async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> List[Manga]:
+async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> list[Manga]:
     try:
         found = await _search(SITES[site], query, wait)
     except Exception as exc:
@@ -531,10 +557,10 @@ async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> List[Ma
     return found
 
 
-async def search_all(query: str, sites: List[str], wait: float = 14) -> AsyncIterator[Tuple[str, List[Manga]]]:
+async def search_all(query: str, sites: list[str], wait: float = 14) -> AsyncIterator[tuple[str, list[Manga]]]:
     """Results as they come in, fastest site first."""
 
-    async def one(key: str) -> Tuple[str, List[Manga]]:
+    async def one(key: str) -> tuple[str, list[Manga]]:
         try:
             return key, await search(key, query, wait)
         except SourceError:
@@ -549,7 +575,7 @@ async def search_all(query: str, sites: List[str], wait: float = 14) -> AsyncIte
             job.cancel()
 
 
-def pick_sites(languages: List[str], adult: bool, skip_down: bool = True) -> List[str]:
+def pick_sites(languages: list[str], adult: bool, skip_down: bool = True) -> list[str]:
     return [s.key for s in SITES.values()
             if s.lang in languages and (adult or not s.adult) and not (skip_down and health.is_down(s.key))]
 
@@ -567,9 +593,9 @@ def score(query: str, title: str) -> float:
     return min(0.99, 0.55 * have + 0.35 * ratio + (0.1 if b.startswith(a) else 0.05 if a in b else 0))
 
 
-def group_results(query: str, found: List[Manga]) -> List[List[Manga]]:
+def group_results(query: str, found: list[Manga]) -> list[list[Manga]]:
     """The same title on several sites becomes one entry. Best match first."""
-    groups: Dict[str, List[Manga]] = {}
+    groups: dict[str, list[Manga]] = {}
     for manga in found:
         groups.setdefault(norm_title(manga.title), []).append(manga)
     order = {key: i for i, key in enumerate(SITES)}
@@ -581,10 +607,10 @@ def group_results(query: str, found: List[Manga]) -> List[List[Manga]]:
 
 
 # ------------------------------------------------------------------ chapters and pages
-_details: Dict[str, Tuple[float, Manga, List[Chapter]]] = {}
+_details: dict[str, tuple[float, Manga, list[Chapter]]] = {}
 
 
-async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> Tuple[Manga, List[Chapter]]:
+async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> tuple[Manga, list[Chapter]]:
     """The manga with its info filled in, and its chapters, newest first."""
     cached = _details.get(manga.id)
     if cached and not fresh and time.monotonic() - cached[0] < ttl:
@@ -620,7 +646,7 @@ async def _on_thread(name: str, method: str, *args) -> Any:
     return await getattr(_load(name), method)(*args)
 
 
-async def pages(manga: Manga, chapter: Chapter) -> Tuple[List[str], str]:
+async def pages(manga: Manga, chapter: Chapter) -> tuple[list[str], str]:
     """Image addresses in reading order, and the page to name as referer."""
     try:
         found = await _thread.run(_on_thread(manga.engine, "pages", manga, chapter), PAGE_TIMEOUT)
@@ -655,7 +681,7 @@ def group_rank(group: str) -> int:
     return len(PREFERRED_GROUPS)
 
 
-def tidy(chapters: List[Chapter]) -> List[Chapter]:
+def tidy(chapters: list[Chapter]) -> list[Chapter]:
     """Newest first, each link once. Sites disagree about the order they list in."""
     seen, out = set(), []
     for chapter in chapters:
@@ -683,7 +709,7 @@ def site_url(manga: Manga) -> str:
     return manga.url
 
 
-def chapter_link(manga: Manga, url: str) -> Optional[Chapter]:
+def chapter_link(manga: Manga, url: str) -> Chapter | None:
     """The chapter behind a pasted link, when the link clearly points at one chapter.
 
     ``from_url`` builds the manga record from the very link the user pasted, so a chapter
@@ -708,8 +734,8 @@ def chapter_link(manga: Manga, url: str) -> Optional[Chapter]:
 
 
 # ------------------------------------------------------------------ links people paste
-def _hosts() -> Dict[str, Tuple[str, str]]:
-    out: Dict[str, Tuple[str, str]] = {}
+def _hosts() -> dict[str, tuple[str, str]]:
+    out: dict[str, tuple[str, str]] = {}
     for site in SITES.values():
         for name in site.engines:
             try:
@@ -721,10 +747,10 @@ def _hosts() -> Dict[str, Tuple[str, str]]:
     return out
 
 
-_host_map: Dict[str, Tuple[str, str]] = {}
+_host_map: dict[str, tuple[str, str]] = {}
 
 
-async def hosts() -> Dict[str, Tuple[str, str]]:
+async def hosts() -> dict[str, tuple[str, str]]:
     """Every site's address with its site and scraper."""
     if not _host_map:
         async def job():
@@ -734,7 +760,7 @@ async def hosts() -> Dict[str, Tuple[str, str]]:
     return _host_map
 
 
-async def from_url(url: str) -> Optional[Manga]:
+async def from_url(url: str) -> Manga | None:
     """The manga behind a link from one of the sites, or None."""
     await hosts()
     host = (urlsplit(url).hostname or "").removeprefix("www.").removeprefix("api.")
@@ -757,7 +783,7 @@ async def from_url(url: str) -> Optional[Manga]:
 PROBES = {"en": ("solo", "the"), "es": ("amor", "el")}
 
 
-async def check_site(key: str) -> Tuple[str, bool, str, float]:
+async def check_site(key: str) -> tuple[str, bool, str, float]:
     """Search one site with a common word. (site, works, detail, seconds)"""
     start = time.monotonic()
     note = "found nothing"
@@ -772,7 +798,7 @@ async def check_site(key: str) -> Tuple[str, bool, str, float]:
     return key, False, note, time.monotonic() - start
 
 
-async def check_all(progress=None) -> List[Tuple[str, bool, str, float]]:
+async def check_all(progress=None) -> list[tuple[str, bool, str, float]]:
     """Try every site and remember which ones are down."""
     gate = asyncio.Semaphore(12)
 

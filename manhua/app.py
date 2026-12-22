@@ -5,7 +5,6 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from typing import Optional
 
 from wzgram import Client
 from wzgram.enums import ParseMode
@@ -112,4 +111,4 @@ def make() -> Bot:
     )
 
 
-bot: Optional[Bot] = None
+bot: Bot | None = None

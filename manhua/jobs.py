@@ -14,9 +14,10 @@ import re
 import secrets
 import shutil
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 from wzgram.errors import (
     ChannelInvalid,
@@ -40,8 +41,19 @@ import config
 from . import db, engine, files, prefs, ui
 from .engine import Chapter, Manga, SourceError
 from .text import (
-    DEFAULT_CAPTION, DEFAULT_NAME, DEFAULT_UPDATE, digest, duration, esc, file_name, fill, norm_title, num,
-    num_range, size_text, strip_tags,
+    DEFAULT_CAPTION,
+    DEFAULT_NAME,
+    DEFAULT_UPDATE,
+    digest,
+    duration,
+    esc,
+    file_name,
+    fill,
+    norm_title,
+    num,
+    num_range,
+    size_text,
+    strip_tags,
 )
 
 log = logging.getLogger("jobs")
@@ -67,11 +79,11 @@ class Batch:
     uid: int
     title: str
     total: int
-    note: Optional[Tuple[int, int]] = None  # chat and message of the status
+    note: tuple[int, int] | None = None  # chat and message of the status
     done: int = 0
     size: int = 0
-    failed: List[Tuple[str, str, dict]] = field(default_factory=list)
-    hints: List[str] = field(default_factory=list)
+    failed: list[tuple[str, str, dict]] = field(default_factory=list)
+    hints: list[str] = field(default_factory=list)
     stopped: int = 0
     started: float = field(default_factory=time.monotonic)
     shown: str = ""
@@ -91,24 +103,24 @@ class Task:
     chat: int
     prio: int
     manga: Manga
-    chapters: List[Chapter]
-    backups: List[Manga]
+    chapters: list[Chapter]
+    backups: list[Manga]
     track: int
     batch: str
     step: str = "wait"
     done: int = 0
     total: int = 0
     finished: asyncio.Event = field(default_factory=asyncio.Event)
-    job: Optional[asyncio.Task] = None
+    job: asyncio.Task | None = None
     cancelled: bool = False
 
     @property
-    def lane(self) -> Tuple[int, bool]:
+    def lane(self) -> tuple[int, bool]:
         """Automatic posts never hold up what the user asks for by hand."""
         return self.uid, bool(self.track)
 
     @property
-    def flow(self) -> Tuple[int, int, str]:
+    def flow(self) -> tuple[int, int, str]:
         return self.uid, self.chat, norm_title(self.manga.title)
 
     @property
@@ -134,27 +146,27 @@ class Run:
     chat: int
     manga: Manga
     track: int
-    numbers: List[Optional[float]] = field(default_factory=list)
-    titles: List[str] = field(default_factory=list)
+    numbers: list[float | None] = field(default_factory=list)
+    titles: list[str] = field(default_factory=list)
     link: str = ""
     by_hand: bool = False  # the poster added their own extras
 
 
 bot: Any = None
-waiting: List[Task] = []
-running: Dict[int, Task] = {}
-batches: Dict[str, Batch] = {}
-runs: Dict[Tuple[int, int, str], Run] = {}
-own_posts: Dict[Tuple[int, int], float] = {}
-_served: Dict[Tuple[int, bool], float] = {}
-_wake: Optional[asyncio.Condition] = None
-_loops: List[asyncio.Task] = []
+waiting: list[Task] = []
+running: dict[int, Task] = {}
+batches: dict[str, Batch] = {}
+runs: dict[tuple[int, int, str], Run] = {}
+own_posts: dict[tuple[int, int], float] = {}
+_served: dict[tuple[int, bool], float] = {}
+_wake: asyncio.Condition | None = None
+_loops: list[asyncio.Task] = []
 _closing = False
 
 
 # ------------------------------------------------------------------ queue
 async def add(uid: int, chat: int, manga: Manga, groups: Sequence[Sequence[Chapter]],
-              backups: Sequence[Manga] = (), track: int = 0, note: Optional[Tuple[int, int]] = None) -> Batch:
+              backups: Sequence[Manga] = (), track: int = 0, note: tuple[int, int] | None = None) -> Batch:
     """Queue one file per group of chapters. What is already queued for this chat is left out."""
     here = {(t.chat, t.manga.url, t.ident) for t in [*waiting, *running.values()]}
     batch = Batch(secrets.token_hex(5), uid, manga.title, 0, note)
@@ -182,12 +194,12 @@ async def wake() -> None:
             _wake.notify_all()
 
 
-def _pick() -> Optional[Task]:
+def _pick() -> Task | None:
     """The next job: premium first, then whoever waited longest, one lane per user."""
-    busy: Dict[Tuple[int, bool], int] = {}
+    busy: dict[tuple[int, bool], int] = {}
     for task in running.values():
         busy[task.lane] = busy.get(task.lane, 0) + 1
-    first: Dict[Tuple[int, bool], Task] = {}
+    first: dict[tuple[int, bool], Task] = {}
     for task in waiting:
         first.setdefault(task.lane, task)
     free = [t for lane, t in first.items()
@@ -205,7 +217,7 @@ def ahead(task: Task) -> int:
     return sum(1 for t in waiting if (t.prio, -t.id) > (task.prio, -task.id)) + len(running)
 
 
-def of_user(uid: int) -> List[Task]:
+def of_user(uid: int) -> list[Task]:
     return sorted([t for t in [*running.values(), *waiting] if t.uid == uid], key=lambda t: (t.id not in running, t.id))
 
 
@@ -245,7 +257,7 @@ async def _worker() -> None:
                 await _wake.wait()
                 task = _pick()
         task.job = asyncio.create_task(_process(task))
-        problem: Optional[str] = None
+        problem: str | None = None
         try:
             await asyncio.wait({task.job}, timeout=3600)
             if not task.job.done():
@@ -338,9 +350,9 @@ class Ready:
     name: str
     size: int
     pages: int
-    path: Optional[Path] = None
-    row: Optional[dict] = None
-    link: Optional[str] = None  # telegraph pages have a link instead of a file
+    path: Path | None = None
+    row: dict | None = None
+    link: str | None = None  # telegraph pages have a link instead of a file
 
 
 async def _process(task: Task) -> None:
@@ -350,7 +362,7 @@ async def _process(task: Task) -> None:
     options = (row or {}).get("opts") or {}
     choice = await prefs.load(task.uid, {k: options[k] for k in ("format", "thumb") if k in options})
     channel = await db.channel(task.chat) if task.chat != task.uid else None
-    values: Dict[str, Any] = {
+    values: dict[str, Any] = {
         "manga": task.manga.title,
         "num": num_range([c.number for c in task.chapters], choice["pad"])
         if any(c.number is not None for c in task.chapters) else strip_tags(task.chapters[0].title),
@@ -394,7 +406,7 @@ async def _known(task: Task, kind: str, choice: dict, pictures: dict, values: di
     return Ready(kind, key, f"{name}.{kind}", (row or {}).get("size", 0), (row or {}).get("pages", 0), row=row)
 
 
-async def _build(task: Task, ready: List[Ready], choice: dict, pictures: dict, values: dict) -> List[Ready]:
+async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, values: dict) -> list[Ready]:
     folder = _folder(task)
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True, exist_ok=True)
@@ -444,7 +456,7 @@ async def _build(task: Task, ready: List[Ready], choice: dict, pictures: dict, v
     return out
 
 
-async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark) -> Tuple[List[files.Page], int]:
+async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark) -> tuple[list[files.Page], int]:
     """The chapter's pages, from another site when the first one fails."""
     problem = "no pages"
     for number, manga in enumerate([task.manga, *task.backups]):
@@ -476,7 +488,7 @@ async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark)
     raise JobError(f"{chapter.label}: {problem}" if len(task.chapters) > 1 else problem)
 
 
-async def cover(manga: Manga) -> Optional[bytes]:
+async def cover(manga: Manga) -> bytes | None:
     """The manga's cover, kept on disk."""
     path = config.DATA_DIR / "covers" / f"{manga.id}.jpg"
     if path.exists():
@@ -494,7 +506,7 @@ async def cover(manga: Manga) -> Optional[bytes]:
     return data
 
 
-async def card(manga: Manga) -> Optional[Path]:
+async def card(manga: Manga) -> Path | None:
     """The wide picture shown with a manga."""
     path = config.DATA_DIR / "covers" / f"{manga.id}_card.jpg"
     if not path.exists():
@@ -509,7 +521,7 @@ async def card(manga: Manga) -> Optional[Path]:
     return path
 
 
-async def _preview(task: Task, parts: List[files.Part], choice: dict, pictures: dict, out: Path) -> None:
+async def _preview(task: Task, parts: list[files.Part], choice: dict, pictures: dict, out: Path) -> None:
     kind = choice["thumb"]
     source: Any = None
     pages = [page for part in parts for page in part.pages]
@@ -594,7 +606,7 @@ def make_caption(choice: dict, values: dict, item: Ready) -> str:
     return text if len(strip_tags(text)) <= 1000 else fill(DEFAULT_CAPTION, facts)
 
 
-async def _deliver(task: Task, ready: List[Ready], choice: dict, values: dict, chat: int, markup=None) -> List[Message]:
+async def _deliver(task: Task, ready: list[Ready], choice: dict, values: dict, chat: int, markup=None) -> list[Message]:
     """Send all files of a job to a chat."""
     sent = []
     for index, item in enumerate(ready):
@@ -634,7 +646,7 @@ async def _deliver(task: Task, ready: List[Ready], choice: dict, values: dict, c
     return sent
 
 
-async def _to_user(task: Task, ready: List[Ready], choice: dict, values: dict) -> None:
+async def _to_user(task: Task, ready: list[Ready], choice: dict, values: dict) -> None:
     sent = await _deliver(task, ready, choice, values, task.uid)
     await _to_dump(task, sent, choice)
     if choice["auto"]:
@@ -644,7 +656,7 @@ async def _to_user(task: Task, ready: List[Ready], choice: dict, values: dict) -
             log.info("auto post for %s: %s", task.uid, exc)
 
 
-async def _to_channel(task: Task, ready: List[Ready], choice: dict, values: dict, options: dict) -> None:
+async def _to_channel(task: Task, ready: list[Ready], choice: dict, values: dict, options: dict) -> None:
     private = task.chat == task.uid
     markup = None
     if private:
@@ -670,7 +682,7 @@ async def _to_channel(task: Task, ready: List[Ready], choice: dict, values: dict
         await _to_dump(task, sent, choice)
 
 
-async def _to_dump(task: Task, sent: List[Message], choice: dict) -> None:
+async def _to_dump(task: Task, sent: list[Message], choice: dict) -> None:
     if not choice["dump"] or choice["dump"] == task.chat:
         return
     for message in sent:
@@ -705,7 +717,7 @@ async def _track_failed(task: Task, problem: str) -> None:
 
 
 # ------------------------------------------------------------------ channels
-def _channel_url(channel: Optional[dict]) -> str:
+def _channel_url(channel: dict | None) -> str:
     if not channel:
         return ""
     if channel.get("username"):
@@ -713,7 +725,7 @@ def _channel_url(channel: Optional[dict]) -> str:
     return f"https://t.me/c/{str(channel['chat_id']).removeprefix('-100')}/1"
 
 
-async def _copy(chat: int, source: Optional[list]) -> Optional[int]:
+async def _copy(chat: int, source: list | None) -> int | None:
     """Post a copy of a message the user saved as a setting."""
     if not source:
         return None
@@ -740,7 +752,7 @@ def note_post(uid: int, chat: int, manga: Manga, track: int, chapters: Sequence[
     run.link = run.link or message.link or ""
 
 
-async def _finish_run(flow: Tuple[int, int, str]) -> None:
+async def _finish_run(flow: tuple[int, int, str]) -> None:
     """After the last file: sticker, after-post, promos, and the note in the update channel."""
     run = runs.pop(flow, None)
     if run is None or not run.numbers:
@@ -789,7 +801,7 @@ async def _extras(run: Run, choice: dict) -> None:
         await db.put(key, remaining + fresh)
 
 
-async def _deletable(chat: int, ids: List[int]) -> Tuple[List[int], List[int]]:
+async def _deletable(chat: int, ids: list[int]) -> tuple[list[int], list[int]]:
     """Promo copies that may be deleted. File posts are kept."""
     try:
         posts = await bot.get_messages(chat, ids)
@@ -810,7 +822,7 @@ async def _deletable(chat: int, ids: List[int]) -> Tuple[List[int], List[int]]:
     return deletable, skipped
 
 
-def news_buttons(text: str, values: dict) -> Optional[InlineKeyboardMarkup]:
+def news_buttons(text: str, values: dict) -> InlineKeyboardMarkup | None:
     """``Text - https://… | Text - https://…``, one line per row."""
     if text.strip().lower() == "off":
         return None
@@ -876,7 +888,7 @@ async def announce(run: Run, choice: dict, options: dict) -> None:
             "I may not post there any more. Make me an admin again and set it once more in /settings."))
 
 
-async def match_channel(uid: int, title: str) -> Optional[dict]:
+async def match_channel(uid: int, title: str) -> dict | None:
     """The user's channel that is named after a manga. ``Name | Other name`` counts for both."""
     wanted = norm_title(title)
     choice = await prefs.load(uid)
@@ -891,7 +903,7 @@ async def match_channel(uid: int, title: str) -> Optional[dict]:
 
 
 async def auto_post(uid: int, manga: Manga, chapters: Sequence[Chapter], sent: Sequence[Message],
-                    choice: dict) -> Optional[int]:
+                    choice: dict) -> int | None:
     """Copy finished files to the channel named after the manga, unless they are there already."""
     channel = await match_channel(uid, manga.title)
     if not channel or not sent or sent[0].chat.id == channel["chat_id"]:
@@ -930,7 +942,7 @@ def post_link(channel: dict, message: int) -> str:
     return f"https://t.me/c/{str(channel['chat_id']).removeprefix('-100')}/{message}"
 
 
-async def mark_tracks(chat: int, title: str, chapters: Sequence[Chapter]) -> List[dict]:
+async def mark_tracks(chat: int, title: str, chapters: Sequence[Chapter]) -> list[dict]:
     """A chapter reached a channel some other way: the tracked manga there must not post it again."""
     found = [row for row in await db.chat_tracks(chat) if norm_title(row["title"]) == norm_title(title)]
     for row in found:
@@ -943,10 +955,10 @@ async def mark_tracks(chat: int, title: str, chapters: Sequence[Chapter]) -> Lis
     return found
 
 
-_timers: Dict[Tuple[int, int, str], asyncio.Task] = {}
+_timers: dict[tuple[int, int, str], asyncio.Task] = {}
 
 
-def _later(flow: Tuple[int, int, str], seconds: float = 20) -> None:
+def _later(flow: tuple[int, int, str], seconds: float = 20) -> None:
     """Finish a run once no further file arrived for a while."""
     old = _timers.pop(flow, None)
     if old:
@@ -1016,7 +1028,7 @@ def render(batch: Batch) -> str:
     return out
 
 
-def status_buttons(batch: Batch) -> Optional[InlineKeyboardMarkup]:
+def status_buttons(batch: Batch) -> InlineKeyboardMarkup | None:
     if batch.over:
         return ui.kb([batch.failed and ui.btn("Try failed ones again", f"again:{batch.id}", "🔄", "blue")])
     return ui.kb([ui.btn("Stop", f"stop:{batch.id}", "⏹", "red"), ui.btn("Queue", "queue", "📋")])

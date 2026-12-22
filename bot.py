@@ -10,9 +10,9 @@ from wzgram import idle
 from wzgram.enums import ChatType
 
 import config
-from manhua import app, db, engine, files, jobs, restart as restarter, router, ui, watch
-from manhua.handlers import admin, channels, posts, search  # noqa: F401  (importing registers the handlers)
-from manhua.handlers import settings, start, tracks  # noqa: F401
+from manhua import app, db, engine, files, jobs, router, ui, watch
+from manhua import restart as restarter
+from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
 log = logging.getLogger("bot")
 

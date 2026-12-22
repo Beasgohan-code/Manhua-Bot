@@ -11,10 +11,11 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
 from html import escape as html_escape
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Union
+from typing import Any, Union
 
 from wzgram.enums import ButtonStyle, ChatType, ParseMode
 from wzgram.errors import MessageNotModified, RPCError
@@ -54,7 +55,7 @@ __all__ = [
     "pager", "rows", "send", "show", "table", "toast",
 ]
 
-problem: ContextVar[Optional[Exception]] = ContextVar("problem", default=None)
+problem: ContextVar[Exception | None] = ContextVar("problem", default=None)
 
 
 # ------------------------------------------------------------------ premium emojis
@@ -63,15 +64,15 @@ class Emoji:
 
     def __init__(self) -> None:
         path = config.ROOT / "assets" / "emoji.json"
-        self.stock: Dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        self.ids: Dict[str, str] = {}
-        self.names: Dict[str, str] = {}
-        self.pattern: Optional[re.Pattern] = None
+        self.stock: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+        self.ids: dict[str, str] = {}
+        self.names: dict[str, str] = {}
+        self.pattern: re.Pattern | None = None
         self.on = config.PREMIUM_EMOJI
         self.refusals = 0
         self.use(self.stock)
 
-    def use(self, ids: Dict[str, str]) -> None:
+    def use(self, ids: dict[str, str]) -> None:
         self.ids = {key.replace("\ufe0f", ""): str(value) for key, value in ids.items()}
         self.names = {}
         for key, value in self.ids.items():
@@ -84,7 +85,7 @@ class Emoji:
         self.use({**self.stock, **(db.get("emoji") or {})})
         self.on = config.PREMIUM_EMOJI and db.get("premium_emoji", True)
 
-    async def verify(self, bot) -> List[str]:
+    async def verify(self, bot) -> list[str]:
         """Ask Telegram which IDs exist and stop using the others. Returns the unknown ones."""
         ids = list(self.names)
         known = set()
@@ -96,7 +97,7 @@ class Emoji:
             self.use({key: value for key, value in self.ids.items() if value in known})
         return lost if known else []
 
-    def id(self, char: str) -> Optional[str]:
+    def id(self, char: str) -> str | None:
         return self.ids.get(char.replace("\ufe0f", "")) if self.on else None
 
     def refused(self, exc: Exception) -> None:
@@ -108,8 +109,8 @@ class Emoji:
 
 
 emoji = Emoji()
-_KEEP = re.compile(r"(<(code|pre|tg-emoji|emoji|title)\b.*?</\2>|<[^>]+>)", re.S | re.I)
-_TAG = re.compile(r"<(?:tg-)?emoji\b[^>]*>(.*?)</(?:tg-)?emoji>", re.S | re.I)
+_KEEP = re.compile(r"(<(code|pre|tg-emoji|emoji|title)\b.*?</\2>|<[^>]+>)", re.DOTALL | re.IGNORECASE)
+_TAG = re.compile(r"<(?:tg-)?emoji\b[^>]*>(.*?)</(?:tg-)?emoji>", re.DOTALL | re.IGNORECASE)
 
 
 @add_html_hook
@@ -119,7 +120,7 @@ def premium(html: str) -> str:
         return html
     left = 90  # Telegram shows at most 100 in a message
 
-    def swap(match: "re.Match") -> str:
+    def swap(match: re.Match) -> str:
         nonlocal left
         if left <= 0:
             return match.group(0)
@@ -134,7 +135,7 @@ def premium(html: str) -> str:
     return "".join(out)
 
 
-def without_premium(kwargs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def without_premium(kwargs: dict[str, Any]) -> dict[str, Any] | None:
     """The same message with plain emojis, or None when it has no premium ones."""
     out = dict(kwargs)
     changed = False
@@ -170,8 +171,8 @@ STYLES = {
 }
 
 
-def btn(text: str, data: Optional[str] = None, icon: str = "", color: Optional[str] = None,
-        url: Optional[str] = None, copy_text: Optional[str] = None) -> InlineKeyboardButton:
+def btn(text: str, data: str | None = None, icon: str = "", color: str | None = None,
+        url: str | None = None, copy_text: str | None = None) -> InlineKeyboardButton:
     """A button. ``icon`` is an emoji, shown as a premium icon where that is possible."""
     custom = emoji.id(icon) if icon else None
     if icon and not custom:
@@ -184,18 +185,18 @@ def btn(text: str, data: Optional[str] = None, icon: str = "", color: Optional[s
     )
 
 
-def kb(*lines: Iterable) -> Optional[InlineKeyboardMarkup]:
+def kb(*lines: Iterable) -> InlineKeyboardMarkup | None:
     """Rows of buttons. Empty places and empty rows are left out."""
     grid = [[b for b in line if b] for line in lines if line]
     grid = [line for line in grid if line]
     return InlineKeyboardMarkup(grid) if grid else None
 
 
-def rows(buttons: Sequence, per_row: int) -> List[list]:
+def rows(buttons: Sequence, per_row: int) -> list[list]:
     return [list(buttons[i:i + per_row]) for i in range(0, len(buttons), per_row)]
 
 
-def pager(page: int, pages: int, make: Callable[[int], str]) -> List:
+def pager(page: int, pages: int, make: Callable[[int], str]) -> list:
     """``« 3 / 12 »``. The middle button jumps through long lists."""
     if pages < 2:
         return []
@@ -211,7 +212,7 @@ def head(text: str, level: int = 3) -> str:
     return rich_heading(text, level)
 
 
-def table(headers: Optional[Sequence], lines: Iterable[Sequence]) -> str:
+def table(headers: Sequence | None, lines: Iterable[Sequence]) -> str:
     """richgram writes ``border="1"``, which Telegram does not know. Its own words are these."""
     return rich_table(headers, lines).replace('<table border="1">', "<table bordered striped>", 1)
 
@@ -253,7 +254,7 @@ Target = Union[Message, CallbackQuery]
 _PIC = '<img src="tg://photo?id=pic"/>'
 
 
-def _media(picture: Union[str, Path, None]) -> Optional[list]:
+def _media(picture: Union[str, Path, None]) -> list | None:
     if not picture:
         return None
     return [InputRichMessageMedia(id="pic", media=InputMediaPhoto(str(picture)))]
@@ -263,14 +264,14 @@ async def _classic(chat: int) -> bool:
     return chat > 0 and bool((await db.settings(chat)).get("classic"))
 
 
-def _preview(url: Optional[str]) -> LinkPreviewOptions:
+def _preview(url: str | None) -> LinkPreviewOptions:
     if not url:
         return LinkPreviewOptions(is_disabled=True)
     return LinkPreviewOptions(url=url, show_above_text=True, prefer_large_media=True)
 
 
-async def send(bot, chat: int, html: str, markup=None, picture=None, link: Optional[str] = None,
-               effect: Optional[int] = None, reply_to: Optional[int] = None) -> Optional[Message]:
+async def send(bot, chat: int, html: str, markup=None, picture=None, link: str | None = None,
+               effect: int | None = None, reply_to: int | None = None) -> Message | None:
     """Send a rich message. Raises what Telegram answered when even the simple version fails."""
     if await _classic(chat):
         return await bot.send_message(chat, rich_caption(html), parse_mode=ParseMode.HTML,
@@ -286,7 +287,7 @@ async def send(bot, chat: int, html: str, markup=None, picture=None, link: Optio
     return sent
 
 
-async def _rich_only(bot, chat: int, html: str, markup, picture, effect) -> Optional[Message]:
+async def _rich_only(bot, chat: int, html: str, markup, picture, effect) -> Message | None:
     """The version with a picture; when that fails the caller sends the one without."""
     from richgram.rich_ui import _input_rich
 
@@ -299,7 +300,7 @@ async def _rich_only(bot, chat: int, html: str, markup, picture, effect) -> Opti
 
 
 async def edit(bot, message: Message, html: str, markup=None, picture=None,
-               link: Optional[str] = None) -> Optional[Message]:
+               link: str | None = None) -> Message | None:
     """Change a message the bot sent. Nothing happens when it already looks like this."""
     chat = message.chat.id
     problem.set(None)
@@ -320,7 +321,7 @@ async def edit(bot, message: Message, html: str, markup=None, picture=None,
     return done or message
 
 
-async def _edit_picture(bot, message: Message, html: str, markup, picture) -> Optional[Message]:
+async def _edit_picture(bot, message: Message, html: str, markup, picture) -> Message | None:
     from richgram.rich_ui import _input_rich
 
     try:
@@ -334,7 +335,7 @@ async def _edit_picture(bot, message: Message, html: str, markup, picture) -> Op
 
 
 async def show(bot, target: Target, html: str, markup=None, picture=None,
-               link: Optional[str] = None) -> Optional[Message]:
+               link: str | None = None) -> Message | None:
     """Answer a command with a new message, or a button by changing its message."""
     if isinstance(target, CallbackQuery) or hasattr(target, "data"):
         if target.message is not None:
@@ -354,12 +355,12 @@ class Live:
     drafts do not work it is a normal message that gets edited.
     """
 
-    open: Dict[int, "Live"] = {}
+    open: dict[int, Live] = {}
 
-    def __init__(self, bot, chat: int, message: Optional[Message] = None):
+    def __init__(self, bot, chat: int, message: Message | None = None):
         self.bot, self.chat, self.message = bot, chat, message
         self.stopped = False
-        self.draft: Optional[RichDraft] = None
+        self.draft: RichDraft | None = None
         self.last = 0.0
 
     async def start(self, html: str) -> None:
@@ -383,7 +384,7 @@ class Live:
         else:
             await edit(self.bot, self.message, html)
 
-    async def finish(self, html: str, markup=None, picture=None, link: Optional[str] = None) -> Optional[Message]:
+    async def finish(self, html: str, markup=None, picture=None, link: str | None = None) -> Message | None:
         self.close()
         if self.message is not None:
             return await edit(self.bot, self.message, html, markup, picture, link)
