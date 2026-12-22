@@ -34,10 +34,11 @@ def _text(node) -> str:
 
 
 class YiimangaWebs(Scraper):
-    def __init__(self, base_url: str = "", sf: str = ""):
+    def __init__(self, base_url: str = "", sf: str = "", search_param: str = "s"):
         super().__init__()
         self.url = base_url.rstrip("/") + "/"
         self.sf = sf or "yiimanga"
+        self.search_param = search_param or "s"
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
@@ -46,7 +47,7 @@ class YiimangaWebs(Scraper):
         }
 
     async def search(self, query: str = ""):
-        content = await self.get(f"{self.url}search/?s={quote_plus(query)}&page=1",
+        content = await self.get(f"{self.url}search/?{self.search_param}={quote_plus(query)}&page=1",
                                  headers=self.headers)
         if not content:
             return []

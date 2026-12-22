@@ -38,10 +38,11 @@ def _text(node) -> str:
 
 
 class MangaThemesiaWebs(Scraper):
-    def __init__(self, base_url: str = "", sf: str = ""):
+    def __init__(self, base_url: str = "", sf: str = "", directory: str = "manga"):
         super().__init__()
         self.url = base_url.rstrip("/") + "/"
         self.sf = sf or "mangathemesia"
+        self.directory = directory.strip("/") or "manga"
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                           "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
@@ -50,7 +51,7 @@ class MangaThemesiaWebs(Scraper):
         }
 
     async def search(self, query: str = ""):
-        content = await self.get(f"{self.url}manga/?title={quote_plus(query)}&page=1",
+        content = await self.get(f"{self.url}{self.directory}/?title={quote_plus(query)}&page=1",
                                  headers=self.headers)
         results = self._cards(content) if content else []
         if not results:  # some installs only answer the plain WordPress search

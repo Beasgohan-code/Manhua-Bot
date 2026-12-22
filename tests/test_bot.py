@@ -819,7 +819,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 100
+    assert len(engine.SITES) == 122
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1026,7 +1026,7 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 100
+    assert len(engine.SITES) == 122
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1111,7 +1111,7 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 100
+    assert len(engine.SITES) == 122
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://toongod.cc/"
 
@@ -1126,7 +1126,7 @@ def test_owner_health_logs(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health — started")
-        assert "Bot health" in page and "Online for" in page and "100 sites" in page
+        assert "Bot health" in page and "Online for" in page and f"{len(engine.SITES)} sites" in page
         await ownerlog.startup(bot, 2)
         assert "Brought back 2" in bot.text_sent_to(UID)
         await ownerlog.offline(bot, "restart")
@@ -1609,3 +1609,51 @@ def test_retarget_url_moves_series_to_current_domain():
         "https://new.example/manga/y?a=1"
     assert retarget_url("", "https://x.example/") == ""
     assert retarget_url("/relative/path", "https://x.example/") == "/relative/path"
+
+
+def test_adult_sites_added_and_wired():
+    from manhua import engine
+
+    assert len(engine.SITES) == 122
+    assert len([s for s in engine.SITES.values() if s.adult]) == 29
+    for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
+        assert engine.SITES[key].adult
+    assert engine.SITES["mundomanhwa"].lang == "es"
+    assert engine._OPTIONS["S:mangathemesia/wildtoon"]["directory"] == "webtoon"
+    assert engine._OPTIONS["S:yiimanga/myreadingcomic"]["search_param"] == "q"
+    for site in engine.SITES.values():
+        for name in site.engines:
+            if any(tag in name for tag in (":madara/", ":mangathemesia/", ":yiimanga/", ":goku/")):
+                assert name in engine._OPTIONS, name
+
+
+def test_theme_directory_and_param_overrides():
+    import asyncio as _asyncio
+
+    from sources.scrapers.mangathemesia import MangaThemesiaWebs
+    from sources.scrapers.yiimanga import YiimangaWebs
+
+    async def body():
+        seen = []
+        wild = MangaThemesiaWebs(base_url="https://wildtoon.com", sf="wildtoon", directory="webtoon")
+
+        async def fake_w(url, headers=None, **kw):
+            seen.append(url)
+            return "<html></html>"
+
+        wild.get = fake_w
+        await wild.search("Solo Leveling")
+        assert seen[0].startswith("https://wildtoon.com/webtoon/?title=")
+
+        seen.clear()
+        reading = YiimangaWebs(base_url="https://myreadingcomic.com", sf="myreadingcomic", search_param="q")
+
+        async def fake_r(url, headers=None, **kw):
+            seen.append(url)
+            return "<html></html>"
+
+        reading.get = fake_r
+        await reading.search("Solo Leveling")
+        assert seen[0].startswith("https://myreadingcomic.com/search/?q=")
+
+    _asyncio.run(body())
