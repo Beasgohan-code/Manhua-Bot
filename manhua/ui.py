@@ -78,8 +78,12 @@ class Emoji:
         self.names = {}
         for key, value in self.ids.items():
             self.names.setdefault(value, key)
-        keys = sorted(map(re.escape, self.ids), key=len, reverse=True)
-        self.pattern = re.compile("(?:%s)\ufe0f?" % "|".join(keys)) if keys else None
+        keys = sorted(self.ids, key=len, reverse=True)
+        # Optional variation selectors between codepoints too: real text writes
+        # sequences like ❤️‍🔥 with the selector inside, not only at the end.
+        alternatives = "|".join("\\ufe0f?".join(re.escape(char) for char in key) + "\\ufe0f?"
+                                 for key in keys)
+        self.pattern = re.compile(f"(?:{alternatives})") if keys else None
 
     def load(self) -> None:
         """Stock emojis plus the ones the owner set with /emoji."""
@@ -126,8 +130,11 @@ def premium(html: str) -> str:
         nonlocal left
         if left <= 0:
             return match.group(0)
+        found = emoji.ids.get(match.group(0).replace(chr(0xfe0f), ""))
+        if found is None:
+            return match.group(0)
         left -= 1
-        return f'<tg-emoji emoji-id="{emoji.ids[match.group(0).rstrip(chr(0xfe0f))]}">{match.group(0)}</tg-emoji>'
+        return f'<tg-emoji emoji-id="{found}">{match.group(0)}</tg-emoji>'
 
     out, last = [], 0
     for found in _KEEP.finditer(html):

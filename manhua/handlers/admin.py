@@ -77,7 +77,7 @@ async def stats_page(bot, target, *_):
     except Exception:
         cpu, memory, space, cores, traffic = "?", "?", "?", "?", None
     up = int(time.monotonic() - _STARTED)
-    text = ui.head("🛠 Admin") + ui.kv([
+    text = ui.head("🔧 Admin") + ui.kv([
         ("Users", counts["users"]), ("Premium", counts["premium"]), ("Banned", counts["banned"] or None),
         ("Following", f"{counts['tracks']} manga ({counts['paused']} paused)"),
         ("Downloading now", len(jobs.running)), ("In the queue", len(jobs.waiting)),
@@ -128,7 +128,7 @@ async def _restart(bot, reason: str = "restart") -> None:
 @command("restart", about="Restart the bot process (same code, fresh start)", level=OWNER, section="Owner")
 async def restart_command(bot, message, _):
     try:
-        sent = await ui.send(bot, message.chat.id, ui.head("♻️ Restarting…") + ui.note(
+        sent = await ui.send(bot, message.chat.id, ui.head("🔄 Restarting…") + ui.note(
             "The bot process is restarting now; this message turns into a confirmation when it is back."))
     except Exception:
         sent = None
@@ -313,7 +313,7 @@ async def sites_check(bot, query, *_):
             text += ui.table(("Site", "Problem"), [(esc(SITES[k].name), esc(cut(note, 80))) for k, _, note, _ in bad[:30]])
             text += ui.note("Many sites block server IPs (Cloudflare): “no answer from this server” "
                             "usually means blocked here, not dead. Working sites are always tried first.")
-        await live.finish(text, ui.kb([ui.btn("Sites", "sites", "📡"), ui.btn("Admin", "stats", "🛠")]))
+        await live.finish(text, ui.kb([ui.btn("Sites", "sites", "📡"), ui.btn("Admin", "stats", "🔧")]))
     finally:
         live.close()
 
@@ -349,10 +349,10 @@ async def banned_page(bot, target, *_):
     rows = await db.list_users(db.users.c.banned.is_(True))
     if not rows:
         return await ui.show(bot, target, ui.head("🚫 Banned") + ui.note("Nobody is banned."),
-                             ui.kb([ui.btn("Admin", "stats", "🛠")]))
+                             ui.kb([ui.btn("Admin", "stats", "🔧")]))
     lines = [(_person(r), f"<code>{r['id']}</code>", esc(cut(r["ban_reason"], 40))) for r in rows[:40]]
     await ui.show(bot, target, ui.head(f"🚫 Banned ({len(rows)})") + ui.table(("User", "ID", "Reason"), lines),
-                  ui.kb([ui.btn("Admin", "stats", "🛠")]))
+                  ui.kb([ui.btn("Admin", "stats", "🔧")]))
 
 
 @command("deluser", "delete_user", about="Remove a user and everything of theirs", level=OWNER, section="Owner")
@@ -429,14 +429,14 @@ async def premium_page(bot, target, page="1"):
     rows = [r for r in await db.list_users() if r["premium_until"] == -1 or r["premium_until"] > db.now()]
     if not rows:
         return await ui.show(bot, target, ui.head("👑 Premium") + ui.note("Nobody has premium right now."),
-                             ui.kb([ui.btn("Admin", "stats", "🛠")]))
+                             ui.kb([ui.btn("Admin", "stats", "🔧")]))
     per = 15
     pages = -(-len(rows) // per)
     number = max(1, min(int(page), pages))
     lines = [(_person(r), "<code>forever</code>" if r["premium_until"] == -1 else duration(r["premium_until"] - db.now()))
              for r in rows[(number - 1) * per:number * per]]
     await ui.show(bot, target, ui.head(f"👑 Premium ({len(rows)})") + ui.table(("User", "Left"), lines),
-                  ui.kb(ui.pager(number, pages, lambda n: f"premiums:{n}"), [ui.btn("Admin", "stats", "🛠")]))
+                  ui.kb(ui.pager(number, pages, lambda n: f"premiums:{n}"), [ui.btn("Admin", "stats", "🔧")]))
 
 
 @command("del_expired", "del_expired_premium", about="Remove premium that has run out", level=ADMIN, section="Admin")

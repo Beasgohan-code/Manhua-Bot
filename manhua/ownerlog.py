@@ -56,7 +56,7 @@ async def report(bot, title: str) -> str:
         rows.append(("⚠️ Site failures", "none recorded"))
     rows.append(("🔄 Running now", f"{len(jobs.running)} job(s)"))
     if config.PORT:
-        rows.append(("🔌 Keep-alive port", str(config.PORT)))
+        rows.append(("🔋 Keep-alive port", str(config.PORT)))
     return ui.head(title) + ui.kv(rows)
 
 

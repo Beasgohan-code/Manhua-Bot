@@ -2066,3 +2066,34 @@ def test_madara_picture_priority():
     srcset = BeautifulSoup('<img srcset="small.jpg 300w, big.jpg 900w">', "html.parser")
     assert _pic(srcset.img) == "small.jpg"
     assert _pic(None) == ""
+
+
+def test_user_emoji_packs_in_catalog():
+    # The owner's Android Icons / iOS Icons / @rijif packs win over the older catalog.
+    import json
+
+    stock = json.loads(Path("assets/emoji.json").read_text(encoding="utf-8"))
+    stripped = {k.replace("\ufe0f", ""): v for k, v in stock.items()}
+    assert len(stock) >= 1157
+    assert stripped["\u2708"] == "5875465628285931233"        # ✈ android #1
+    assert stripped["\u2699"] == "5877260593903177342"        # ⚙ android #11
+    assert stripped["\U0001f916"] == "6030400221232501136"    # 🤖 ios #71
+    assert stripped["\u2764\u200d\U0001f525"] == "5042225965518816316"  # ❤️‍🔥 rijif #1
+
+
+def test_premium_matches_whole_emoji_sequences():
+    # ❤️‍🔥 (selector inside a ZWJ sequence), keycaps and flags are ONE premium emoji each.
+    from manhua import ui
+
+    fresh = ui.Emoji()
+    found = [m.group(0) for m in fresh.pattern.finditer("a ❤️\u200d🔥 b 1\ufe0f\u20e3 c 🇬🇧")]
+    assert found == ["❤️\u200d🔥", "1\ufe0f\u20e3", "🇬🇧"]
+
+    old, ui.emoji = ui.emoji, fresh
+    fresh.on = True
+    try:
+        out = ui.premium("x ❤️\u200d🔥 y")
+    finally:
+        ui.emoji = old
+    assert out.count("<tg-emoji") == 1
+    assert 'emoji-id="5042225965518816316"' in out

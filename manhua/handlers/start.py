@@ -19,7 +19,7 @@ STARTED = int(time.time())  # the start page shows how long the bot has been up
 # Help sections always appear in this order, whatever order the handlers loaded in.
 SECTION_ORDER = ("Reading", "Following", "Channels", "Account", "Admin", "Owner")
 SECTION_ICONS = {"Reading": "🔍", "Following": "🔔", "Channels": "📢",
-                 "Account": "👤", "Admin": "🛠", "Owner": "👑"}
+                 "Account": "👤", "Admin": "🔧", "Owner": "👑"}
 
 
 def ordered_sections(sections: dict) -> list:

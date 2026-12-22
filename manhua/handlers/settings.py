@@ -113,7 +113,7 @@ async def _main(bot, target, uid, choice):
         [ui.btn("Files", "s:files", "📄", "blue"), ui.btn("Names", "s:names", "✍️", "blue")],
         [ui.btn("Pictures", "s:pics", "🖼"), ui.btn("Channel posts", "s:post", "📢")],
         [ui.btn("Update channel", "s:news", "📣"), ui.btn("Search and alerts", "s:look", "🔍")],
-        [ui.btn("Save a copy", "sx", "💾"), ui.btn("Reset all", "sr", "♻️", "red")],
+        [ui.btn("Save a copy", "sx", "💾"), ui.btn("Reset all", "sr", "🔄", "red")],
         [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬"),
          ui.channel_url(config.UPDATE_CHANNEL) and ui.btn("Updates",
                                                           url=ui.channel_url(config.UPDATE_CHANNEL), icon="📣")],
@@ -161,8 +161,8 @@ async def _names(bot, target, uid, choice):
         [ui.btn("File name", "sa:name:names", "✍️", "blue"), ui.btn("Caption", "sa:caption:names", "📝", "blue")],
         _pick("pad", choice["pad"], "names", title="Ch "),
         _pick("name_len", choice["name_len"], "names", title="📏 "),
-        [choice["name"] and ui.btn("Standard name", "sd:name:names", "♻️"),
-         choice["caption"] and ui.btn("Standard caption", "sd:caption:names", "♻️")],
+        [choice["name"] and ui.btn("Standard name", "sd:name:names", "🔄"),
+         choice["caption"] and ui.btn("Standard caption", "sd:caption:names", "🔄")],
         [ui.btn(*BACK)]))
 
 
@@ -193,7 +193,7 @@ async def _pics(bot, target, uid, choice):
         [_switch("Watermark", "mark", choice["mark"], "pics"), ui.btn("Page link", "sa:page_link:pics", "🔗")],
         [any(have.values()) and ui.btn("Show them", "sw", "👁"),
          any(have.values()) and ui.btn("Remove one", "sq", "🗑"),
-         choice["page_link"] and ui.btn("No link", "sd:page_link:pics", "♻️")],
+         choice["page_link"] and ui.btn("No link", "sd:page_link:pics", "🔄")],
         [ui.btn(*BACK)]))
 
 
@@ -215,10 +215,10 @@ async def _post(bot, target, uid, choice):
     ]))
     await ui.show(bot, target, text, ui.kb(
         [ui.btn("Dump channel", "sc:dump", "📦", "blue"),
-         choice["dump"] and ui.btn("No dump channel", "sd:dump:post", "♻️")],
+         choice["dump"] and ui.btn("No dump channel", "sd:dump:post", "🔄")],
         [_switch("Automatic copies", "auto", choice["auto"], "post")],
         [_switch("Count files posted by hand", "listen", choice["listen"], "post")],
-        [ui.btn("Before", "sm:before", "⬆️"), ui.btn("After", "sm:after", "⬇️"), ui.btn("Sticker", "sm:sticker", "🎴")],
+        [ui.btn("Before", "sm:before", "⬆️"), ui.btn("After", "sm:after", "⬇️"), ui.btn("Sticker", "sm:sticker", "🖼")],
         [ui.btn("Promo posts", "sm:promos", "📌")],
         [ui.btn("−", "prc:-1:post", "🗑"), ui.btn(f"Delete old promos: {_promo_word(choice['promo_clean'])}", "noop"),
          ui.btn("+", "prc:1:post", "🗑")],
@@ -237,11 +237,11 @@ async def _news(bot, target, uid, choice):
     text += ui.head("Message", 4) + _shown(fill(choice["news_text"] or DEFAULT_UPDATE, values))
     text += ui.note("After new chapters are in one of your channels, I tell this channel, with the manga's cover.")
     await ui.show(bot, target, text, ui.kb(
-        [ui.btn("Choose channel", "sc:news", "📣", "blue"), choice["news"] and ui.btn("Switch off", "sd:news:news", "♻️")],
+        [ui.btn("Choose channel", "sc:news", "📣", "blue"), choice["news"] and ui.btn("Switch off", "sd:news:news", "🔄")],
         [ui.btn("Message", "sa:news_text:news", "📝"), ui.btn("Buttons", "sa:news_buttons:news", "🔘"),
-         ui.btn("Sticker", "sm:news_sticker", "🎴")],
-        [choice["news_text"] and ui.btn("Standard message", "sd:news_text:news", "♻️"),
-         choice["news_buttons"] and ui.btn("Standard button", "sd:news_buttons:news", "♻️")],
+         ui.btn("Sticker", "sm:news_sticker", "🖼")],
+        [choice["news_text"] and ui.btn("Standard message", "sd:news_text:news", "🔄"),
+         choice["news_buttons"] and ui.btn("Standard button", "sd:news_buttons:news", "🔄")],
         [ui.btn(*BACK)]))
 
 
@@ -521,9 +521,9 @@ async def saved_message(bot, query, key, action=""):
 async def reset(bot, query, sure=""):
     uid = who(query)
     if not sure:
-        return await ui.show(bot, query, await _head(query, "♻️ Reset all settings?") + ui.note(
+        return await ui.show(bot, query, await _head(query, "🔄 Reset all settings?") + ui.note(
             "Names, pictures, templates and channel choices go back to standard. Followed manga stay."),
-            ui.kb([ui.btn("Reset", "sr:yes", "♻️", "red"), ui.btn("Keep them", "s", "🔙")]))
+            ui.kb([ui.btn("Reset", "sr:yes", "🔄", "red"), ui.btn("Keep them", "s", "🔙")]))
     await db.set_user(uid, settings={})
     for name in prefs.PICTURES:
         await db.put_pic(prefs.pic_key(uid, name), None)
