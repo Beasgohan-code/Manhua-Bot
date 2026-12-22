@@ -106,6 +106,8 @@ async def _main(bot, target, uid, choice):
         ("Dump channel", esc(names.get(choice["dump"], "")) or "none"),
         ("New chapters", on(choice["watch"])),
         ("Sites", len(SITES)),
+        ("Languages", ", ".join("English" if l == "en" else "Español" if l == "es" else l.upper()
+                                 for l in choice["langs"]) or "none"),
     ])
     await ui.show(bot, target, text, ui.kb(
         [ui.btn("Files", "s:files", "📄", "blue"), ui.btn("Names", "s:names", "✍️", "blue")],

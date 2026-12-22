@@ -110,6 +110,7 @@ class Task:
     step: str = "wait"
     done: int = 0
     total: int = 0
+    started: float = 0.0  # when the current step began (queue ETA)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     job: asyncio.Task | None = None
     cancelled: bool = False
@@ -356,6 +357,7 @@ class Ready:
 
 
 async def _process(task: Task) -> None:
+    task.started = time.monotonic()
     row = await db.track(task.track) if task.track else None
     if task.track and row is None:
         return  # deleted while it was waiting
@@ -384,6 +386,7 @@ async def _process(task: Task) -> None:
     if not all(item.row for item in ready):
         ready = await _build(task, ready, choice, pictures, values)
     task.step = "send"
+    task.started = time.monotonic()
     await _my_turn(task)
     if not task.track and task.chat == task.uid:
         await _to_user(task, ready, choice, values)
@@ -424,6 +427,7 @@ async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, v
         if batch:
             batch.hints.append(f"{task.label}: {lost} page{'s' * (lost > 1)} missing on the site")
     task.step = "build"
+    task.started = time.monotonic()
     first = await asyncio.to_thread(files.banner, pictures["first"], folder / "banner_first") if pictures["first"] else None
     last = await asyncio.to_thread(files.banner, pictures["last"], folder / "banner_last") if pictures["last"] else None
     count = sum(len(part.pages) for part in parts)
@@ -647,7 +651,10 @@ async def _deliver(task: Task, ready: list[Ready], choice: dict, values: dict, c
 
 
 async def _to_user(task: Task, ready: list[Ready], choice: dict, values: dict) -> None:
-    sent = await _deliver(task, ready, choice, values, task.uid)
+    await db.put_refs({task.manga.id: task.manga.dump()})
+    markup = ui.kb([ui.btn("All chapters", f"c:{task.manga.id}:1", "📚"),
+                    ui.btn("Open series", f"m:{task.manga.id}", "📖")])
+    sent = await _deliver(task, ready, choice, values, task.uid, markup)
     await _to_dump(task, sent, choice)
     if choice["auto"]:
         try:

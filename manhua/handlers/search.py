@@ -21,7 +21,7 @@ import config
 from .. import db, engine, jobs, prefs, ui, watch
 from ..engine import SITES, Chapter, Manga, SourceError
 from ..router import PLAIN, Gone, ask, button, command
-from ..text import cut, digest, esc, norm_title, num, num_range, parse_picks
+from ..text import cut, digest, duration, esc, norm_title, num, num_range, parse_picks
 from . import start
 
 PER_PAGE = 8
@@ -88,9 +88,9 @@ async def on_text(bot, message, text: str) -> None:
 PLAIN["text"] = on_text
 
 
-def _progress(query: str, answered: int, total: int, found: list[Manga]) -> str:
+def _progress(query: str, answered: int, total: int, found: list[Manga], elapsed: int = 0) -> str:
     text = ui.head(f"🔍 {esc(cut(query, 80))}")
-    text += f"<tg-thinking>{answered} of {total} sites have answered</tg-thinking>"
+    text += f"<tg-thinking>{answered} of {total} sites have answered · {elapsed}s</tg-thinking>"
     groups = engine.group_results(query, found)[:6]
     if groups:
         text += ui.table(None, [(esc(cut(g[0].title, 60)), _sites(g)) for g in groups])
@@ -112,8 +112,9 @@ async def run(bot, target, query: str, sites: list[str] | None = None) -> None:
     live = _live[uid] = ui.Live(bot, uid)
     found: list[Manga] = []
     answered = 0
+    t0 = time.monotonic()
     try:
-        await live.start(_progress(query, 0, len(keys), []))
+        await live.start(_progress(query, 0, len(keys), [], 0))
         results = engine.search_all(query, keys, 30 if sites else 14)
         try:
             async for _, mangas in results:
@@ -121,14 +122,15 @@ async def run(bot, target, query: str, sites: list[str] | None = None) -> None:
                 found += mangas
                 if live.stopped:
                     break
-                await live.update(_progress(query, answered, len(keys), found))
+                await live.update(_progress(query, answered, len(keys), found, int(time.monotonic() - t0)))
         finally:
             await results.aclose()
         groups = engine.group_results(query, found)[:60]
         qid = "q" + digest(f"{query.lower()}|{','.join(sites or [])}|{uid}")
         await db.put_refs({
             **{m.id: m.dump() for g in groups for m in g},
-            qid: {"q": query, "sites": sites, "groups": [[m.id for m in g] for g in groups], "asked": answered},
+            qid: {"q": query, "sites": sites, "groups": [[m.id for m in g] for g in groups], "asked": answered,
+                  "took": max(1, round(time.monotonic() - t0)), "down": answered == 0},
         })
         _last[uid] = qid
         text, markup = await _results(qid, 1, uid)
@@ -197,6 +199,13 @@ async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
         raise Gone("This search is too old. Please send the title again.")
     groups = data["groups"]
     if not groups:
+        if data.get("down"):
+            text = ui.head("📡 No site answered") + ui.note(
+                "Every site I asked timed out or is unreachable right now — that happens on some "
+                "networks. Wait a moment and try again, or search one site directly.")
+            return text, ui.kb([ui.btn("Try again", f"sr:{qid}", "🔄", "green"),
+                                ui.btn("Search one site", f"w:{qid}", "🌐", "blue")],
+                               [ui.btn("Languages and 18+", "s:look", "⚙️"), ui.btn("Home", "home", "🏠")])
         text = ui.head("🔍 Nothing found") + ui.note(
             f"No site knows <b>{esc(cut(data['q'], 80))}</b>. Try fewer words or the English title.")
         return text, ui.kb([ui.btn("Search one site", f"w:{qid}", "🌐", "blue")],
@@ -213,7 +222,8 @@ async def _results(qid: str, page: int, uid: int) -> tuple[str, object]:
         lines.append((index, f"<b>{esc(cut(mangas[0].title, 80))}</b>", esc(shown)))
         buttons.append(ui.btn(f"{index}. {cut(mangas[0].title, 45)}", f"m:{mangas[0].id}:{qid}"))
     text = ui.head(f"🔍 {esc(cut(data['q'], 80))}") + ui.table(("#", "Title", "Sites"), lines)
-    text += ui.foot(f"{len(groups)} title{'s' * (len(groups) != 1)} on {data['asked']} sites")
+    took = f" · searched in {data['took']}s" if data.get("took") else ""
+    text += ui.foot(f"{len(groups)} title{'s' * (len(groups) != 1)} on {data['asked']} sites{took}")
     return text, ui.kb(*ui.rows(buttons, 1), ui.pager(page, pages, lambda n: f"r:{qid}:{n}"),
                        [ui.btn("Random result", f"rr:{qid}", "🎲"), ui.btn("Search one site", f"w:{qid}", "🌐"),
                         ui.btn("Home", "home", "🏠")])
@@ -227,6 +237,14 @@ async def random_result(bot, query, qid):
     if not groups:
         raise Gone("This search is too old. Please send the title again.")
     await open_manga(bot, query, random.choice(groups)[0], qid)
+
+
+@button("sr")
+async def retry_search(bot, query, qid):
+    data = await db.ref(qid)
+    if not data:
+        raise Gone("This search is too old. Please send the title again.")
+    await run(bot, query, data["q"], data.get("sites"))
 
 
 @button("r")
@@ -574,6 +592,9 @@ async def queue_page(bot, target, *_):
             step = "▶ " + step
         if task.id in jobs.running and task.total:
             step += " " + ui.bar(task.done, task.total, 8)
+            if task.done and task.started and task.done < task.total:
+                left = (time.monotonic() - task.started) / task.done * (task.total - task.done)
+                step += f" · ~{duration(left)} left"
         lines.append((esc(cut(task.manga.title, 40)), esc(task.label), step))
     text = ui.head("📋 Queue") + ui.table(("Manga", "Chapter", "Now"), lines)
     notes = [f"and {len(tasks) - 12} more" if len(tasks) > 12 else "", f"{auto} automatic posts" if auto else ""]

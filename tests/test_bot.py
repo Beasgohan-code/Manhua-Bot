@@ -738,6 +738,105 @@ def test_duration_keeps_seconds():
     assert duration(90061) == "1d 1h 1m"  # seconds dropped only once bigger units fill the display
 
 
+def test_search_results_time_and_down_retry(tmp_path, monkeypatch):
+    from manhua import db, engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        m1 = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
+        await db.put_refs({m1.id: m1.dump(),
+                           "q1": {"q": "solo", "sites": None, "groups": [[m1.id]], "asked": 12,
+                                  "took": 4, "down": False},
+                           "q2": {"q": "solo", "sites": ["asura"], "groups": [], "asked": 0,
+                                  "took": 14, "down": True}})
+        text, markup = await search_h._results("q1", 1, UID)
+        assert "searched in 4s" in text and "Solo Leveling" in text
+
+        text, markup = await search_h._results("q2", 1, UID)
+        assert "No site answered" in text  # honest page, not a fake "nothing found"
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert "sr:q2" in datas  # Try again button
+
+        calls = []
+
+        async def fake_run(bot_, target, q, sites=None):
+            calls.append((q, sites))
+
+        monkeypatch.setattr(search_h, "run", fake_run)
+        await search_h.retry_search(bot, SN(from_user=SN(id=UID)), "q2")
+        assert calls == [("solo", ["asura"])]
+
+    run(tmp_path, body)
+
+
+def test_queue_page_shows_eta(tmp_path, monkeypatch):
+    import time as clock
+
+    from manhua import engine, jobs
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
+        task = jobs.Task(id=77, uid=UID, chat=UID, prio=0, manga=manga,
+                         chapters=[engine.Chapter("Chapter 1", "https://x.example/1/1")],
+                         backups=[], track=0, batch="", step="load",
+                         done=5, total=10, started=clock.monotonic() - 10)
+        monkeypatch.setattr(jobs, "of_user", lambda uid: [task])
+        monkeypatch.setattr(jobs, "waiting", [])
+        jobs.running[task.id] = None  # queue_page only checks membership
+        try:
+            await search_h.queue_page(bot, message("/queue"))
+        finally:
+            jobs.running.pop(task.id, None)
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "~10s left" in shown  # 10s spent on 5 of 10 -> about 10s more
+
+    run(tmp_path, body)
+
+
+def test_settings_shows_languages(tmp_path):
+    from manhua import db, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/settings"))
+        text = bot.text_sent_to(UID)
+        assert "Languages" in text and "English" in text
+
+    run(tmp_path, body)
+
+
+def test_download_files_carry_buttons(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def fake_pages(m, chapter):
+        return ["https://x/p1.jpg", "https://x/p2.jpg"], "https://x/"
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(engine, "pages", fake_pages)
+    monkeypatch.setattr(files, "picture", fake_picture)
+    monkeypatch.setattr("config.DATA_DIR", tmp_path / "data")
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        await jobs.add(UID, UID, manga, [[chapters[0]]])
+        await jobs._process(jobs.waiting[0])
+        assert bot.documents, "no file was sent"
+        datas = [b.callback_data for _c, _t, markup in bot.sent if markup
+                 for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert any(d.startswith("c:") for d in datas)  # All chapters under the file
+        assert any(d.startswith("m:") for d in datas)  # Open series under the file
+
+    run(tmp_path, body)
+
+
 def test_ping_command_and_deltask(tmp_path):
     async def body():
         bot = FakeBot()
