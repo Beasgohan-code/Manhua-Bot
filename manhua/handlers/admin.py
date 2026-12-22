@@ -68,7 +68,7 @@ async def stats_page(bot, target, *_):
 
         process = psutil.Process()
         cpu = f"{process.cpu_percent(interval=0.1):.0f}%"
-        memory = f"{size_text(process.memory_info().rss)} of {size_text(psutil.virtual_memory().total)}"
+        memory = f"{size_text(process.memory_info().rss)} of {config.MEMORY_LIMIT} MB limit"
         disk = shutil.disk_usage(config.DATA_DIR if config.DATA_DIR.exists() else Path("."))
         space = f"{size_text(disk.free)} free of {size_text(disk.total)} ({100 * disk.used // max(1, disk.total)}% used)"
         cores = psutil.cpu_count() or "?"

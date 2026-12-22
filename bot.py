@@ -10,7 +10,7 @@ from wzgram import idle
 from wzgram.enums import ChatType
 
 import config
-from manhua import app, db, engine, files, jobs, ownerlog, router, ui, watch
+from manhua import app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
 from manhua import restart as restarter
 from manhua.handlers import admin, channels, posts, search, settings, start, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
@@ -116,8 +116,10 @@ async def _run(bot) -> None:
             log.exception("could not announce in the update channel")
 
     guardian = asyncio.create_task(ownerlog.watchdog(bot))
+    guard = asyncio.create_task(memguard.watch(bot))
     await idle()
     guardian.cancel()
+    guard.cancel()
     log.info("shutting down…")
     await ownerlog.offline(bot, "shutdown")
     try:

@@ -1907,3 +1907,62 @@ def test_siblings_prefer_sites_that_answer(tmp_path, monkeypatch):
         assert datas.index(f"m:{up.id}") < datas.index(f"m:{down.id}")
 
     run(tmp_path, body)
+
+
+def test_cgroup_limit_parsing_and_worker_clamp():
+    import config
+
+    assert config.parse_limit_mb("536870912") == 512
+    assert config.parse_limit_mb("max") is None
+    assert config.parse_limit_mb("9223372036854775807") is None  # cgroup v1 "unlimited" sentinel
+    assert config.parse_limit_mb("") is None
+    assert config.parse_limit_mb("junk") is None
+    assert config.clamp_workers(512, 3, 8) == (2, 4)
+    assert config.clamp_workers(1024, 3, 8) == (3, 6)
+    assert config.clamp_workers(4096, 3, 8) == (3, 8)
+    assert config.clamp_workers(256, 3, 8) == (1, 2)
+    assert config.MEMORY_LIMIT >= 256  # detected from cgroup, else the 512 default
+
+
+def test_memory_watchdog_stages(tmp_path, monkeypatch):
+    import config
+
+    from manhua import db, memguard
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(4242, "Owner", "owner")
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        readings = iter([50, 80, 95, 95, 95])
+        monkeypatch.setattr(memguard, "rss_mb", lambda: next(readings))
+        restarts = []
+        monkeypatch.setattr(memguard, "_restart", lambda: restarts.append(1))
+        memguard.pressure.set()
+        state = {}
+        assert memguard.assess(50, 100) == "ok"
+        assert memguard.assess(75, 100) == "soft"
+        assert memguard.assess(92, 100) == "hard"
+        assert await memguard.tick(bot, state) == "ok"
+        assert memguard.pressure.is_set()
+        assert await memguard.tick(bot, state) == "soft"
+        assert not memguard.pressure.is_set()
+        assert "Memory is tight" in "\n".join(t for _c, t, _m in bot.sent)
+        assert await memguard.tick(bot, state) == "hard"
+        assert await memguard.tick(bot, state) == "hard"
+        assert restarts == []
+        assert await memguard.tick(bot, state) == "hard"
+        assert restarts == [1]  # third hard reading in a row: restart, don't die at the limit
+        assert "restarting" in "\n".join(t for _c, t, _m in bot.sent)
+        memguard.pressure.set()  # leave things normal for other tests
+
+    run(tmp_path, body)
+
+
+def test_page_gate_is_shared_and_bounded():
+    import config
+
+    from manhua import files
+
+    assert files._download_gate() is files._download_gate()
+    assert files._download_gate()._value == config.PAGE_WORKERS

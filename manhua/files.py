@@ -32,6 +32,7 @@ except Exception:
     pass
 
 import config
+from . import memguard
 
 log = logging.getLogger("files")
 Image.MAX_IMAGE_PIXELS = 300_000_000
@@ -142,15 +143,27 @@ async def picture(url: str, referer: str = "", tries: int = 4) -> bytes:
     raise PagesMissing(f"{last} for a page")
 
 
+_gate: asyncio.Semaphore | None = None
+
+
+def _download_gate() -> asyncio.Semaphore:
+    """One shared gate for every job, so PAGE_WORKERS is the real total, not per job."""
+    global _gate
+    if _gate is None:
+        _gate = asyncio.Semaphore(config.PAGE_WORKERS)
+    return _gate
+
+
 async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int = 0, mark: Path | None = None,
                   tick: Callable[[int, int], None] | None = None) -> tuple[list[Page], int]:
     """All pages of a chapter, in order, and how many could not be loaded."""
     folder.mkdir(parents=True, exist_ok=True)
-    gate = asyncio.Semaphore(config.PAGE_WORKERS)
+    gate = _download_gate()
     done = 0
 
     async def one(index: int, url: str, tries: int = 4) -> list[Page] | None:
         nonlocal done
+        await memguard.room()  # under memory pressure, wait instead of piling up pages
         async with gate:
             try:
                 data = await picture(url, referer, tries)

@@ -86,6 +86,12 @@ A session file (`manhua.session`) is created in `DATA_DIR` on first run.
 With `PORT` set, `keep_alive.py` answers there (`/` and `/health`) and pings the bot every
 five minutes — via `RENDER_EXTERNAL_URL` on Render, or `KEEP_ALIVE_URL` if you set one —
 so sleeping hosts stay awake.
+**Memory safety (small hosts):** on instances with little RAM (Render free is 512 MB) the bot
+detects its cgroup limit, keeps download workers and page fetches low, and runs a memory
+watchdog — under pressure it frees memory and pauses page downloads; before the limit it
+restarts cleanly (queued jobs resume from the database). Override with `MEMORY_LIMIT_MB`,
+disable with `MEMORY_WATCHDOG=false`.
+
 Force-sub channels can carry a label — `News:@mychannel` shows as "News" on the join page.
 `/update` pulls this checkout's remote; set `UPSTREAM_REPO`/`UPSTREAM_BRANCH` to update
 from another repository instead.

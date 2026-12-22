@@ -118,8 +118,46 @@ HEALTH_HOURS = max(1, _int("HEALTH_HOURS", default=6))
 SHORTENER = _text("SHORTENER_API", "SHORTENER")
 TOKEN_HOURS = _int("TOKEN_HOURS", "DURATION", default=20)
 
+def parse_limit_mb(text: str) -> int | None:
+    """A cgroup memory limit in bytes ("max" or a huge sentinel when there is none) -> MB."""
+    text = (text or "").strip()
+    if not text.isdigit():
+        return None
+    mb = int(text) // (1024 * 1024)
+    return mb if 0 < mb <= 1_000_000 else None
+
+
+def cgroup_limit_mb() -> int | None:
+    """The RAM this process is allowed (Render/Docker), if the host says so."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            found = parse_limit_mb(Path(path).read_text(encoding="utf-8"))
+        except OSError:
+            found = None
+        if found:
+            return found
+    return None
+
+
+def clamp_workers(limit_mb: int, workers: int, pages: int) -> tuple[int, int]:
+    """Fewer download workers on small boxes, so page pictures cannot pile up in RAM."""
+    if limit_mb <= 256:
+        return max(1, min(workers, 1)), max(1, min(pages, 2))
+    if limit_mb <= 512:
+        return max(1, min(workers, 2)), max(1, min(pages, 4))
+    if limit_mb <= 1024:
+        return max(1, min(workers, 3)), max(1, min(pages, 6))
+    return workers, pages
+
+
+# Memory safety: MEMORY_LIMIT_MB=0 detects the host limit (cgroup), else 512 (Render free).
+MEMORY_WATCHDOG = _flag("MEMORY_WATCHDOG", default=True)
+MEMORY_LIMIT_MB = _int("MEMORY_LIMIT_MB", default=0)
+MEMORY_LIMIT = MEMORY_LIMIT_MB or cgroup_limit_mb() or 512
+
 WORKERS = max(1, _int("WORKERS", default=3))
 PAGE_WORKERS = max(1, _int("PAGE_WORKERS", default=8))
+WORKERS, PAGE_WORKERS = clamp_workers(MEMORY_LIMIT, WORKERS, PAGE_WORKERS)
 FREE_LANES = max(1, _int("FREE_JOBS", default=1))
 PREMIUM_LANES = max(1, _int("PREMIUM_JOBS", default=3))
 FREE_QUEUE = _int("FREE_QUEUE", default=50)

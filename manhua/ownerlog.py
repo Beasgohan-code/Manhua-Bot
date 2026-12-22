@@ -15,7 +15,7 @@ import time
 
 import config
 
-from . import db, engine, jobs, ui
+from . import db, engine, jobs, memguard, ui
 from .text import duration
 
 log = logging.getLogger("ownerlog")
@@ -23,12 +23,10 @@ STARTED = time.monotonic()
 
 
 def _memory() -> str:
-    try:
-        import psutil
-
-        return f"{psutil.Process().memory_info().rss / 1_000_000:.0f} MB"
-    except Exception:
+    rss = memguard.rss_mb()
+    if rss <= 0:
         return "—"
+    return f"{rss:.0f} MB of {config.MEMORY_LIMIT} MB ({rss * 100 // config.MEMORY_LIMIT}%)"
 
 
 async def report(bot, title: str) -> str:
