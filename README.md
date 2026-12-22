@@ -58,8 +58,15 @@ if you don't want that traffic routed there.
 ```bash
 cp .env.example .env   # fill in the required values
 docker build -t manhua-bot .
-docker run --env-file .env -v manhua-data:/data manhua-bot
+docker run --env-file .env -p 8080:8080 -v manhua-data:/data manhua-bot
 ```
+
+On Render: create a **Web Service** with the Docker runtime, and set `API_ID`, `API_HASH`,
+`BOT_TOKEN` and `OWNER_ID` in its environment. Add a PostgreSQL service and set
+`DATABASE_URL` from it — the free web service filesystem does not survive redeploys, so
+the SQLite file in `/data` would be lost. Render sets `PORT` itself; the bot's
+keep-alive page (`keep_alive.py`) answers there, which also keeps the service's port
+check happy. The `.dockerignore` keeps `.env`, sessions and local data out of the image.
 
 ### Local
 
