@@ -1,0 +1,708 @@
+"""One way to talk to all 70 cloned scrapers.
+
+The scrapers live in ``sources/`` (KunalG932), ``Webs/`` (Dra-Sama/Manhwa-Bot) and
+``plugins/`` (Dra-Sama/MangaBot) exactly as their authors wrote them. Nothing in those
+folders is changed; this module only calls them and turns what they return into the same
+two records, :class:`Manga` and :class:`Chapter`.
+
+A site that is covered by two or three of the repos is shown once. Its scrapers are tried
+one after the other, so when one version is broken the next one takes over.
+
+Scrapers run on their own thread with their own event loop. They parse large pages in one
+go, and a slow or stuck one must not stop the bot from answering.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import importlib
+import inspect
+import logging
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+from . import db
+from .text import digest, norm_title, num, parse_number, read_info, title_from_url
+
+log = logging.getLogger("engine")
+
+SEARCH_TIMEOUT = 25
+PAGE_TIMEOUT = 90
+MAX_CHAPTERS = 6000
+
+
+class SourceError(Exception):
+    """A site gave no usable answer. The text is short and safe to show."""
+
+
+# ------------------------------------------------------------------ records
+def plain(value: Any, depth: int = 0) -> Any:
+    """Keep what JSON can store. Scrapers leave soup tags in their dictionaries."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return str(value)[:4000]  # long summaries are not needed to find the chapters
+    if depth > 5:
+        return None
+    if isinstance(value, (list, tuple)):
+        return [plain(item, depth + 1) for item in value]
+    if type(value) is dict:
+        return {str(key): plain(item, depth + 1) for key, item in value.items()}
+    return None
+
+
+@dataclass
+class Manga:
+    site: str
+    engine: str
+    title: str
+    url: str
+    poster: Optional[str] = None
+    raw: Dict[str, Any] = field(default_factory=dict)
+    info: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return digest(f"{self.site}|{self.url}")
+
+    def dump(self) -> dict:
+        return {"site": self.site, "engine": self.engine, "title": self.title, "url": self.url,
+                "poster": self.poster, "raw": self.raw, "info": self.info}
+
+    @classmethod
+    def load(cls, data: dict) -> "Manga":
+        return cls(**{k: data.get(k) for k in ("site", "engine", "title", "url", "poster")},
+                   raw=data.get("raw") or {}, info=data.get("info") or {})
+
+
+@dataclass
+class Chapter:
+    title: str
+    url: str
+    number: Optional[float] = None
+    group: str = ""
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self.title = " ".join((self.title or "").split()) or "Chapter"
+        if self.number is None:
+            self.number = parse_number(self.title, self.url)
+
+    @property
+    def key(self) -> str:
+        return digest(self.url, 8)
+
+    @property
+    def ident(self) -> str:
+        """The same chapter on another site gives the same value, so it is never sent twice."""
+        return f"n{num(self.number)}" if self.number is not None else f"u{self.key}"
+
+    @property
+    def label(self) -> str:
+        return f"Ch {num(self.number)}" if self.number is not None else self.title[:22]
+
+    def dump(self) -> dict:
+        return {"title": self.title, "url": self.url, "number": self.number, "group": self.group, "raw": self.raw}
+
+    @classmethod
+    def load(cls, data: dict) -> "Chapter":
+        return cls(data["title"], data["url"], data.get("number"), data.get("group") or "", data.get("raw") or {})
+
+
+# ------------------------------------------------------------------ the sites
+@dataclass(frozen=True)
+class Site:
+    key: str
+    name: str
+    engines: Tuple[str, ...]
+    lang: str = "en"
+    adult: bool = False
+
+
+# S: = sources/scrapers (KunalG932)   W: = Webs (Manhwa-Bot)   P: = plugins (MangaBot)
+SITES: Dict[str, Site] = {site.key: site for site in (
+    Site("mangadex", "MangaDex", ("P:mangadex",)),
+    Site("asura", "Asura Scans", ("W:asurascans", "S:asurascans", "P:asurascans")),
+    Site("weebcentral", "Weeb Central", ("W:weebcentral", "S:weebcentral")),
+    Site("comix", "Comix", ("S:comick",)),
+    Site("comick", "ComicK", ("W:comick",)),
+    Site("flame", "Flame Comics", ("S:flamecomics", "P:flamecomics")),
+    Site("mgeko", "Mgeko", ("S:mgeko", "W:mgeko", "P:mcreader")),
+    Site("demonic", "Demonic Scans", ("S:demonicscans",)),
+    Site("manhuaplus", "ManhuaPlus", ("S:manhuapluscom", "P:manhuaplus")),
+    Site("manhuaplusorg", "ManhuaPlus.org", ("W:manhuaplus", "S:manhuaplus")),
+    Site("mangabuddy", "MangaBuddy", ("S:mangabuddy", "P:mangabuddy")),
+    Site("mangakatana", "MangaKatana", ("S:mangakatana",)),
+    Site("mangakakalot", "MangaKakalot", ("S:mangakakalot", "P:mangakakalot")),
+    Site("manganato", "Manganato", ("P:manganato",)),
+    Site("manganelo", "Manganelo", ("P:manganelo",)),
+    Site("mangapark", "MangaPark", ("S:mangapark", "P:mangapark")),
+    Site("batoto", "Bato.to", ("S:batoto",)),
+    Site("kaliscan", "KaliScan", ("S:kaliscans",)),
+    Site("hivetoons", "Hive Toons", ("S:hivetoons",)),
+    Site("vortex", "Vortex Scans", ("S:vortexscans",)),
+    Site("temple", "Temple Toons", ("S:templetoons", "W:templetoons"), adult=True),
+    Site("thunder", "Thunder Scans", ("S:thunderscans",)),
+    Site("kingofshojo", "King of Shojo", ("S:kingofshojo",)),
+    Site("lunatoons", "Lunatoons", ("S:lunatoons",), adult=True),
+    Site("reset", "Reset Scans", ("S:resetscans",)),
+    Site("reaper", "Reaper Scans", ("P:reaperscans",)),
+    Site("manhwaclan", "ManhwaClan", ("S:manhwaclan", "W:manhwaclan", "P:manhwaclan")),
+    Site("manhwatop", "ManhwaTop", ("S:manhwatop",)),
+    Site("manhuatop", "ManhuaTop", ("S:manhuatop",)),
+    Site("manhuaus", "ManhuaUS", ("S:manhuaus",)),
+    Site("manhuafast", "ManhuaFast", ("S:manhuafast", "W:manhuafast")),
+    Site("mangaball", "MangaBall", ("S:mangaball",)),
+    Site("mangacloud", "MangaCloud", ("S:mangacloud",)),
+    Site("mangadna", "MangaDNA", ("S:mangadna",), adult=True),
+    Site("mangamob", "MangaMob", ("S:mangamob",)),
+    Site("atsumaru", "Atsumaru", ("S:atsumaru",)),
+    Site("allmanga", "AllManga", ("S:allmanga",)),
+    Site("aqua", "Aqua Reader", ("S:aquareader",)),
+    Site("likemanga", "LikeManga", ("S:likemanga", "P:likemanga")),
+    Site("taadd", "Taadd", ("S:taadd",)),
+    Site("ninemanga", "NineManga", ("P:ninemanga",)),
+    Site("mangasee", "MangaSee", ("P:mangasee",)),
+    Site("mangahasu", "MangaHasu", ("P:mangahasu",)),
+    Site("mangareader", "MangaReader", ("P:mangareader",)),
+    Site("kissmanga", "KissManga", ("P:kissmanga",)),
+    Site("mangadex_es", "MangaDex ES", ("P:mangadex/es",), "es"),
+    Site("ninemanga_es", "NineManga ES", ("P:ninemanga/es",), "es"),
+    Site("tmo", "TMO", ("P:tmo",), "es"),
+    Site("manhuako", "ManhuaKo", ("P:manhuako",), "es"),
+    Site("mangatigre", "MangaTigre", ("P:mangatigre",), "es"),
+    Site("mangasin", "MangasIn", ("P:mangasin",), "es"),
+    Site("manga18fx", "Manga18fx", ("W:manga18fx", "P:manga18fx"), adult=True),
+    Site("manhwa18", "Manhwa18", ("W:manhwa18",), adult=True),
+    Site("mangadistrict", "Manga District", ("P:mangadistrict",), adult=True),
+    Site("omega", "Omega Scans", ("P:omgeascans",), adult=True),
+)}
+LANGUAGES = {"es-la": "es"}
+_OPTIONS = {
+    "P:mangadex/es": {"language": ("es-la", "es")},
+    "P:ninemanga/es": {"language": "es"},
+}
+_FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
+
+
+def scraper_count() -> int:
+    return len({name.split("/")[0] for site in SITES.values() for name in site.engines})
+
+
+# ------------------------------------------------------------------ adapters
+class Engine:
+    """Wraps one cloned scraper."""
+
+    def __init__(self, name: str, scraper: Any):
+        self.name = name
+        self.scraper = scraper
+
+    @property
+    def base(self) -> str:
+        url = getattr(self.scraper, "url", None) or getattr(self.scraper, "base_url", "")
+        return url if isinstance(url, str) else url.geturl()
+
+    async def search(self, query: str) -> List[dict]:
+        raise NotImplementedError
+
+    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
+        raise NotImplementedError
+
+    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+        raise NotImplementedError
+
+
+class WebsEngine(Engine):
+    """KunalG932's and Manhwa-Bot's scrapers: dictionaries in, dictionaries out."""
+
+    def __init__(self, name: str, scraper: Any):
+        super().__init__(name, scraper)
+        first = next(iter(inspect.signature(scraper.get_pictures).parameters))
+        self.data_first = first == "data"
+
+    async def search(self, query: str) -> List[dict]:
+        found = await self.scraper.search(query)
+        out = []
+        for item in found or []:
+            if isinstance(item, dict) and item.get("title") and item.get("url"):
+                raw = plain(item)
+                out.append({"title": raw["title"], "url": raw["url"], "poster": raw.get("poster"), "raw": raw})
+        return out
+
+    async def _rows(self, data: dict) -> List[dict]:
+        rows = self.scraper.iter_chapters(data, 1)
+        if inspect.isawaitable(rows):
+            rows = await rows
+        if hasattr(rows, "__aiter__"):
+            rows = [row async for row in rows]
+        return [row for row in rows or [] if isinstance(row, dict) and row.get("url")]
+
+    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
+        start = {**manga.raw, "title": manga.title, "url": manga.url}
+        start.setdefault("poster", manga.poster)
+        data = await self.scraper.get_chapters(dict(start))
+        if not data:
+            raise SourceError("no answer from the site")
+        rows = await self._rows(data)
+        if self.name == "W:comick":  # the only one that needs a call per page of chapters
+            page, seen = 2, {row["url"] for row in rows}
+            while rows and page <= 30:
+                more = await self.scraper.get_chapters(dict(start), page)
+                fresh = [row for row in await self._rows(more or {}) if row["url"] not in seen]
+                if not fresh:
+                    break
+                rows += fresh
+                seen.update(row["url"] for row in fresh)
+                page += 1
+        chapters = []
+        for row in rows[:MAX_CHAPTERS]:
+            raw = {k: v for k, v in plain(row).items() if k not in ("title", "url", "manga_title", "poster")}
+            title = str(row.get("title") or "")
+            group = str(row.get("group") or row.get("group_name") or row.get("scanlator") or "")
+            if not group and title.endswith(")") and self.name == "S:comick":
+                title, _, group = title[:-1].rpartition(" (")
+            chapters.append(Chapter(title, str(row["url"]), group=group, raw=raw))
+        extra = {"title": data.get("title"), "poster": data.get("poster"), "info": read_info(data.get("msg") or "")}
+        return extra, chapters
+
+    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+        data = {**chapter.raw, "title": chapter.title, "url": chapter.url,
+                "manga_title": manga.title, "poster": manga.poster}
+        call = self.scraper.get_pictures
+        return await (call(data, chapter.url) if self.data_first else call(chapter.url, data)) or []
+
+
+class ClientEngine(Engine):
+    """MangaBot's scrapers: httpx clients that pass MangaCard and MangaChapter objects."""
+
+    async def search(self, query: str) -> List[dict]:
+        found = await self.scraper.search(query)
+        return [{"title": str(card.name), "url": str(card.url), "poster": card.picture_url, "raw": {}}
+                for card in found or [] if card and card.name and card.url]
+
+    async def chapters(self, manga: Manga) -> Tuple[Dict[str, Any], List[Chapter]]:
+        out: List[Chapter] = []
+        async for item in self.scraper.iter_chapters(manga.url, manga.title):
+            out.append(Chapter(str(item.name), str(item.url)))
+            if len(out) >= MAX_CHAPTERS:
+                break
+        return {}, out
+
+    async def pages(self, manga: Manga, chapter: Chapter) -> List[str]:
+        from plugins.client import MangaCard, MangaChapter
+
+        card = MangaCard(self.scraper, manga.title, manga.url, manga.poster or "")
+        item = MangaChapter(self.scraper, chapter.title, chapter.url, card, [])
+        return (await self.scraper.set_pictures(item)).pictures or []
+
+
+# ------------------------------------------------------------------ the scraper thread
+class _Thread:
+    """An event loop of its own for the scrapers, replaced if it ever gets stuck."""
+
+    def __init__(self) -> None:
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.beat = 0.0
+        self.engines: Dict[str, Engine] = {}
+        self.lock = threading.Lock()
+
+    def _serve(self, loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
+        asyncio.set_event_loop(loop)
+        # Most scrapers block a thread per request; the default pool is far too small.
+        loop.set_default_executor(ThreadPoolExecutor(64, thread_name_prefix="scrape"))
+
+        def beat() -> None:
+            if self.loop is loop:
+                self.beat = time.monotonic()
+                loop.call_later(1, beat)
+
+        loop.call_soon(beat)
+        loop.call_soon(ready.set)
+        loop.run_forever()
+
+    def ensure(self) -> asyncio.AbstractEventLoop:
+        with self.lock:
+            stuck = self.loop is not None and time.monotonic() - self.beat > 120
+            if self.loop is None or stuck:
+                if stuck:
+                    log.error("the scraper thread is stuck, starting a new one")
+                    self.engines = {}
+                    from tools import LanguageSingleton
+                    LanguageSingleton._instances.clear()
+                loop, ready = asyncio.new_event_loop(), threading.Event()
+                self.loop, self.beat = loop, time.monotonic()
+                threading.Thread(target=self._serve, args=(loop, ready), daemon=True, name="scrapers").start()
+                ready.wait(10)
+            return self.loop
+
+    async def run(self, coroutine, timeout: float) -> Any:
+        future = asyncio.run_coroutine_threadsafe(asyncio.wait_for(coroutine, timeout), self.ensure())
+        # The extra wait covers a scraper that blocks its loop and so cannot time out itself.
+        return await asyncio.wait_for(asyncio.wrap_future(future), timeout + 20)
+
+    def stop(self) -> None:
+        loop, self.loop = self.loop, None
+        if loop:
+            loop.call_soon_threadsafe(loop.stop)
+
+
+_thread = _Thread()
+
+
+def _load(name: str) -> Engine:
+    """Create a scraper the first time it is needed. Always called on the scraper thread."""
+    engine = _thread.engines.get(name)
+    if engine is None:
+        kind, _, rest = name.partition(":")
+        module = importlib.import_module(f"{_FOLDERS[kind]}.{rest.split('/')[0]}")
+        end = "Client" if kind == "P" else "Webs"
+        cls = next(c for k, c in vars(module).items()
+                   if k.endswith(end) and inspect.isclass(c) and c.__module__ == module.__name__)
+        scraper = cls(**_OPTIONS.get(name, {}))
+        if kind == "P":
+            scraper.follow_redirects = True
+        engine = _thread.engines[name] = (ClientEngine if kind == "P" else WebsEngine)(name, scraper)
+    return engine
+
+
+def explain(exc: BaseException) -> str:
+    """Why a scraper failed, in words a user understands."""
+    if isinstance(exc, SourceError):
+        return str(exc)
+    text, kind = f"{type(exc).__name__} {exc}".lower(), type(exc).__name__
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or "timeout" in text or "timed out" in text:
+        return "the site took too long"
+    if "resolve" in text or "name or service" in text or "getaddrinfo" in text or "nodename" in text:
+        return "the site's address no longer exists"
+    if "cloudflare" in text or "challenge" in text:
+        return "blocked by Cloudflare"
+    if "ssl" in text or "certificate" in text:
+        return "secure connection failed"
+    if "connect" in text or "proxy" in text:
+        return "could not connect to the site"
+    if kind in ("AttributeError", "TypeError", "KeyError", "IndexError", "ValueError", "JSONDecodeError"):
+        return "the site's page changed"
+    return kind
+
+
+# ------------------------------------------------------------------ what works right now
+class Health:
+    """Remembers which sites answer, so a search does not wait for dead ones."""
+
+    def __init__(self) -> None:
+        self.fails: Dict[str, int] = {}
+        self.error: Dict[str, str] = {}
+
+    def good(self, site: str) -> None:
+        self.fails.pop(site, None)
+        self.error.pop(site, None)
+
+    def bad(self, site: str, error: str) -> None:
+        self.fails[site] = self.fails.get(site, 0) + 1
+        self.error[site] = error
+
+    def is_down(self, site: str) -> bool:
+        return self.fails.get(site, 0) >= 3 or site in (db.get("down") or {})
+
+
+health = Health()
+
+
+# ------------------------------------------------------------------ searching
+async def _search(site: Site, query: str, wait: float) -> List[Manga]:
+    async def job() -> List[Manga]:
+        problem: Optional[Exception] = None
+        for name in site.engines:
+            try:
+                rows = await asyncio.wait_for(_load(name).search(query), wait)
+            except Exception as exc:  # a broken scraper must not hide the next one
+                problem = exc
+                log.debug("search %s: %r", name, exc)
+                continue
+            if rows:
+                seen, out = set(), []
+                for row in rows:
+                    if row["url"] not in seen:
+                        seen.add(row["url"])
+                        out.append(Manga(site.key, name, " ".join(row["title"].split()), row["url"],
+                                         _picture(row["poster"]), row["raw"]))
+                return out
+        if problem:
+            raise SourceError(explain(problem))
+        return []
+
+    return await _thread.run(job(), wait * len(site.engines) + 1)
+
+
+def _picture(url: Any) -> Optional[str]:
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    return "https:" + url if url.startswith("//") else (url if url.startswith("http") else None)
+
+
+async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> List[Manga]:
+    try:
+        found = await _search(SITES[site], query, wait)
+    except Exception as exc:
+        health.bad(site, explain(exc))
+        raise SourceError(explain(exc)) from None
+    if found:
+        health.good(site)
+    return found
+
+
+async def search_all(query: str, sites: List[str], wait: float = 14) -> AsyncIterator[Tuple[str, List[Manga]]]:
+    """Results as they come in, fastest site first."""
+
+    async def one(key: str) -> Tuple[str, List[Manga]]:
+        try:
+            return key, await search(key, query, wait)
+        except SourceError:
+            return key, []
+
+    jobs = [asyncio.create_task(one(key)) for key in sites]
+    try:
+        for job in asyncio.as_completed(jobs):
+            yield await job
+    finally:
+        for job in jobs:
+            job.cancel()
+
+
+def pick_sites(languages: List[str], adult: bool, skip_down: bool = True) -> List[str]:
+    return [s.key for s in SITES.values()
+            if s.lang in languages and (adult or not s.adult) and not (skip_down and health.is_down(s.key))]
+
+
+def score(query: str, title: str) -> float:
+    """How well a title fits what was typed, 0 to 1."""
+    a, b = norm_title(query), norm_title(title)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    words = a.split()
+    have = sum(1 for word in words if word in b) / len(words)
+    ratio = difflib.SequenceMatcher(None, a, b).ratio()
+    return min(0.99, 0.55 * have + 0.35 * ratio + (0.1 if b.startswith(a) else 0.05 if a in b else 0))
+
+
+def group_results(query: str, found: List[Manga]) -> List[List[Manga]]:
+    """The same title on several sites becomes one entry. Best match first."""
+    groups: Dict[str, List[Manga]] = {}
+    for manga in found:
+        groups.setdefault(norm_title(manga.title), []).append(manga)
+    order = {key: i for i, key in enumerate(SITES)}
+    for items in groups.values():
+        items.sort(key=lambda m: order.get(m.site, 99))
+    ranked = sorted(groups.values(), key=lambda g: (-round(score(query, g[0].title), 2), -len({m.site for m in g})))
+    good = [g for g in ranked if score(query, g[0].title) >= 0.5]
+    return good or ranked[:10]
+
+
+# ------------------------------------------------------------------ chapters and pages
+_details: Dict[str, Tuple[float, Manga, List[Chapter]]] = {}
+
+
+async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> Tuple[Manga, List[Chapter]]:
+    """The manga with its info filled in, and its chapters, newest first."""
+    cached = _details.get(manga.id)
+    if cached and not fresh and time.monotonic() - cached[0] < ttl:
+        return cached[1], cached[2]
+    full, extra, chapters, problem = Manga.load(manga.dump()), {}, [], None
+    engines = SITES[manga.site].engines if manga.site in SITES else (manga.engine,)
+    for name in sorted(engines, key=lambda e: e != manga.engine):
+        if name != manga.engine:  # another scraper for the same site only needs the link
+            full = Manga(manga.site, name, manga.title, manga.url, manga.poster,
+                         {"title": manga.title, "url": manga.url}, manga.info)
+        try:
+            extra, chapters = await _thread.run(_on_thread(name, "chapters", full), PAGE_TIMEOUT)
+            chapters = tidy(chapters)
+        except Exception as exc:
+            log.debug("chapters %s %s: %r", name, manga.url, exc)
+            problem = problem or explain(exc)
+            continue
+        if chapters:
+            break
+    if not chapters:
+        raise SourceError(problem or "no chapters found on the site")
+    full.poster = manga.poster or _picture(extra.get("poster"))
+    full.info = {**manga.info, **(extra.get("info") or {})}
+    if len(_details) > 300:
+        for key, _ in sorted(_details.items(), key=lambda kv: kv[1][0])[:150]:
+            del _details[key]
+    _details[manga.id] = (time.monotonic(), full, chapters)
+    health.good(manga.site)
+    return full, chapters
+
+
+async def _on_thread(name: str, method: str, *args) -> Any:
+    return await getattr(_load(name), method)(*args)
+
+
+async def pages(manga: Manga, chapter: Chapter) -> Tuple[List[str], str]:
+    """Image addresses in reading order, and the page to name as referer."""
+    try:
+        found = await _thread.run(_on_thread(manga.engine, "pages", manga, chapter), PAGE_TIMEOUT)
+    except Exception as exc:
+        log.debug("pages %s %s: %r", manga.engine, chapter.url, exc)
+        raise SourceError(explain(exc)) from None
+    seen, urls = set(), []
+    for url in found:
+        url = _picture(url)
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    if not urls:
+        raise SourceError("the site returned no pages for this chapter")
+    origin = urlsplit(chapter.url if chapter.url.startswith("http") else manga.url)
+    if origin.hostname and origin.hostname.startswith("api."):
+        origin = origin._replace(netloc=origin.netloc[4:])
+    return urls, f"{origin.scheme}://{origin.netloc}/"
+
+
+def tidy(chapters: List[Chapter]) -> List[Chapter]:
+    """Newest first, each link once. Sites disagree about the order they list in."""
+    seen, out = set(), []
+    for chapter in chapters:
+        if chapter.url and chapter.url not in seen:
+            seen.add(chapter.url)
+            out.append(chapter)
+    numbers = [c.number for c in out if c.number is not None]
+    if len(numbers) < max(1, int(len(out) * 0.8)):
+        return out
+    several_groups = len({c.group for c in out if c.group}) > 1
+    if len(set(numbers)) < len(numbers) * 0.8 and not several_groups:
+        # Seasons that start again at 1: only the site's own order is right.
+        falling = sum(b < a for a, b in zip(numbers, numbers[1:]))
+        rising = sum(b > a for a, b in zip(numbers, numbers[1:]))
+        return out if falling >= rising else out[::-1]
+    place = {id(c): i for i, c in enumerate(out)}
+    return sorted(out, key=lambda c: (-(c.number if c.number is not None else -1), place[id(c)]))
+
+
+def site_url(manga: Manga) -> str:
+    """The page to open in a browser. MangaDex records hold an API address."""
+    if "api.mangadex.org/manga/" in manga.url:
+        return "https://mangadex.org/title/" + manga.url.split("/manga/")[1].split("/")[0].split("?")[0]
+    return manga.url
+
+
+def chapter_link(manga: Manga, url: str) -> Optional[Chapter]:
+    """The chapter behind a pasted link, when the link clearly points at one chapter.
+
+    ``from_url`` builds the manga record from the very link the user pasted, so a chapter
+    link and a manga link look the same there. The address itself tells them apart: a
+    chapter link carries ``chapter`` in its path, a number at the end, or (MangaDex) the
+    ``/chapter/`` segment. Anything else is treated as the manga's own page.
+    """
+    path = urlsplit(url).path.lower().strip("/")
+    parts = [part for part in path.split("/") if part]
+    if manga.site == "mangadex" and parts[:1] == ["chapter"]:
+        return Chapter("Chapter", url)
+    if "chapter" in path or "capitulo" in path or "capítulo" in path:
+        number = parse_number("", url)
+        return Chapter(f"Chapter {num(number)}" if number is not None else "Chapter", url, number)
+    # A bare number as the last segment, e.g. /solo-leveling/12 or /read/12/ - but a
+    # numeric manga id (mangadex /title/<uuid>) is not a chapter.
+    if parts and re.fullmatch(r"\d+(?:\.\d+)?", parts[-1]) and len(parts) >= 2 \
+            and parts[-2] not in ("title", "manga", "series", "comic"):
+        number = float(parts[-1])
+        return Chapter(f"Chapter {num(number)}", url, number)
+    return None
+
+
+# ------------------------------------------------------------------ links people paste
+def _hosts() -> Dict[str, Tuple[str, str]]:
+    out: Dict[str, Tuple[str, str]] = {}
+    for site in SITES.values():
+        for name in site.engines:
+            try:
+                host = (urlsplit(_load(name).base).hostname or "").removeprefix("www.")
+            except Exception as exc:
+                log.warning("%s does not load: %r", name, exc)
+                continue
+            out.setdefault(host, (site.key, name))
+    return out
+
+
+_host_map: Dict[str, Tuple[str, str]] = {}
+
+
+async def hosts() -> Dict[str, Tuple[str, str]]:
+    """Every site's address with its site and scraper."""
+    if not _host_map:
+        async def job():
+            return _hosts()
+        _host_map.update(await _thread.run(job(), 60))
+        _host_map.setdefault("api.mangadex.org", ("mangadex", "P:mangadex"))
+    return _host_map
+
+
+async def from_url(url: str) -> Optional[Manga]:
+    """The manga behind a link from one of the sites, or None."""
+    await hosts()
+    host = (urlsplit(url).hostname or "").removeprefix("www.").removeprefix("api.")
+    if host == "mangadex.org":
+        parts = urlsplit(url).path.split("/")
+        if len(parts) > 2 and parts[1] == "title":
+            async def dex():
+                return _load("P:mangadex").scraper.language_param
+            query = await _thread.run(dex(), 10)
+            title = title_from_url(url) if len(parts) > 3 else "MangaDex"
+            return Manga("mangadex", "P:mangadex", title, f"https://api.mangadex.org/manga/{parts[2]}/feed?{query}")
+        return None
+    if host not in _host_map:
+        return None
+    site, engine = _host_map[host]
+    return Manga(site, engine, title_from_url(url), url, raw={"title": title_from_url(url), "url": url})
+
+
+# ------------------------------------------------------------------ health check
+PROBES = {"en": ("solo", "the"), "es": ("amor", "el")}
+
+
+async def check_site(key: str) -> Tuple[str, bool, str, float]:
+    """Search one site with a common word. (site, works, detail, seconds)"""
+    start = time.monotonic()
+    note = "found nothing"
+    for word in PROBES[SITES[key].lang]:
+        try:
+            found = await search(key, word, 30)
+        except SourceError as exc:
+            note = str(exc)
+            break
+        if found:
+            return key, True, f"{len(found)} results", time.monotonic() - start
+    return key, False, note, time.monotonic() - start
+
+
+async def check_all(progress=None) -> List[Tuple[str, bool, str, float]]:
+    """Try every site and remember which ones are down."""
+    gate = asyncio.Semaphore(12)
+
+    async def one(key: str):
+        async with gate:
+            result = await check_site(key)
+        if progress:
+            await progress(result)
+        return result
+
+    results = await asyncio.gather(*(one(key) for key in SITES))
+    works = [r for r in results if r[1]]
+    if works:  # nothing at all works: that is our own connection, not the sites
+        await db.put("down", {key: note for key, ok, note, _ in results if not ok})
+        health.fails.clear()
+    await db.put("checked", db.now())
+    return results
+
+
+def stop() -> None:
+    _thread.stop()

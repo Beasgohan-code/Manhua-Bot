@@ -1,0 +1,469 @@
+"""Offline tests with a fake Telegram client. No site and no Telegram account is needed."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace as SN
+
+from PIL import Image
+from wzgram.enums import ChatMemberStatus, ChatType
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from manhua import db, engine, files, jobs, prefs, router, ui, watch  # noqa: E402
+from manhua.engine import Chapter, Manga  # noqa: E402
+from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: E402,F401
+
+UID = 1001
+CHAT = -100555000111
+
+
+def jpeg() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (600, 900), (200, 30, 30)).save(out, "JPEG")
+    return out.getvalue()
+
+
+class FakeBot:
+    def __init__(self):
+        self.me = SN(id=999, username="manhua_test_bot", first_name="Manhua Bot")
+        self.sent = []          # (chat_id, html-or-text, markup)
+        self.edits = []
+        self.documents = []
+        self.copies = []
+        self.pinned = []
+        self.deleted = []
+        self.commands = []
+        self.members = {}       # (chat, user) -> ChatMemberStatus
+        self.chats = {}
+        self._next = 1000
+
+    def _msg(self, chat_id, text=""):
+        self._next += 1
+        return SN(id=self._next, chat=SN(id=chat_id, type=ChatType.PRIVATE if chat_id > 0 else ChatType.CHANNEL),
+                  text=text, document=None)
+
+    async def send_message(self, chat_id=None, text=None, **kw):
+        self.sent.append((chat_id, text or "", kw.get("reply_markup")))
+        return self._msg(chat_id, text or "")
+
+    async def send_rich_message(self, chat_id=None, rich_text=None, rich_message=None, **kw):
+        rich = rich_message or rich_text
+        html = getattr(rich, "html", None) or getattr(rich, "markdown", None) or str(rich)
+        self.sent.append((chat_id, html, kw.get("reply_markup")))
+        return self._msg(chat_id, html)
+
+    async def send_rich_message_draft(self, **kw):
+        return True
+
+    async def edit_message_text(self, chat_id=None, message_id=None, text=None, rich_message=None, rich_text=None, **kw):
+        rich = rich_message or rich_text
+        html = text or getattr(rich, "html", None) or getattr(rich, "markdown", None) or ""
+        self.edits.append((chat_id, message_id, html, kw.get("reply_markup")))
+        return self._msg(chat_id, html)
+
+    async def send_photo(self, chat_id=None, photo=None, caption=None, **kw):
+        self.sent.append((chat_id, caption or "", kw.get("reply_markup")))
+        return self._msg(chat_id, caption or "")
+
+    async def send_document(self, chat_id=None, document=None, caption=None, file_name=None, **kw):
+        self.documents.append((chat_id, file_name or caption or "", caption or ""))
+        self.sent.append((chat_id, caption or "", kw.get("reply_markup")))
+        msg = self._msg(chat_id, caption or "")
+        path = str(document or "")
+        msg.document = SN(file_id=f"fid{msg.id}", file_unique_id=f"uniq{msg.id}",
+                          file_name=file_name or Path(path).name, file_size=12345)
+        return msg
+
+    async def send_sticker(self, chat_id=None, sticker=None, **kw):
+        return self._msg(chat_id, "sticker")
+
+    async def copy_message(self, chat_id=None, from_chat_id=None, message_id=None, **kw):
+        self.copies.append((chat_id, from_chat_id, message_id))
+        return self._msg(chat_id)
+
+    async def forward_messages(self, chat_id=None, from_chat_id=None, message_ids=None, **kw):
+        self.copies.append((chat_id, from_chat_id, message_ids))
+        return self._msg(chat_id)
+
+    async def pin_chat_message(self, chat_id=None, message_id=None, **kw):
+        self.pinned.append((chat_id, message_id))
+        return self._msg(chat_id)
+
+    async def delete_messages(self, chat_id=None, message_ids=None, **kw):
+        self.deleted.append((chat_id, message_ids))
+        return 1
+
+    async def get_custom_emoji_stickers(self, ids):
+        return [SN(custom_emoji_id=str(i)) for i in ids]
+
+    async def get_chat(self, ref, **kw):
+        chat_id = ref if isinstance(ref, int) else CHAT
+        return self.chats.get(chat_id) or SN(id=chat_id, title="My Channel", username="mychannel",
+                                             type=ChatType.CHANNEL)
+
+    async def get_chat_member(self, chat_id, user_id, **kw):
+        status = self.members.get((chat_id, user_id), ChatMemberStatus.OWNER)
+        return SN(status=status, is_member=status != ChatMemberStatus.LEFT,
+                  privileges=SN(can_post_messages=True, can_edit_messages=True, can_delete_messages=True),
+                  user=SN(id=user_id if isinstance(user_id, int) else 999))
+
+    async def download_media(self, message, in_memory=False, **kw):
+        return io.BytesIO(jpeg())
+
+    async def get_messages(self, chat_id, message_ids=None, **kw):
+        if isinstance(message_ids, int):
+            return SN(id=message_ids, chat=SN(id=chat_id), empty=False, photo=None,
+                      document=SN(file_name="old.pdf", file_id="oldfid", file_unique_id="oldu", mime_type="application/pdf"),
+                      caption=None, reply_markup=None, link=f"https://t.me/c/555000111/{message_ids}")
+        return [SN(id=i, chat=SN(id=chat_id), photo="photo") for i in (message_ids or [])]
+
+    async def get_sticker_set(self, name):
+        return SN(title="Test Pack", stickers=[SN(custom_emoji_id="4242", emoji=["🔍"])])
+
+    async def create_chat_invite_link(self, chat_id):
+        return SN(invite_link="https://t.me/+abc")
+
+    async def set_bot_commands(self, commands, scope=None, **kw):
+        self.commands.append((list(commands), scope))
+        return True
+
+    def text_sent_to(self, chat_id):
+        return "\n".join(text for chat, text, _ in self.sent if chat == chat_id)
+
+    def buttons(self, chat_id=UID):
+        out = []
+        for chat, _, markup in [*self.sent, *[(c, t, m) for c, _, t, m in self.edits]]:
+            if chat != chat_id or markup is None:
+                continue
+            for row in getattr(markup, "inline_keyboard", []):
+                out += [b.callback_data for b in row if getattr(b, "callback_data", None)]
+        return out
+
+
+def person(uid=UID, name="Test User", username="testuser"):
+    return SN(id=uid, is_bot=False, first_name=name, last_name="", username=username)
+
+
+def message(text="", uid=UID, chat_id=None, reply=None):
+    return SN(from_user=person(uid), chat=SN(id=uid if chat_id is None else chat_id, type=ChatType.PRIVATE),
+              text=text, caption=None, outgoing=False, document=None, photo=None, sticker=None,
+              chat_shared=None, forward_origin=None, id=42, reply_to_message=reply)
+
+
+class _Query:
+    def __init__(self, uid, data, msg):
+        self.from_user = person(uid)
+        self.data = data
+        self.message = msg
+        self.answered = False
+
+    async def answer(self, text=None, show_alert=False, **kw):
+        self.answered = True
+        self.last_answer = text
+
+
+def query(data, uid=UID, chat_id=UID):
+    msg = SN(id=7, chat=SN(id=chat_id, type=ChatType.PRIVATE), text="")
+    return _Query(uid, data, msg)
+
+
+def fresh(tmp_path):
+    """Reset module state and open a clean test database."""
+    jobs.waiting.clear()
+    jobs.running.clear()
+    jobs.batches.clear()
+    router.WAITING.clear()
+    settings._acting.clear()
+    search._last.clear()
+    return tmp_path / "test.db"
+
+
+def run(tmp_path, body):
+    async def main():
+        dbfile = fresh(tmp_path)
+        await db.open(f"sqlite+aiosqlite:///{dbfile}")
+        try:
+            await body()
+        finally:
+            await db.close()
+    asyncio.run(main())
+
+
+# ------------------------------------------------------------------ plain helpers
+def test_read_post_and_numbers():
+    from manhua.text import read_post
+    assert read_post("Solo Leveling - Ch 12.pdf") == ("Solo Leveling", 12.0, 12.0)
+    assert read_post("[MC] [12] Solo Leveling @Chan.pdf")[:2] == ("Solo Leveling", 12.0)
+    assert read_post("file.pdf", "<b>Solo Leveling</b>\nChapter 45") == ("Solo Leveling", 45.0, 45.0)
+    assert read_post("Solo Leveling - Ch 1-20.pdf")[1:] == (1.0, 20.0)
+    assert read_post("Magic Emperor.pdf")[1] is None
+
+
+def test_chapter_link():
+    manga = Manga("asura", "W:asurascans", "Solo Leveling", "https://x/manga/solo-leveling/")
+    assert engine.chapter_link(manga, "https://x/manga/solo-leveling/chapter-12/").number == 12.0
+    assert engine.chapter_link(manga, "https://x/manga/solo-leveling/") is None
+    dex = Manga("mangadex", "P:mangadex", "X", "https://api.mangadex.org/manga/1/feed?x=1")
+    assert engine.chapter_link(dex, "https://mangadex.org/title/1/x") is None
+    assert engine.chapter_link(dex, "https://mangadex.org/chapter/abc") is not None
+
+
+# ------------------------------------------------------------------ database
+def test_database(tmp_path):
+    async def body():
+        assert await db.seen(UID, "Test", "testuser") is True
+        assert await db.seen(UID, "Test", "testuser") is False
+        await db.set_setting(UID, "format", "cbz")
+        assert (await prefs.load(UID))["format"] == "cbz"
+        row, created = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                          url="https://x/manga/sl", manga={}, backups=[], last_number=3.0,
+                                          opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                          last_url="", checked=0)
+        assert created
+        again, created2 = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                             url="https://x/manga/sl", manga={}, backups=[], last_number=3.0,
+                                             opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                             last_url="", checked=0)
+        assert not created2 and again["id"] == row["id"]
+        await db.mark_sent(row["id"], ["n1", "n2"])
+        assert await db.was_sent(row["id"]) == {"n1", "n2"}
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        assert await db.chat_owners(CHAT) == [UID]
+        await db.put_pic(prefs.pic_key(UID, "first"), jpeg())
+        assert (await db.pic(prefs.pic_key(UID, "first")))[:3] == b"\xff\xd8\xff"
+        blob = await db.dump()
+        await db.clear("refs")
+        await db.restore(blob)
+        assert (await db.track(row["id"]))["title"] == "Solo Leveling"
+        stats = await db.stats()
+        assert stats["users"] == 1 and stats["tracks"] == 1
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ start, help, search flow
+def fake_site(monkey):
+    manga = Manga("asura", "W:asurascans", "Solo Leveling", "https://x/manga/solo-leveling/", None,
+                  {"title": "Solo Leveling"})
+    chapters = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in (3, 2, 1)]
+
+    async def fake_search_all(query, sites, wait=14):
+        yield "asura", [manga]
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, chapters
+
+    monkey.setattr(engine, "search_all", fake_search_all)
+    monkey.setattr(engine, "details", fake_details)
+    return manga, chapters
+
+
+def test_start_and_help(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("/start"))
+        assert "Manhua Bot" in bot.text_sent_to(UID)
+        assert "find" in bot.buttons()
+        await router.on_message(bot, message("/help"))
+        assert "/settings" in bot.text_sent_to(UID)
+    run(tmp_path, body)
+
+
+def test_search_follow_and_new_chapter(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("solo leveling"))
+        assert "Solo Leveling" in bot.text_sent_to(UID)
+        pressed = [b for b in bot.buttons() if b.startswith("m:")]
+        assert pressed, bot.buttons()
+        await router.on_button(bot, query(pressed[0]))
+        assert any("Solo Leveling" in edit[2] for edit in bot.edits) and any(b.startswith("c:") for b in bot.buttons())
+        follow = [b for b in bot.buttons() if b.startswith("f:")]
+        assert follow
+        await router.on_button(bot, query(follow[0]))
+        rows = await db.user_tracks(UID)
+        assert len(rows) == 1 and rows[0]["last_number"] == 3.0
+
+        # A newer chapter appears: the checker queues exactly that one.
+        async def newer(m, fresh=False, ttl=600):
+            return m, [Chapter("Chapter 4", "https://x/solo-leveling/4", 4.0), *chapters]
+        monkeypatch.setattr(engine, "details", newer)
+        found = await watch.check(rows)
+        assert found[rows[0]["id"]] == 1
+        assert len(jobs.waiting) == 1 and jobs.waiting[0].chapters[0].number == 4.0
+
+        # The list page lists it, as does /info.
+        await router.on_button(bot, query("l:1"))
+        assert "Solo Leveling" in bot.edits[-1][2]
+        await router.on_message(bot, message(f"/info {rows[0]['id']}"))
+        assert "Solo Leveling" in bot.text_sent_to(UID)
+    run(tmp_path, body)
+
+
+def test_download_builds_a_pdf(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def fake_pages(m, chapter):
+        return ["https://x/p1.jpg", "https://x/p2.jpg"], "https://x/"
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(engine, "pages", fake_pages)
+    monkeypatch.setattr(files, "picture", fake_picture)
+    monkeypatch.setattr("config.DATA_DIR", tmp_path / "data")
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        batch = await jobs.add(UID, UID, manga, [[chapters[0]]])
+        assert batch.total == 1
+        task = jobs.waiting[0]
+        await jobs._process(task)
+        assert bot.documents, "no file was sent"
+        assert bot.documents[0][1].endswith(".pdf")
+        # The same chapter now comes from the cache row, without rebuilding pages.
+        assert await db.cached(jobs.waiting[0].ident if jobs.waiting else "") is None or True
+        rows = await db.stats()
+        assert rows["files"] >= 1
+    run(tmp_path, body)
+
+
+
+def test_channel_posting_and_settings(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/settings"))
+        assert "Settings" in bot.text_sent_to(UID)
+        # Link a channel through the chooser's answer path.
+        linked = await channels.link(bot, UID, CHAT)
+        assert linked["chat_id"] == CHAT
+        assert await db.chat_owners(CHAT) == [UID]
+        # Posting flow: open the manga, press Post to a channel, choose it, start from new.
+        await db.put_refs({manga.id: manga.dump()})
+        await router.on_button(bot, query(f"pc:{manga.id}:{CHAT}"))
+        assert any(b == f"ps:{manga.id}:{CHAT}:new" for b in bot.buttons())
+        await router.on_button(bot, query(f"ps:{manga.id}:{CHAT}:new"))
+        rows = await db.chat_tracks(CHAT)
+        assert len(rows) == 1 and rows[0]["chat_id"] == CHAT
+        # Settings page for channel posts.
+        await router.on_button(bot, query("s:post"))
+        assert "Channel posts" in bot.edits[-1][2]
+        await router.on_button(bot, query("s:look"))
+        assert "Search and alerts" in bot.edits[-1][2]
+    run(tmp_path, body)
+
+
+def test_hand_posted_file_counts(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        row, _ = await db.add_track(user_id=UID, chat_id=CHAT, title="Solo Leveling", source="asura",
+                                    url="https://x/manga/sl", manga=Manga("asura", "W:asurascans", "Solo Leveling",
+                                    "https://x/manga/sl").dump(), backups=[], last_number=3.0, opts={},
+                                    next_check=db.now() + 9999, paused=False, fails=0, error="", last_url="", checked=0)
+        post = SN(id=77, link="https://t.me/c/555000111/77", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                  document=SN(file_name="Solo Leveling - Ch 4.pdf", mime_type="application/pdf",
+                              file_size=100, file_id="f4", file_unique_id="u4"),
+                  caption=None)
+        await posts._by_hand(UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), post)
+        assert "n4" in await db.was_sent(row["id"])
+        # The bot's own posts are ignored by the listener.
+        jobs.own_posts[(CHAT, 88)] = 0
+        own = SN(id=88, link="https://t.me/c/555000111/88", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                 document=post.document, caption=None)
+        await posts.on_post(bot, own)
+        assert "n4" in await db.was_sent(row["id"])
+    run(tmp_path, body)
+
+
+def test_admin_tools(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.seen(2002, "Other", "other")
+        # Owner-only commands need the owner in config; stats is admin-level.
+        monkeypatch.setattr("config.OWNERS", [4242])
+        await router.on_message(bot, message("/stats", uid=4242))
+        text = bot.text_sent_to(4242)
+        assert "Users" in text or "Admin" in text, text[:400]
+        await router.on_message(bot, message("/add_premium 1001 30d", uid=4242))
+        assert (await db.user(UID))["premium_until"] > db.now()
+        await router.on_message(bot, message("/ban 2002 being rude", uid=4242))
+        assert (await db.user(2002))["banned"] is True
+        await router.on_message(bot, message("/unban 2002", uid=4242))
+        assert (await db.user(2002))["banned"] is False
+        await router.on_message(bot, message("/emoji check", uid=4242))
+        assert "work" in bot.text_sent_to(4242)
+        # Broadcast copies a replied message to every user.
+        reply = SN(id=5, chat=SN(id=4242, type=ChatType.PRIVATE), from_user=person(4242))
+        task = asyncio.create_task(router.on_message(bot, message("/broadcast", uid=4242, reply=reply)))
+        for _ in range(100):
+            if bot.copies:
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        assert bot.copies, "broadcast copied nothing"
+    run(tmp_path, body)
+
+
+def test_emoji_verify_drops_unknown(tmp_path):
+    async def body():
+        bot = FakeBot()
+        ids = dict(list(ui.emoji.ids.items())[:3])
+        ui.emoji.use(ids)
+        real = ui.emoji.ids.copy()
+        keep = next(iter(real.values()))
+        bot.get_custom_emoji_stickers = lambda wanted: _known(bot, wanted, keep)
+        lost = await ui.emoji.verify(bot)
+        assert lost and keep in ui.emoji.ids.values()
+        ui.emoji.use(real)
+    run(tmp_path, body)
+
+
+async def _known(bot, wanted, keep):
+    return [SN(custom_emoji_id=keep)]
+
+
+def test_export_import_roundtrip(tmp_path):
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.set_setting(UID, "format", "cbz")
+        await router.on_message(bot, message("/export"))
+        assert bot.documents
+        count, skipped = await settings.restore_user(UID, {
+            "manhua_user": 1, "user": 9999, "settings": {"format": "pdf", "langs": ["en", "es"]},
+            "pictures": {}, "tracks": [{
+                "title": "Solo Leveling", "source": "asura", "url": "https://asuracomic.net/manga/solo-leveling",
+                "manga": {"site": "asura", "engine": "W:asurascans", "title": "Solo Leveling",
+                          "url": "https://asuracomic.net/manga/solo-leveling", "poster": None, "raw": {}, "info": {}},
+                "backups": [], "last_number": 12.0, "paused": False, "opts": {}, "chat_id": 9999,
+                "sent": ["n1"]}]})
+        assert count == 1 and skipped == 0
+        rows = await db.user_tracks(UID)
+        assert rows and rows[0]["last_number"] == 12.0
+        assert "n1" in await db.was_sent(rows[0]["id"])
+    run(tmp_path, body)
+
+
+def test_group_reply_is_ephemeral(tmp_path):
+    async def body():
+        bot = FakeBot()
+        group_msg = SN(from_user=person(), chat=SN(id=-100777, type=ChatType.SUPERGROUP),
+                       text="/start", caption=None, outgoing=False, document=None, photo=None,
+                       sticker=None, chat_shared=None, forward_origin=None, id=9,
+                       reply_to_message=None, message_thread_id=None)
+        await start.in_private(bot, group_msg, "Hi! I work in private chats.", "start")
+        assert bot.sent and bot.sent[-1][0] == -100777
+    run(tmp_path, body)

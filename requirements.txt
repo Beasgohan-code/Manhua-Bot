@@ -1,0 +1,26 @@
+# Telegram client (pyrogram-compatible) and its crypto backend.
+# Do NOT add kurigram/richgram from PyPI: richgram is vendored in ./richgram
+# because the published package depends on kurigram, which would overwrite wzgram.
+wzgram==3.1.8
+WarpCrypto
+
+# Rich messages and the bot's own code.
+Pillow
+pikepdf
+curl_cffi
+SQLAlchemy
+asyncpg
+aiosqlite
+
+# The cloned scrapers (sources/, Webs/, plugins/) need these.
+beautifulsoup4
+lxml
+httpx
+aiohttp
+cloudscraper
+requests
+loguru
+sqlmodel
+
+# System numbers on the admin page (optional at runtime, kept here for /stats).
+psutil

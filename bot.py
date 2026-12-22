@@ -1,0 +1,88 @@
+"""Manhua Bot entry point: wiring Telegram, the database, the queue and the handlers."""
+
+from __future__ import annotations
+
+import logging
+import sys
+
+from wzgram import idle
+from wzgram.enums import ChatType
+
+import config
+from manhua import app, db, engine, files, jobs, router, ui, watch
+from manhua.handlers import admin, channels, posts, search  # noqa: F401  (importing registers the handlers)
+from manhua.handlers import settings, start, tracks  # noqa: F401
+
+log = logging.getLogger("bot")
+
+
+def wire(bot) -> None:
+    """Every update goes through the router, or to the channel reader."""
+
+    @bot.on_message()
+    async def _message(client, message):
+        if message.chat.type == ChatType.CHANNEL or message.from_user is None:
+            await posts.on_post(client, message)
+            return
+        await router.on_message(client, message)
+
+    @bot.on_callback_query()
+    async def _button(client, query):
+        await router.on_button(client, query)
+
+    @bot.on_chat_member_updated()
+    async def _member(client, update):
+        await channels.on_member(client, update)
+
+    @bot.on_message_generation_stopped()
+    async def _stopped(client, stopped):
+        await search.on_stop(client, stopped)
+
+
+async def amain(bot) -> None:
+    await db.open()
+    ui.emoji.load()
+    wire(bot)
+
+    restored = 0
+    try:
+        lost = await ui.emoji.verify(bot)
+        if lost:
+            log.warning("%s premium emoji IDs no longer exist; they are not used", len(lost))
+    except Exception:
+        log.exception("emoji check failed; continuing with the stored list")
+
+    try:
+        await admin.publish_commands(bot)
+    except Exception:
+        log.exception("could not publish the command menu")
+
+    restored = await jobs.start(bot)
+    watch.start()
+    log.info("ready: @%s, %s sites, %s scrapers%s", bot.me.username, len(engine.SITES),
+             engine.scraper_count(), f", {restored} queued jobs brought back" if restored else "")
+
+    await idle()
+    log.info("shutting down…")
+    try:
+        await watch.stop()
+        await jobs.stop()
+        await files.close()
+    finally:
+        engine.stop()
+        await db.close()
+
+
+def main() -> None:
+    app.setup_logging()
+    missing = config.missing()
+    if missing:
+        log.error("missing settings: %s (see .env.example)", ", ".join(missing))
+        sys.exit(1)
+    bot = app.make()
+    app.bot = bot
+    bot.run(amain(bot))
+
+
+if __name__ == "__main__":
+    main()
