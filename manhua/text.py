@@ -230,7 +230,9 @@ def duration(seconds: float) -> str:
         if seconds >= size:
             parts.append(f"{seconds // size}{unit}")
             seconds %= size
-    return " ".join(parts[:2]) or f"{seconds}s"
+    if seconds or not parts:  # keep the seconds: "1m 5s", not a bare "1m"
+        parts.append(f"{seconds}s")
+    return " ".join(parts[:3])
 
 
 def parse_duration(text: str) -> int | None:

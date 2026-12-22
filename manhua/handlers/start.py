@@ -95,6 +95,7 @@ async def home(bot, target, *_):
             ("Following", len(tracks)),
             ("Waiting now", len(jobs.of_user(uid))),
             ("Sites", len(engine.SITES)),
+            ("Uptime", duration(db.now() - STARTED)),
         ])
     )
     rows = [list(row) for row in home_keyboard().inline_keyboard]
@@ -171,14 +172,15 @@ async def plan(bot, target, *_):
 
 @command("ping", about="How fast the bot answers", section="Reading")
 async def ping(bot, message, _):
-    sent = getattr(message, "date", None)
-    stamp = sent.timestamp() if hasattr(sent, "timestamp") else sent
-    now = db.now()
-    rows = []
-    if isinstance(stamp, (int, float)) and 0 <= now - stamp < 3600:
-        rows.append(("Answer time", f"{max(0, int((now - stamp) * 1000))} ms"))
-    rows.append(("Online for", duration(now - STARTED)))
-    await ui.send(bot, message.chat.id, ui.head("🏓 Pong!") + ui.kv(rows))
+    started_at = time.monotonic()
+    sent = await ui.send(bot, message.chat.id, ui.head("🏓 Pinging…"))
+    ms = int((time.monotonic() - started_at) * 1000)  # real send round-trip, not a guessed 0 ms
+    rows = [("Answer time", f"{ms} ms"), ("Online for", duration(db.now() - STARTED))]
+    html = ui.head("🏓 Pong!") + ui.kv(rows)
+    if sent is None:
+        await ui.send(bot, message.chat.id, html)
+    else:
+        await ui.edit(bot, sent, html)
 
 
 # ------------------------------------------------------------------ unlocking downloads

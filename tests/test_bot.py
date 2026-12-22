@@ -726,12 +726,25 @@ def test_publish_commands_include_aliases(tmp_path):
 
 
 # ------------------------------------------------------------------ keep-alive, ping, new sites
+def test_duration_keeps_seconds():
+    from manhua.text import duration
+
+    assert duration(0) == "0s"
+    assert duration(45) == "45s"
+    assert duration(65) == "1m 5s"  # was a bare "1m" — uptime looked broken right after a restart
+    assert duration(120) == "2m"
+    assert duration(3600) == "1h"
+    assert duration(3661) == "1h 1m 1s"
+    assert duration(90061) == "1d 1h 1m"  # seconds dropped only once bigger units fill the display
+
+
 def test_ping_command_and_deltask(tmp_path):
     async def body():
         bot = FakeBot()
         await router.on_message(bot, message("/ping"))
-        assert "Pong" in bot.text_sent_to(UID)
-        assert "Online for" in bot.text_sent_to(UID)
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Pong" in shown and "Pinging" in shown  # measured round-trip, then edited in place
+        assert "Online for" in shown and " ms" in shown
         assert router.COMMANDS["deltask"] is router.COMMANDS["clean_tasks"]
     run(tmp_path, body)
 
@@ -1683,7 +1696,7 @@ def test_home_shows_status_and_continue(tmp_path):
                            next_check=db.now() + 60, fails=0, error="", last_url="", checked=1700000000)
         await router.on_message(bot, message("/start"))
         _chat, text, markup = bot.sent[-1]
-        assert "Following" in text and "Free" in text
+        assert "Following" in text and "Free" in text and "Uptime" in text
         datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
         assert any(d.startswith("m:") for d in datas)  # Continue back to the series
 
