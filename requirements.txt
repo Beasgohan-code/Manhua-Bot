@@ -1,25 +1,30 @@
-# Manhua-Bot (fork / enhanced)
-kurigram
-# native crypto: large speedup for MTProto uploads/downloads
-TgCrypto
-asyncpg>=0.29.0
-python-dotenv
+# Telegram client (pyrogram-compatible) and its crypto backend.
+# Do NOT add kurigram/richgram from PyPI: richgram is vendored in ./richgram
+# because the published package depends on kurigram, which would overwrite wzgram.
+wzgram==3.1.8
+WarpCrypto
+
+# Rich messages and the bot's own code.
+Pillow
+pillow-avif-plugin
+pillow-heif
+pikepdf
+curl_cffi
+SQLAlchemy[asyncio]  # the [asyncio] extra pulls in greenlet, required by sqlalchemy.ext.asyncio
+asyncpg
+aiosqlite
+Flask  # keep_alive.py, when installed; a stdlib server is used otherwise
+
+# The cloned scrapers (sources/, Webs/, plugins/) need these.
 beautifulsoup4
+lxml
+httpx
+aiohttp
 cloudscraper
 requests
 loguru
-aiohttp
-aiofiles
-pypdf
-Pillow
-apscheduler
-reportlab
-httpx
-lxml
-orjson
-yt-dlp
-# video engine
-hanime-plugin
-pycryptodomex
-# modern Bot API UI (disabled buttons, Bot API 10.x models)
-aiogram>=3.31
+sqlmodel
+
+# System numbers on the admin page (optional at runtime, kept here for /stats).
+psutil
+cryptography  # AES-GCM chapter pages (sources/scrapers/mangahub.py)

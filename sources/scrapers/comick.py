@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -19,16 +21,16 @@ class ComickWebs(Scraper):
   ]
   def __init__(self):
     super().__init__()
-    self.url = "https://comix.to"
+    self.url = "https://comix.li"
     self.bg = None
     self.sf = "ck"
     self.headers = {
         "Accept": "application/json",
-        "Referer": "https://comix.to",
+        "Referer": "https://comix.li",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     }
   async def search(self, query: str = ""):
-    url = "https://comix.to/api/v2/manga"
+    url = "https://comix.li/api/v2/manga"
     params = {
         "keyword": query,
         "order[relevance]": "desc",
@@ -37,16 +39,12 @@ class ComickWebs(Scraper):
     data = await self.get(url, params=params, rjson=True, headers=self.headers)
     if not isinstance(data, dict):
       return []
-    result = data.get("result")
-    items = result.get("items", []) if isinstance(result, dict) else []
+    items = data.get("result", {}).get("items", [])
     results = []
     for item in items:
-      if not isinstance(item, dict):
-        continue
       manga_id = item.get("manga_id") or item.get("hash_id")
-      manga_url = f"https://comix.to/title/{item.get('hash_id', manga_id)}-{item.get('slug', '')}"
-      poster = item.get("poster")
-      thumbnail = poster.get("large", "") if isinstance(poster, dict) else ""
+      manga_url = f"https://comix.li/title/{item.get('hash_id', manga_id)}-{item.get('slug', '')}"
+      thumbnail = item.get("poster", {}).get("large", "")
       results.append({
           "title": item.get("title", ""),
           "url": manga_url,
@@ -164,7 +162,7 @@ class ComickWebs(Scraper):
     all_chapters_raw = []
     api_page = 1
     while True:
-      chapter_api = f"https://comix.to/api/v2/manga/{manga_id}/chapters?order[number]=desc&limit=100&page={api_page}"
+      chapter_api = f"https://comix.li/api/v2/manga/{manga_id}/chapters?order[number]=desc&limit=100&page={api_page}"
       try:
         chapter_json = await self.get(chapter_api, rjson=True, headers=self.headers)
         if not chapter_json:
@@ -189,7 +187,7 @@ class ComickWebs(Scraper):
       scan_group = chap.get("scanlation_group") or {}
       scanlator = scan_group.get("name") or "No Group"
       chap_title = f"Chapter {chap_num}"
-      chapter_url = f"https://comix.to/title/{manga_id}-{slug}/{chap_id}-chapter-{chap_num}"
+      chapter_url = f"https://comix.li/title/{manga_id}-{slug}/{chap_id}-chapter-{chap_num}"
       chapters.append((chap_title, chapter_url, chap_id, scanlator))
     results['chapters'] = chapters
     return results
@@ -203,7 +201,7 @@ class ComickWebs(Scraper):
     manga_title = data.get('title', 'Unknown') if isinstance(data, dict) else 'Unknown'
     poster = data.get('poster') if isinstance(data, dict) else None
     chapters_list = []
-    for chapter in data['chapters']:
+    for chapter in data.get('chapters', []):
       try:
         if isinstance(chapter, list):
           if len(chapter) > 0:
@@ -240,7 +238,7 @@ class ComickWebs(Scraper):
       if not chap_id:
         logger.error(f"Cannot extract chapter_id from url: {url}")
         return []
-      api_url = f"https://comix.to/api/v2/chapters/{chap_id}"
+      api_url = f"https://comix.li/api/v2/chapters/{chap_id}"
       response = await self.get(api_url, rjson=True, headers=self.headers)
       if not response:
         return []

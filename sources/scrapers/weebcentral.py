@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper, to_thread
 import json
@@ -40,32 +42,26 @@ class WeebCentralWebs(Scraper):
     headers["HX-Target"] = "quick-search-result"
     headers["HX-Trigger"] = "quick-search-input"
     headers["HX-Trigger-Name"] = "text"
-    try:
-      content = await to_thread(self.scraper.post, request_url, params, headers=headers)
-    except Exception as e:
-      # this scraper bypasses Scraper.post(), so network errors surface raw
-      logger.warning(f"[WeebCentral] search request failed: {e}")
-      return results
-    if content is None or getattr(content, "status_code", None) != 200:
-      return results
-    bs = BeautifulSoup(content.text, "html.parser")
-    for card in bs.find_all("a"):
-      try:
-        href = card.get('href')
-        if not href:
+    content = await to_thread(self.scraper.post, request_url, params, headers=headers)
+    if content.status_code == 200:
+      bs = BeautifulSoup(content.text, "html.parser")
+      cards = bs.find_all("a")
+      for card in cards:
+        try:
+          href = (card.get('href') or '').strip()
+          img = card.find("img")
+          title_div = card.find("div")
+          inner_div = title_div.find("div") if title_div else None
+          title = inner_div.text.strip() if inner_div else ''
+          if not href or not title:
+            continue
+          results.append({
+            'url': href,
+            'poster': (img.get('src') or '').strip() if img else '',
+            'title': title,
+          })
+        except Exception:
           continue
-        img = card.findNext("img")
-        holder = card.findNext("div")
-        title_el = holder.findNext("div") if holder else None
-        if not title_el:
-          continue
-        results.append({
-            'url': href.strip(),
-            'poster': (img['src'].strip() if img and img.has_attr('src') else ''),
-            'title': title_el.text.strip(),
-        })
-      except Exception:
-        continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data
@@ -76,11 +72,12 @@ class WeebCentralWebs(Scraper):
       if chapters:
         bs = BeautifulSoup(chapters, "html.parser")
         tags_= bs.find(class_="flex flex-col gap-4")
-        tags_ = tags_.find_all("li")
+        tags_ = tags_.find_all("li") if tags_ else []
         geners = None
         if tags_:
           for tag in tags_:
-            tag_fornt = tag.findNext("strong").text.strip()
+            strong = tag.find("strong")
+            tag_fornt = strong.text.strip() if strong else ""
             tag_back = tag.find_all("span")
             tag_back = [i.text.strip() for i in tag_back]
             tag_back = ' '.join(tag_back) if tag_back else None

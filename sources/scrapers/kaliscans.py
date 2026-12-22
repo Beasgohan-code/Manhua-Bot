@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 from bs4 import BeautifulSoup
@@ -8,12 +10,12 @@ import re
 class KaliScansWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://kaliscan.io"
+    self.url = "https://kaliscan.org"
     self.sf = "kis"
     self.headers = {
         'Accept': '*/*',
         'Accept-Language': 'en-US,en;q=0.9',
-        'Referer': 'https://kaliscan.io/',
+        'Referer': 'https://kaliscan.org/',
         'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36'
     }
   async def search(self, query: str = ""):
@@ -125,9 +127,9 @@ class KaliScansWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int = 1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters', []):
       return []
-    for chapters in data['chapters']:
+    for chapters in data.get('chapters', []):
       try:
         chapters_list.append({
             "title":

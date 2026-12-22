@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -9,7 +11,7 @@ from sources.base.utils import DEAULT_MSG_FORMAT
 class MangaMobWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://www.mangamob.com/"
+    self.url = "https://comivex.com/"
     self.bg = None
     self.sf = "mm"
     self.image_cdn = "https://cdn.mangageko.com/avatar/288x412"
@@ -17,7 +19,7 @@ class MangaMobWebs(Scraper):
       "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
       "accept-language": "en-GB,en-US;q=0.9,en;q=0.8",
       "connection": "keep-alive",
-      "host": "www.mangamob.com",
+      "host": "comivex.com",
       "sec-fetch-user": "?1",
       "upgrade-insecure-requests": "1",
       "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
@@ -47,20 +49,26 @@ class MangaMobWebs(Scraper):
     )
   async def search(self, query: str = ""):
     query = quote(query)
-    request_url = f'https://www.mangamob.com/browse-comics/?search={query}'
+    request_url = f'https://comivex.com/browse-comics/?search={query}'
     page = await self.get(request_url, headers=self.headers)
+    if not page:
+      return []
     bs = BeautifulSoup(page, "html.parser")
-    cards = bs.find_all('div', class_='item item-spc')
     results = []
-    for card in cards:
-        a_tag = card.find('a')
-        if a_tag is not None:
-          name = a_tag.find("img").get('alt').strip()
-          url = urljoin(self.url, a_tag.get('href').strip())
+    for card in bs.find_all('div', class_='item item-spc'):
+        try:
+          a_tag = card.find('a')
+          if a_tag is None:
+            continue
           img_tag = card.find("img")
-          image =(
-            img_tag.get('src').strip()) if img_tag else None
-          results.append({"title": name, "url": url, "poster": image})
+          name = ((img_tag.get('alt') or '').strip() if img_tag else '') or a_tag.get_text(" ", strip=True)
+          href = (a_tag.get('href') or '').strip()
+          if not href or not name:
+            continue
+          image = ((img_tag.get('data-src') or img_tag.get('src') or '').strip() or None) if img_tag else None
+          results.append({"title": name, "url": urljoin(self.url, href), "poster": image})
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int = 1):
     results = data
@@ -69,7 +77,7 @@ class MangaMobWebs(Scraper):
     self.get_information(content, results)
     if not "id" in results:
         return []
-    data_1 = await self.get(f"https://www.mangamob.com/get/chapters/?manga_id={results['id']}", rjson=True, headers=self.headers)
+    data_1 = await self.get(f"https://comivex.com/get/chapters/?manga_id={results['id']}", rjson=True, headers=self.headers)
     results['chapters'] = data_1['chapters']
     return results
   def iter_chapters(self, data, page: int = 1):
@@ -80,7 +88,7 @@ class MangaMobWebs(Scraper):
       if text and slug:
         chapters_list.append({
           "title": text.replace("-eng-li", ""),
-          "url": f"https://www.mangamob.com/chapter/en/{slug}",
+          "url": f"https://comivex.com/chapter/en/{slug}",
           "slug": slug,
           "manga_title": data['title'],
           "poster": data['poster'] if 'poster' in data else None,
@@ -96,7 +104,7 @@ class MangaMobWebs(Scraper):
   async def get_updates(self, page:int=1):
     urls = []
     while page <= 3:
-      url = f"https://www.mangamob.com/browse-comics/?results={page}&filter=Updated"
+      url = f"https://comivex.com/browse-comics/?results={page}&filter=Updated"
       content = await self.get(url, headers=self.headers)
       bs = BeautifulSoup(content, "html.parser")
       container = bs.find("div", {"class": "mls-wrap"})

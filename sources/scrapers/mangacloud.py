@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 from bs4 import BeautifulSoup
@@ -21,20 +23,14 @@ class MangaCloudWebs(Scraper):
     data = await self.post(url, rjson=True, json=payload, headers=self.headers)
     if not isinstance(data, dict):
       return []
-    entries = data.get("data")
-    if not isinstance(entries, list):
-      return []
     results = []
-    for result in entries[:8]:
-      if not isinstance(result, dict):
-        continue
+    for result in data.get("data", [])[:8]:
       title = result.get("title", "")
       manga_id = result.get("id", "")
       url = f"https://mangacloud.org/comic/{manga_id}"
-      cover = result.get("cover")
-      cover = cover if isinstance(cover, dict) else {}
+      cover = result.get("cover", {})
       cover_id = cover.get("id", "")
-      cover_fmt = str(cover.get("f", "jpeg")).lower()
+      cover_fmt = cover.get("f", "jpeg").lower()
       thumbnail = f"https://pika.mangacloud.org/{manga_id}/{cover_id}.{cover_fmt}" if cover_id else ""
       results.append({
           "title": title,
@@ -47,7 +43,7 @@ class MangaCloudWebs(Scraper):
     manga_id = results['url'].rstrip('/').split('/')[-1]
     url = f"{self.api_base}/comic/{manga_id}"
     data = await self.get(url, rjson=True, headers=self.headers)
-    if data:
+    if isinstance(data, dict):
       info = data.get("data", {})
       description = info.get("description", "No description available")
       status = info.get("status", "Unknown")
@@ -74,9 +70,9 @@ class MangaCloudWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int=1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters', []):
       return []
-    for chapters in data['chapters']:
+    for chapters in data.get('chapters', []):
       try:
         chapters_list.append({
           "title": chapters[0],
@@ -98,7 +94,7 @@ class MangaCloudWebs(Scraper):
     api_url = f"{self.api_base}/chapter/{chapter_id}"
     data = await self.get(api_url, rjson=True, headers=self.headers)
     image_urls = []
-    if data:
+    if isinstance(data, dict):
       images = data.get("data", {}).get("images", [])
       for img in images:
         image_id = img.get("id")

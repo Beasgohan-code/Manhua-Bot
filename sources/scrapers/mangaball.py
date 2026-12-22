@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -285,7 +287,7 @@ class MangaBallWebs(Scraper):
     chapters_list = []
     if 'chapters' in data:
       try:
-        for card in data['chapters']:
+        for card in data.get('chapters', []):
           chapters_list.append({
             "title": card[0],
             "url": card[1],

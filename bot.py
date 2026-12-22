@@ -1,176 +1,175 @@
-# Manhua-Bot
-# Advanced Telegram Manhua / Manga chapter tracker
-# PostgreSQL backend • Enhanced formatting • Extra sources
+"""Manhua Bot entry point: wiring Telegram, the database, the queue and the handlers."""
 
-from pyrogram import Client, idle
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from config import Config
+from __future__ import annotations
+
+import asyncio
 import logging
+import sys
+import time
 
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger(__name__)
+from wzgram import idle
+from wzgram.enums import ChatType
+from wzgram.errors import FloodWait
 
-app = Client(
-    "manhua_bot",
-    api_id=Config.API_ID,
-    api_hash=Config.API_HASH,
-    bot_token=Config.BOT_TOKEN,
-    plugins=dict(root="plugins")
-)
-sched = AsyncIOScheduler()
+import config
+from manhua import app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
+from manhua import restart as restarter
+from manhua.handlers import admin, channels, posts, search, settings, start, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
-async def main():
-    async with app:
-        log.info("Manhua-Bot started!")
-        from database.db import db
-        await db.connect()
-        await db.cleanup_indexes()
+log = logging.getLogger("bot")
 
-        async def cache_cleanup():
-            try:
-                result = await db.clear_all_cache()
-                log.info(f"[CACHE] Cleared {result.deleted_count} entries")
-            except Exception as e:
-                log.error(f"[CACHE] Cleanup error: {e}")
 
-        async def storage_cleanup():
-            import shutil
-            import os
-            import gc
-            try:
-                if os.path.exists(Config.DOWNLOAD_DIR):
-                    for filename in os.listdir(Config.DOWNLOAD_DIR):
-                        file_path = os.path.join(Config.DOWNLOAD_DIR, filename)
-                        try:
-                            if os.path.isfile(file_path) or os.path.islink(file_path):
-                                os.unlink(file_path)
-                            elif os.path.isdir(file_path):
-                                shutil.rmtree(file_path)
-                        except Exception as e:
-                            log.error(f"Failed to delete {file_path}: {e}")
-                if os.path.exists("temp"):
-                    for filename in os.listdir("temp"):
-                        file_path = os.path.join("temp", filename)
-                        try:
-                            if os.path.isdir(file_path):
-                                shutil.rmtree(file_path)
-                            else:
-                                os.unlink(file_path)
-                        except Exception:
-                            pass
-                gc.collect()
-                log.info("[STORAGE] Cleanup complete")
-            except Exception as e:
-                log.error(f"[STORAGE] Cleanup error: {e}")
+def _serve_port() -> None:
+    """Hosts like Railway or Render want something listening on $PORT: see keep_alive.py."""
+    try:
+        import keep_alive
 
-        async def memory_cleanup():
-            import gc
-            gc.collect(0)
-            gc.collect(1)
-            gc.collect(2)
-            log.info("[MEM] Memory cleanup and garbage collection complete")
+        keep_alive.keep_alive()
+    except Exception:
+        log.exception("keep-alive failed to start")
 
-        async def process_persistent_tasks():
-            try:
-                from plugins.broadcast import delete_broadcast_msgs
-                tasks = await db.get_tasks()
-                for task in tasks:
-                    if task['name'] == "broadcast_delete":
-                        await delete_broadcast_msgs(app, task['data'])
-                    await db.del_task(task['_id'])
-            except Exception as e:
-                log.error(f"[TASKS] Process error: {e}")
 
-        from plugins.chan_listen import init_listener, chan_listener, start_listener
-        init_listener(app)
-        app.add_handler(chan_listener)
-        await start_listener()
-        log.info("Channel listener ready")
+def wire(bot) -> None:
+    """Every update goes through the router, or to the channel reader."""
 
-        # Report video engine + hanime-plugin availability at boot so a
-        # missing ffmpeg/extractor shows up in logs, not mid-download.
+    @bot.on_message()
+    async def _message(client, message):
+        if message.chat.type == ChatType.CHANNEL or message.from_user is None:
+            await posts.on_post(client, message)
+            return
+        await router.on_message(client, message)
+
+    @bot.on_callback_query()
+    async def _button(client, query):
+        await router.on_button(client, query)
+
+    @bot.on_chat_member_updated()
+    async def _member(client, update):
+        await channels.on_member(client, update)
+
+    @bot.on_message_generation_stopped()
+    async def _stopped(client, stopped):
+        await search.on_stop(client, stopped)
+
+    @bot.on_inline_query()
+    async def _inline(client, iq):
+        await search.inline(client, iq)
+
+
+async def amain(bot) -> None:
+    """bot.run(coro) only runs the coroutine and does no client operations,
+    so the client has to be started here (wzgram's documented pattern).
+    The database opens at the same time as the Telegram connection."""
+    opening = asyncio.ensure_future(db.open())
+    try:
+        async with bot:
+            await opening
+            await _run(bot)
+    finally:
+        if not opening.done():
+            opening.cancel()
+
+
+async def _run(bot) -> None:
+    ui.emoji.load()
+    wire(bot)
+
+    restored = 0
+
+    async def check_emoji() -> None:
         try:
-            from services.hplugin import log_status
-            from services import vengine
-            log_status()
-            log.info(f"[VENGINE] {vengine.engine_status()}")
-        except Exception as e:
-            log.warning(f"[VENGINE] status check failed: {e}")
+            lost = await ui.emoji.verify(bot)
+            if lost:
+                log.warning("%s premium emoji IDs no longer exist; they are not used", len(lost))
+        except Exception:
+            log.exception("emoji check failed; continuing with the stored list")
 
-        # Probe the Bot API 10.3 transport (rich messages, disabled buttons,
-        # ephemeral messages). Failure is non-fatal: everything falls back
-        # to Kurigram/classic HTML.
+    async def publish() -> None:
         try:
-            from services import tgapi
+            await admin.publish_commands(bot)
+        except Exception:
+            log.exception("could not publish the command menu")
 
-            st = await tgapi.probe()
-            if st.get("ok"):
-                log.info(
-                    f"[TGAPI] Bot API ready as @{st.get('username')} "
-                    f"(aiogram {tgapi.AIOGRAM_VERSION}, API {tgapi.AIOGRAM_API})"
-                )
-            else:
-                log.warning(f"[TGAPI] Bot API unavailable: {st.get('reason')} "
-                            "— using Kurigram only")
-        except Exception as e:
-            log.warning(f"[TGAPI] probe failed: {e}")
+    # Independent Telegram calls: together instead of one after another.
+    await asyncio.gather(check_emoji(), publish())
 
-        from plugins.check.scheduler import check_job
-        from services.backup import create_db_backup
+    restored = await jobs.start(bot)
+    watch.start()
+    log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
+             engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
+    await ownerlog.startup(bot, restored)
 
-        sched.add_job(check_job, "interval", minutes=5, args=[app])
-        sched.add_job(cache_cleanup, "interval", minutes=10)
-        sched.add_job(storage_cleanup, "interval", minutes=10)
-        sched.add_job(memory_cleanup, "interval", minutes=5)
-        sched.add_job(create_db_backup, "interval", hours=24, args=[app])
-        # Restore unfinished downloads that a previous run left behind.
+    pending = restarter.take()
+    if pending:
         try:
-            from services.queue import dl_queue
+            await bot.edit_message_text(pending["chat"], pending["message_id"],
+                                        "✅ Bot restarted and is back online.")
+        except Exception:
+            await ui.send(bot, pending["chat"], ui.head("✅ Restarted") + ui.note(
+                "The bot restarted successfully and is back online."))
 
-            n = await dl_queue.restore()
-            if n:
-                log.info(f"[QUEUE] {n} task(s) restored from the database")
-        except Exception as e:
-            log.warning(f"[QUEUE] restore skipped: {e}")
-
-        async def prune_dlqueue():
-            """Keep the persisted queue table bounded."""
-            try:
-                from database.db import db
-
-                n = await db.dlq_prune(older_than_hours=24)
-                if n:
-                    log.info(f"[QUEUE] pruned {n} finished row(s)")
-            except Exception as e:
-                log.debug(f"[QUEUE] prune failed: {e}")
-
-        async def sweep_stale_queue():
-            """Recover downloads killed by a crash/restart (see services/queue)."""
-            try:
-                from services.queue import dl_queue
-
-                n = await dl_queue.fail_stale()
-                if n:
-                    log.warning(f"[QUEUE] marked {n} stale running task(s) as failed")
-            except Exception as e:
-                log.debug(f"[QUEUE] sweep failed: {e}")
-
-        sched.add_job(sweep_stale_queue, "interval", minutes=5)
-        sched.add_job(prune_dlqueue, "interval", hours=6)
-        sched.add_job(process_persistent_tasks, "interval", minutes=1)
-        sched.start()
-        log.info("Scheduler started (check: 5m, cache: 10m, storage: 10m, memory: 5m, backup: 24h)")
+    if config.UPDATE_CHANNEL:
         try:
-            await idle()
-        finally:
-            # Release the aiogram HTTP session used for native rich messages.
-            try:
-                from services import tgapi
+            await ui.send(bot, config.UPDATE_CHANNEL,
+                          ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
+                              "Manga, manhwa and manhua — search, download and follow new chapters here."),
+                          ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+        except Exception:
+            log.exception("could not announce in the update channel")
 
-                await tgapi.close()
-            except Exception:
-                pass
+    guardian = asyncio.create_task(ownerlog.watchdog(bot))
+    guard = asyncio.create_task(memguard.watch(bot))
+    await idle()
+    guardian.cancel()
+    guard.cancel()
+    log.info("shutting down…")
+    await ownerlog.offline(bot, "shutdown")
+    try:
+        await watch.stop()
+        await jobs.stop()
+        await files.close()
+    finally:
+        engine.stop()
+        await db.close()
+
+
+def _flood_sleep(exc: BaseException) -> float:
+    """How long to wait out a Telegram flood limit, plus a margin."""
+    seconds = float(getattr(exc, "value", 0) or 0)
+    return max(30.0, seconds + 10.0)
+
+
+def _run_guarded(start_once, sleep=time.sleep) -> None:
+    """Run the bot. If Telegram flood-limits the sign-in (it does when a host keeps
+    restarting the service), wait as long as it asks and try again with a fresh
+    client instead of dying — a crash-restart loop only raises the limit further."""
+    while True:
+        try:
+            start_once()
+            return
+        except FloodWait as exc:
+            wait = _flood_sleep(exc)
+            log.warning("Telegram flood limit reached while signing in; waiting %.0f seconds, "
+                        "then starting again", wait)
+            sleep(wait)
+
+
+def _start_once() -> None:
+    bot = app.make()
+    app.bot = bot
+    bot.run(amain(bot))
+
+
+def main() -> None:
+    app.setup_logging()
+    missing = config.missing()
+    if missing:
+        log.error("missing settings: %s (see .env.example)", ", ".join(missing))
+        sys.exit(1)
+    if config.PORT:  # open the port first, so hosts see the service while the bot connects
+        _serve_port()
+    _run_guarded(_start_once)
+
 
 if __name__ == "__main__":
-    import asyncio
-    asyncio.get_event_loop().run_until_complete(main())
+    main()

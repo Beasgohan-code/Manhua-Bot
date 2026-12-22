@@ -1,0 +1,22 @@
+# One-click Render blueprint: https://render.com/docs/blueprint-spec
+# Create from this file, fill the five secrets when prompted, deploy.
+# For data that survives redeploys add a PostgreSQL service and paste its
+# internal DATABASE_URL below (or set it in the dashboard afterwards);
+# without it the bot stores everything in a SQLite file on the ephemeral disk.
+services:
+  - type: web
+    name: manhua-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: DATABASE_URL
+        sync: false

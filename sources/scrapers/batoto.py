@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json, re
@@ -78,8 +80,8 @@ class BatotoWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int = 1):
     chapters_list = []
-    if data['chapters']:
-      for card in data['chapters']:
+    if data.get('chapters', []):
+      for card in data.get('chapters', []):
         chapters_list.append({
             "title":
             card[0],

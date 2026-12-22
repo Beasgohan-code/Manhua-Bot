@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -36,10 +38,18 @@ class ManhuaUSWebs(Scraper):
       cards = con.find_all(class_="row c-tabs-item__content")
       for card in cards:
         _tag = card.find(class_="tab-thumb c-image-hover")
+        link = (_tag.find("a") if _tag else None) or card.find("a")
+        href = (link.get("href") or "").strip() if link else ""
+        title_tag = card.find(class_="post-title")
+        title_link = title_tag.find("a") if title_tag else None
+        title = title_link.text.strip() if title_link else ""
+        if not href or not title:
+          continue
+        img = (_tag.find("img") if _tag else None) or card.find("img")
         data = {}
-        data['url'] = _tag.find_next("a").get("href")
-        data['poster'] = _tag.find_next("img").get("data-src")
-        data['title'] = card.find(class_="post-title").find_next("a").text.strip()
+        data['url'] = href
+        data['poster'] = (img.get("data-src") or img.get("src")) if img else None
+        data['title'] = title
         _genres = card.find(class_="post-content_item mg_genres nofloat")
         try:
           data['genres'] = ", ".join([g.text.strip() for g in _genres.find_all("a")]) if _genres else None
@@ -64,7 +74,7 @@ class ManhuaUSWebs(Scraper):
       if "genres" in results and results['genres'] not in [None, "None", ""]:
         genres_ = results.pop('genres')
       else:
-        genres_ = con.find_next(class_="genres-content")
+        genres_ = con.find_next(class_="genres-content") if con else None
         genres_ = ", ".join([g.text.strip() for g in genres_.find_all("a")]) if genres_ else "N/A"
       des = bs.find(class_="summary__content show-more").text.strip() if bs.find(class_="summary__content show-more") else "N/A"
       status_ = results.pop('status') if "status" in results and results['status'] not in [None, "None", ""] else "N/A"
@@ -80,7 +90,7 @@ class ManhuaUSWebs(Scraper):
         summary=des[:200] if des else "N/A",
         url=results['url'],
       )
-    chapters_container = bs.find(class_="listing-chapters_wrap cols-2 show-more")
+    chapters_container = bs.find(class_="listing-chapters_wrap cols-2 show-more") if bs else None
     chapters_list = []
     if chapters_container:
       cards = chapters_container.find_all("li")

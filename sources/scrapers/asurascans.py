@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -9,17 +11,17 @@ from sources.base.utils import DEAULT_MSG_FORMAT
 class AsuraScansWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://asuracomic.net/"
+    self.url = "https://asurascans.com/"
     self.bg = True
     self.sf = "as"
     self.headers = {
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-      "Host": "asuracomic.net",
+      "Host": "asurascans.com",
       "Connection": "keep-alive",
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
     }
   async def search(self, query: str = ""):
-    url = f"https://asuracomic.net/series?page=1&name={quote(query)}"
+    url = f"https://asurascans.com/series?page=1&name={quote(query)}"
     mangas = await self.get(url, headers=self.headers)
     if not mangas:
         return []
@@ -27,15 +29,25 @@ class AsuraScansWebs(Scraper):
     container = bs.find(class_="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 gap-3 p-4")
     results = []
     if container:
-      cards = container.find_all("a")
-      for card in cards:
-        data = {}
-        data['url'] = urljoin(self.url, card.get('href').strip())
-        data['poster'] = card.find_next('img').get('src').strip()
-        data['type'] = card.find_next('span').text.strip()
-        data['title'] = card.find_next('span', class_="block text-[13.3px] font-bold").text.strip()
-        data['id'] = data['url'].split("-")[-1]
-        results.append(data)
+      for card in container.find_all("a"):
+        try:
+          href = (card.get('href') or '').strip()
+          title_tag = card.find('span', class_="block text-[13.3px] font-bold")
+          title = title_tag.text.strip() if title_tag else ''
+          if not href or not title:
+            continue
+          img = card.find('img')
+          type_tag = card.find('span')
+          url = urljoin(self.url, href)
+          results.append({
+            'url': url,
+            'poster': ((img.get('data-src') or img.get('src') or '').strip() if img else ''),
+            'type': type_tag.text.strip() if type_tag else '',
+            'title': title,
+            'id': url.split("-")[-1],
+          })
+        except Exception:
+          continue
     return results
   async def get_chapters(self, data, page: int=1):
     results = data
@@ -98,7 +110,7 @@ class AsuraScansWebs(Scraper):
   async def get_updates(self, page:int=1):
     output = []
     while page <= 3:
-      url = f"https://asuracomic.net/page/{page}"
+      url = f"https://asurascans.com/page/{page}"
       results = await self.get(url, headers=self.headers)
       bs = BeautifulSoup(results, "html.parser")
       container = bs.find(class_="text-white mb-1 md:mb-5 mt-5")

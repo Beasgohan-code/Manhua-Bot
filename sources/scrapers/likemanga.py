@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -81,9 +83,9 @@ class LikeMangaWebs(Scraper):
     return results
   def iter_chapters(self, data, page: int=1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters', []):
       return []
-    for chapters in data['chapters']:
+    for chapters in data.get('chapters', []):
       try:
         chapters_list.append({
           "title": chapters[0],

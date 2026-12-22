@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 import json
@@ -30,17 +32,10 @@ class ManhuaplusWebs(Scraper):
     }
     mangas = await self.post(url, params=params, rjson=True, headers=self.headers)
     results = []
-    if isinstance(mangas, dict) and isinstance(mangas.get("list"), list):
+    if mangas and "list" in mangas:
       for card in mangas['list']:
-        if not isinstance(card, dict):
-          continue
-        # "name"/"cover" are not guaranteed; urljoin() rejects non-str.
-        title = card.pop("name", None) or card.get("title")
-        if not title:
-          continue
-        card['title'] = title
-        cover = card.pop("cover", None)
-        card['poster'] = urljoin(self.url, cover) if isinstance(cover, str) else ''
+        card['title'] = card.pop("name")
+        card['poster'] = urljoin(self.url, card.pop("cover"))
         results.append(card)
     return results
   async def get_chapters(self, data, page: int=1):

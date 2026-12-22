@@ -1,3 +1,5 @@
+# If you find any bugs, please let us know in the channel updates.
+# You can 'git pull' to stay updated with the latest changes.
 
 from sources.base.scraper import Scraper
 from bs4 import BeautifulSoup
@@ -8,7 +10,7 @@ import re, json
 class AllMangaWebs(Scraper):
   def __init__(self):
     super().__init__()
-    self.url = "https://allmanga.to/"
+    self.url = "https://mkissa.to/"
     self.api_url = "https://api.allanime.day/api"
     self.sf = "alm"
     self.headers = {
@@ -17,8 +19,8 @@ class AllMangaWebs(Scraper):
         'Accept': 'application/json',
         'Accept-Language': 'en-US,en;q=0.9',
         'access-control-allow-origin': '*',
-        'Origin': 'https://allanime.to',
-        'Referer': 'https://allanime.to/',
+        'Origin': 'https://mkissa.to',
+        'Referer': 'https://mkissa.to/',
         'sec-ch-ua': '"Not_A Brand";v="99", "Google Chrome";v="109", "Chromium";v="109"',
         'sec-ch-ua-mobile': '?1',
         'sec-ch-ua-platform': '"Android"',
@@ -68,7 +70,7 @@ class AllMangaWebs(Scraper):
       for result in edges:
         title = result.get("englishName") or result.get("name") or ""
         manga_id = result.get("_id")
-        url = f"https://allmanga.to/manga/{manga_id}"
+        url = f"https://mkissa.to/manga/{manga_id}"
         thumbnail = result.get("thumbnail", "")
         if thumbnail and not thumbnail.startswith("http"):
             thumbnail = "https://wp.youtube-anime.com/aln.youtube-anime.com/" + thumbnail
@@ -205,7 +207,7 @@ class AllMangaWebs(Scraper):
       for number in chapters_detail:
         results['chapters'].append((
             f"Chapter {number}",
-            f"https://allmanga.to/read/{manga_id}/chapter-{number}-sub"
+            f"https://mkissa.to/read/{manga_id}/chapter-{number}-sub"
         ))
     except Exception as e:
       logger.exception(f"AllManga Error: {e}")
@@ -213,7 +215,7 @@ class AllMangaWebs(Scraper):
       return results
   def iter_chapters(self, data, page: int = 1):
     chapters_list = []
-    if not data['chapters']:
+    if not data.get('chapters'):
       return []
     for chapters in data['chapters']:
       try:

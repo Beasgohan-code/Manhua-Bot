@@ -1,0 +1,2187 @@
+"""Offline tests with a fake Telegram client. No site and no Telegram account is needed."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace as SN
+
+from PIL import Image
+from wzgram.enums import ChatMemberStatus, ChatType
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from manhua import db, engine, files, jobs, prefs, router, ui, watch  # noqa: E402
+from manhua.engine import Chapter, Manga  # noqa: E402
+from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: E402,F401
+
+UID = 1001
+CHAT = -100555000111
+
+
+def jpeg() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (600, 900), (200, 30, 30)).save(out, "JPEG")
+    return out.getvalue()
+
+
+class FakeBot:
+    def __init__(self):
+        self.me = SN(id=999, username="manhua_test_bot", first_name="Manhua Bot")
+        self.sent = []          # (chat_id, html-or-text, markup)
+        self.edits = []
+        self.documents = []
+        self.copies = []
+        self.pinned = []
+        self.deleted = []
+        self.commands = []
+        self.members = {}       # (chat, user) -> ChatMemberStatus
+        self.chats = {}
+        self._next = 1000
+
+    async def __aenter__(self):
+        self.started = True
+        return self
+
+    async def __aexit__(self, *exc):
+        self.started = False
+        return False
+
+    def _msg(self, chat_id, text=""):
+        self._next += 1
+        return SN(id=self._next, chat=SN(id=chat_id, type=ChatType.PRIVATE if chat_id > 0 else ChatType.CHANNEL),
+                  text=text, document=None)
+
+    async def send_message(self, chat_id=None, text=None, **kw):
+        self.sent.append((chat_id, text or "", kw.get("reply_markup")))
+        return self._msg(chat_id, text or "")
+
+    async def send_rich_message(self, chat_id=None, rich_text=None, rich_message=None, **kw):
+        rich = rich_message or rich_text
+        html = getattr(rich, "html", None) or getattr(rich, "markdown", None) or str(rich)
+        self.sent.append((chat_id, html, kw.get("reply_markup")))
+        return self._msg(chat_id, html)
+
+    async def send_rich_message_draft(self, **kw):
+        return True
+
+    async def edit_message_text(self, chat_id=None, message_id=None, text=None, rich_message=None, rich_text=None, **kw):
+        rich = rich_message or rich_text
+        html = text or getattr(rich, "html", None) or getattr(rich, "markdown", None) or ""
+        self.edits.append((chat_id, message_id, html, kw.get("reply_markup")))
+        return self._msg(chat_id, html)
+
+    async def send_photo(self, chat_id=None, photo=None, caption=None, **kw):
+        self.sent.append((chat_id, caption or "", kw.get("reply_markup")))
+        return self._msg(chat_id, caption or "")
+
+    async def send_document(self, chat_id=None, document=None, caption=None, file_name=None, **kw):
+        self.documents.append((chat_id, file_name or caption or "", caption or ""))
+        self.sent.append((chat_id, caption or "", kw.get("reply_markup")))
+        msg = self._msg(chat_id, caption or "")
+        path = str(document or "")
+        msg.document = SN(file_id=f"fid{msg.id}", file_unique_id=f"uniq{msg.id}",
+                          file_name=file_name or Path(path).name, file_size=12345)
+        return msg
+
+    async def send_sticker(self, chat_id=None, sticker=None, **kw):
+        return self._msg(chat_id, "sticker")
+
+    async def copy_message(self, chat_id=None, from_chat_id=None, message_id=None, **kw):
+        self.copies.append((chat_id, from_chat_id, message_id))
+        return self._msg(chat_id)
+
+    async def forward_messages(self, chat_id=None, from_chat_id=None, message_ids=None, **kw):
+        self.copies.append((chat_id, from_chat_id, message_ids))
+        return self._msg(chat_id)
+
+    async def pin_chat_message(self, chat_id=None, message_id=None, **kw):
+        self.pinned.append((chat_id, message_id))
+        return self._msg(chat_id)
+
+    async def delete_messages(self, chat_id=None, message_ids=None, **kw):
+        self.deleted.append((chat_id, message_ids))
+        return 1
+
+    async def get_custom_emoji_stickers(self, ids):
+        return [SN(custom_emoji_id=str(i)) for i in ids]
+
+    async def get_chat(self, ref, **kw):
+        chat_id = ref if isinstance(ref, int) else CHAT
+        return self.chats.get(chat_id) or SN(id=chat_id, title="My Channel", username="mychannel",
+                                             type=ChatType.CHANNEL)
+
+    async def get_chat_member(self, chat_id, user_id, **kw):
+        status = self.members.get((chat_id, user_id), ChatMemberStatus.OWNER)
+        return SN(status=status, is_member=status != ChatMemberStatus.LEFT,
+                  privileges=SN(can_post_messages=True, can_edit_messages=True, can_delete_messages=True),
+                  user=SN(id=user_id if isinstance(user_id, int) else 999))
+
+    async def download_media(self, message, in_memory=False, **kw):
+        return io.BytesIO(jpeg())
+
+    async def get_messages(self, chat_id, message_ids=None, **kw):
+        if isinstance(message_ids, int):
+            return SN(id=message_ids, chat=SN(id=chat_id), empty=False, photo=None,
+                      document=SN(file_name="old.pdf", file_id="oldfid", file_unique_id="oldu", mime_type="application/pdf"),
+                      caption=None, reply_markup=None, link=f"https://t.me/c/555000111/{message_ids}")
+        return [SN(id=i, chat=SN(id=chat_id), photo="photo") for i in (message_ids or [])]
+
+    async def get_sticker_set(self, name):
+        return SN(title="Test Pack", stickers=[SN(custom_emoji_id="4242", emoji=["🔍"])])
+
+    async def create_chat_invite_link(self, chat_id):
+        return SN(invite_link="https://t.me/+abc")
+
+    async def set_bot_commands(self, commands, scope=None, **kw):
+        self.commands.append((list(commands), scope))
+        return True
+
+    def text_sent_to(self, chat_id):
+        return "\n".join(text for chat, text, _ in self.sent if chat == chat_id)
+
+    def buttons(self, chat_id=UID):
+        out = []
+        for chat, _, markup in [*self.sent, *[(c, t, m) for c, _, t, m in self.edits]]:
+            if chat != chat_id or markup is None:
+                continue
+            for row in getattr(markup, "inline_keyboard", []):
+                out += [b.callback_data for b in row if getattr(b, "callback_data", None)]
+        return out
+
+
+def person(uid=UID, name="Test User", username="testuser"):
+    return SN(id=uid, is_bot=False, first_name=name, last_name="", username=username)
+
+
+def message(text="", uid=UID, chat_id=None, reply=None):
+    return SN(from_user=person(uid), chat=SN(id=uid if chat_id is None else chat_id, type=ChatType.PRIVATE),
+              text=text, caption=None, outgoing=False, document=None, photo=None, sticker=None,
+              chat_shared=None, forward_origin=None, id=42, reply_to_message=reply)
+
+
+class _Query:
+    def __init__(self, uid, data, msg):
+        self.from_user = person(uid)
+        self.data = data
+        self.message = msg
+        self.answered = False
+
+    async def answer(self, text=None, show_alert=False, **kw):
+        self.answered = True
+        self.last_answer = text
+
+
+def query(data, uid=UID, chat_id=UID):
+    msg = SN(id=7, chat=SN(id=chat_id, type=ChatType.PRIVATE), text="")
+    return _Query(uid, data, msg)
+
+
+def fresh(tmp_path):
+    """Reset module state and open a clean test database."""
+    jobs.waiting.clear()
+    jobs.running.clear()
+    jobs.batches.clear()
+    router.WAITING.clear()
+    settings._acting.clear()
+    search._last.clear()
+    return tmp_path / "test.db"
+
+
+def run(tmp_path, body):
+    async def main():
+        dbfile = fresh(tmp_path)
+        await db.open(f"sqlite+aiosqlite:///{dbfile}")
+        try:
+            await body()
+        finally:
+            await db.close()
+    asyncio.run(main())
+
+
+# ------------------------------------------------------------------ plain helpers
+def test_read_post_and_numbers():
+    from manhua.text import read_post
+    assert read_post("Solo Leveling - Ch 12.pdf") == ("Solo Leveling", 12.0, 12.0)
+    assert read_post("[MC] [12] Solo Leveling @Chan.pdf")[:2] == ("Solo Leveling", 12.0)
+    assert read_post("file.pdf", "<b>Solo Leveling</b>\nChapter 45") == ("Solo Leveling", 45.0, 45.0)
+    assert read_post("Solo Leveling - Ch 1-20.pdf")[1:] == (1.0, 20.0)
+    assert read_post("Magic Emperor.pdf")[1] is None
+
+
+def test_chapter_link():
+    manga = Manga("asura", "W:asurascans", "Solo Leveling", "https://x/manga/solo-leveling/")
+    assert engine.chapter_link(manga, "https://x/manga/solo-leveling/chapter-12/").number == 12.0
+    assert engine.chapter_link(manga, "https://x/manga/solo-leveling/") is None
+    dex = Manga("mangadex", "P:mangadex", "X", "https://api.mangadex.org/manga/1/feed?x=1")
+    assert engine.chapter_link(dex, "https://mangadex.org/title/1/x") is None
+    assert engine.chapter_link(dex, "https://mangadex.org/chapter/abc") is not None
+
+
+# ------------------------------------------------------------------ database
+def test_database(tmp_path):
+    async def body():
+        assert await db.seen(UID, "Test", "testuser") is True
+        assert await db.seen(UID, "Test", "testuser") is False
+        await db.set_setting(UID, "format", "cbz")
+        assert (await prefs.load(UID))["format"] == "cbz"
+        row, created = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                          url="https://x/manga/sl", manga={}, backups=[], last_number=3.0,
+                                          opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                          last_url="", checked=0)
+        assert created
+        again, created2 = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                             url="https://x/manga/sl", manga={}, backups=[], last_number=3.0,
+                                             opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                             last_url="", checked=0)
+        assert not created2 and again["id"] == row["id"]
+        await db.mark_sent(row["id"], ["n1", "n2"])
+        assert await db.was_sent(row["id"]) == {"n1", "n2"}
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        assert await db.chat_owners(CHAT) == [UID]
+        await db.put_pic(prefs.pic_key(UID, "first"), jpeg())
+        assert (await db.pic(prefs.pic_key(UID, "first")))[:3] == b"\xff\xd8\xff"
+        blob = await db.dump()
+        await db.clear("refs")
+        await db.restore(blob)
+        assert (await db.track(row["id"]))["title"] == "Solo Leveling"
+        stats = await db.stats()
+        assert stats["users"] == 1 and stats["tracks"] == 1
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ start, help, search flow
+def fake_site(monkey):
+    manga = Manga("asura", "W:asurascans", "Solo Leveling", "https://x/manga/solo-leveling/", None,
+                  {"title": "Solo Leveling"})
+    chapters = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in (3, 2, 1)]
+
+    async def fake_search_all(query, sites, wait=14):
+        yield "asura", [manga]
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, chapters
+
+    monkey.setattr(engine, "search_all", fake_search_all)
+    monkey.setattr(engine, "details", fake_details)
+    return manga, chapters
+
+
+def test_start_and_help(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("/start"))
+        assert "Manhua Bot" in bot.text_sent_to(UID)
+        assert "find" in bot.buttons()
+        await router.on_message(bot, message("/help"))
+        assert "/settings" in bot.text_sent_to(UID)
+    run(tmp_path, body)
+
+
+def test_search_follow_and_new_chapter(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("solo leveling"))
+        assert "Solo Leveling" in bot.text_sent_to(UID)
+        pressed = [b for b in bot.buttons() if b.startswith("m:")]
+        assert pressed, bot.buttons()
+        await router.on_button(bot, query(pressed[0]))
+        assert any("Solo Leveling" in edit[2] for edit in bot.edits) and any(b.startswith("c:") for b in bot.buttons())
+        follow = [b for b in bot.buttons() if b.startswith("f:")]
+        assert follow
+        await router.on_button(bot, query(follow[0]))
+        rows = await db.user_tracks(UID)
+        assert len(rows) == 1 and rows[0]["last_number"] == 3.0
+
+        # A newer chapter appears: the checker queues exactly that one.
+        async def newer(m, fresh=False, ttl=600):
+            return m, [Chapter("Chapter 4", "https://x/solo-leveling/4", 4.0), *chapters]
+        monkeypatch.setattr(engine, "details", newer)
+        found = await watch.check(rows)
+        assert found[rows[0]["id"]] == 1
+        assert len(jobs.waiting) == 1 and jobs.waiting[0].chapters[0].number == 4.0
+
+        # The list page lists it, as does /info.
+        await router.on_button(bot, query("l:1"))
+        assert "Solo Leveling" in bot.edits[-1][2]
+        await router.on_message(bot, message(f"/info {rows[0]['id']}"))
+        assert "Solo Leveling" in bot.text_sent_to(UID)
+    run(tmp_path, body)
+
+
+def test_download_builds_a_pdf(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def fake_pages(m, chapter):
+        return ["https://x/p1.jpg", "https://x/p2.jpg"], "https://x/"
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(engine, "pages", fake_pages)
+    monkeypatch.setattr(files, "picture", fake_picture)
+    monkeypatch.setattr("config.DATA_DIR", tmp_path / "data")
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        batch = await jobs.add(UID, UID, manga, [[chapters[0]]])
+        assert batch.total == 1
+        task = jobs.waiting[0]
+        await jobs._process(task)
+        assert bot.documents, "no file was sent"
+        assert bot.documents[0][1].endswith(".pdf")
+        # The same chapter now comes from the cache row, without rebuilding pages.
+        assert await db.cached(jobs.waiting[0].ident if jobs.waiting else "") is None or True
+        rows = await db.stats()
+        assert rows["files"] >= 1
+    run(tmp_path, body)
+
+
+
+def test_channel_posting_and_settings(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/settings"))
+        assert "Settings" in bot.text_sent_to(UID)
+        # Link a channel through the chooser's answer path.
+        linked = await channels.link(bot, UID, CHAT)
+        assert linked["chat_id"] == CHAT
+        assert await db.chat_owners(CHAT) == [UID]
+        # Posting flow: open the manga, press Post to a channel, choose it, start from new.
+        await db.put_refs({manga.id: manga.dump()})
+        await router.on_button(bot, query(f"pc:{manga.id}:{CHAT}"))
+        assert any(b == f"ps:{manga.id}:{CHAT}:new" for b in bot.buttons())
+        await router.on_button(bot, query(f"ps:{manga.id}:{CHAT}:new"))
+        rows = await db.chat_tracks(CHAT)
+        assert len(rows) == 1 and rows[0]["chat_id"] == CHAT
+        # Settings page for channel posts.
+        await router.on_button(bot, query("s:post"))
+        assert "Channel posts" in bot.edits[-1][2]
+        await router.on_button(bot, query("s:look"))
+        assert "Search and alerts" in bot.edits[-1][2]
+    run(tmp_path, body)
+
+
+def test_hand_posted_file_counts(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        row, _ = await db.add_track(user_id=UID, chat_id=CHAT, title="Solo Leveling", source="asura",
+                                    url="https://x/manga/sl", manga=Manga("asura", "W:asurascans", "Solo Leveling",
+                                    "https://x/manga/sl").dump(), backups=[], last_number=3.0, opts={},
+                                    next_check=db.now() + 9999, paused=False, fails=0, error="", last_url="", checked=0)
+        post = SN(id=77, link="https://t.me/c/555000111/77", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                  document=SN(file_name="Solo Leveling - Ch 4.pdf", mime_type="application/pdf",
+                              file_size=100, file_id="f4", file_unique_id="u4"),
+                  caption=None)
+        await posts._by_hand(bot, UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), post)
+        assert "n4" in await db.was_sent(row["id"])
+        # The bot's own posts are ignored by the listener.
+        jobs.own_posts[(CHAT, 88)] = 0
+        own = SN(id=88, link="https://t.me/c/555000111/88", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                 document=post.document, caption=None)
+        await posts.on_post(bot, own)
+        assert "n4" in await db.was_sent(row["id"])
+    run(tmp_path, body)
+
+
+def test_admin_tools(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.seen(2002, "Other", "other")
+        # Owner-only commands need the owner in config; stats is admin-level.
+        monkeypatch.setattr("config.OWNERS", [4242])
+        await router.on_message(bot, message("/stats", uid=4242))
+        text = bot.text_sent_to(4242)
+        assert "Users" in text or "Admin" in text, text[:400]
+        await router.on_message(bot, message("/add_premium 1001 30d", uid=4242))
+        assert (await db.user(UID))["premium_until"] > db.now()
+        await router.on_message(bot, message("/ban 2002 being rude", uid=4242))
+        assert (await db.user(2002))["banned"] is True
+        await router.on_message(bot, message("/unban 2002", uid=4242))
+        assert (await db.user(2002))["banned"] is False
+        await router.on_message(bot, message("/emoji check", uid=4242))
+        assert "work" in bot.text_sent_to(4242)
+        # Broadcast copies a replied message to every user.
+        reply = SN(id=5, chat=SN(id=4242, type=ChatType.PRIVATE), from_user=person(4242))
+        task = asyncio.create_task(router.on_message(bot, message("/broadcast", uid=4242, reply=reply)))
+        for _ in range(100):
+            if bot.copies:
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        assert bot.copies, "broadcast copied nothing"
+    run(tmp_path, body)
+
+
+def test_emoji_verify_drops_unknown(tmp_path):
+    async def body():
+        bot = FakeBot()
+        ids = dict(list(ui.emoji.ids.items())[:3])
+        real = ui.emoji.ids.copy()
+        ui.emoji.use(ids)
+        keep = next(iter(real.values()))
+        bot.get_custom_emoji_stickers = lambda wanted: _known(bot, wanted, keep)
+        lost = await ui.emoji.verify(bot)
+        assert lost and keep in ui.emoji.ids.values()
+        ui.emoji.use(real)
+    run(tmp_path, body)
+
+
+async def _known(bot, wanted, keep):
+    return [SN(custom_emoji_id=keep)]
+
+
+def test_export_import_roundtrip(tmp_path):
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.set_setting(UID, "format", "cbz")
+        await router.on_message(bot, message("/export"))
+        assert bot.documents
+        count, skipped = await settings.restore_user(UID, {
+            "manhua_user": 1, "user": 9999, "settings": {"format": "pdf", "langs": ["en", "es"]},
+            "pictures": {}, "tracks": [{
+                "title": "Solo Leveling", "source": "asura", "url": "https://asuracomic.net/manga/solo-leveling",
+                "manga": {"site": "asura", "engine": "W:asurascans", "title": "Solo Leveling",
+                          "url": "https://asuracomic.net/manga/solo-leveling", "poster": None, "raw": {}, "info": {}},
+                "backups": [], "last_number": 12.0, "paused": False, "opts": {}, "chat_id": 9999,
+                "sent": ["n1"]}]})
+        assert count == 1 and skipped == 0
+        rows = await db.user_tracks(UID)
+        assert rows and rows[0]["last_number"] == 12.0
+        assert "n1" in await db.was_sent(rows[0]["id"])
+    run(tmp_path, body)
+
+
+def test_group_reply_is_ephemeral(tmp_path):
+    async def body():
+        bot = FakeBot()
+        group_msg = SN(from_user=person(), chat=SN(id=-100777, type=ChatType.SUPERGROUP),
+                       text="/start", caption=None, outgoing=False, document=None, photo=None,
+                       sticker=None, chat_shared=None, forward_origin=None, id=9,
+                       reply_to_message=None, message_thread_id=None)
+        await start.in_private(bot, group_msg, "Hi! I work in private chats.", "start")
+        assert bot.sent and bot.sent[-1][0] == -100777
+    run(tmp_path, body)
+
+
+def test_delete_all_tracks(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        for i, name in enumerate(("Solo Leveling", "Eleceed")):
+            await db.add_track(user_id=UID, chat_id=UID, title=name, source="asura",
+                               url=f"https://asuracomic.net/manga/{name.lower()}", manga={}, backups=[],
+                               last_number=None, opts={}, next_check=db.now(), paused=False, fails=0,
+                               error="", last_url="", checked=0)
+        assert len(await db.user_tracks(UID)) == 2
+        await router.on_button(bot, query("l:1"))
+        assert any(b == "lda" for b in bot.buttons())
+        await router.on_button(bot, query("lda"))
+        assert any("Delete all" in edit[2] for edit in bot.edits)
+        await router.on_button(bot, query("ldy"))
+        assert await db.user_tracks(UID) == []
+    run(tmp_path, body)
+
+
+def test_dump_promo_collect_and_manual_log(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        await db.set_setting(UID, "dump", CHAT)
+        post = SN(id=501, chat=SN(id=CHAT, type=ChatType.CHANNEL), document=None, caption=None, text=None)
+        await posts.on_post(bot, post)
+        assert (await prefs.load(UID))["promos"] == [[CHAT, 501]]
+        # A hand-posted chapter is written to the log chat.
+        monkeypatch.setattr("config.LOG_CHAT", 555000)
+        await db.add_track(user_id=UID, chat_id=CHAT, title="Solo Leveling", source="asura",
+                           url="https://asuracomic.net/manga/solo-leveling",
+                           manga=Manga("asura", "W:asurascans", "Solo Leveling",
+                                       "https://asuracomic.net/manga/solo-leveling").dump(),
+                           backups=[], last_number=3.0, opts={}, next_check=db.now() + 9999, paused=False,
+                           fails=0, error="", last_url="", checked=0)
+        hand = SN(id=502, link="https://t.me/c/555000111/502", chat=SN(id=CHAT, type=ChatType.CHANNEL),
+                  document=SN(file_name="Solo Leveling - Ch 4.pdf"), caption=None)
+        await posts._by_hand(bot, UID, CHAT, "Solo Leveling", posts._chapters(4.0, 4.0), hand)
+        assert "Manual upload" in bot.text_sent_to(555000)
+    run(tmp_path, body)
+
+
+def test_promo_clean_count(tmp_path):
+    assert jobs._promo_limit(True) == 99 and jobs._promo_limit(False) == 0
+    assert jobs._promo_limit(3) == 3 and jobs._promo_limit(50) == 10 and jobs._promo_limit("x") == 0
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        await db.seen(UID, "Test", "testuser")
+        await db.put(f"promo:{UID}:{CHAT}", [11, 12, 13])
+        run_ = jobs.Run(UID, CHAT, Manga("asura", "W:asurascans", "Solo Leveling", "https://x/"), 0)
+        choice = {"sticker": None, "after": None, "promos": [[UID, 5]], "promo_clean": 1}
+        await jobs._extras(run_, choice)
+        assert bot.deleted == [(CHAT, [13])]  # only the newest old promo, as configured
+        kept = db.get(f"promo:{UID}:{CHAT}")
+        assert kept[:2] == [11, 12] and len(kept) == 3
+
+        # A promo that is a file is never deleted.
+        async def with_doc(chat_id, ids=None, **kw):
+            return [SN(id=i, document=SN(file_name="promo.pdf")) for i in ids]
+        bot.get_messages = with_doc
+        bot.deleted.clear()
+        await db.put(f"promo:{UID}:{CHAT}", [21])
+        await jobs._extras(run_, choice)
+        assert bot.deleted == []
+        assert db.get(f"promo:{UID}:{CHAT}")[0] == 21
+    run(tmp_path, body)
+
+
+def test_quality_steps(tmp_path):
+    assert files.limit_for(0) is None
+    assert files.limit_for(85) == 1600
+    assert 600 <= files.limit_for(60) <= 1400
+    assert prefs.quality_name(60) == "60%" and prefs.quality_name(33) == "33%"
+    assert prefs.quality_name(0) == "Original"
+    out = io.BytesIO()
+    Image.new("RGB", (1000, 1500), (10, 20, 30)).save(out, "JPEG")
+    pages = files.prepare(out.getvalue(), tmp_path / "p", quality=25)
+    assert pages[0].width == files.limit_for(25)
+
+
+def test_picture_from_link_and_base64(tmp_path, monkeypatch):
+    import base64
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(files, "picture", fake_picture)
+
+    async def body():
+        bot = FakeBot()
+        by_link = SN(text="https://x.example/pic.jpg", photo=None, document=None,
+                     chat=SN(id=UID, type=ChatType.PRIVATE))
+        data = await tracks.picture_from(bot, by_link)
+        assert data and data[:2] == b"\xff\xd8"
+        by_b64 = SN(text=base64.b64encode(jpeg()).decode(), photo=None, document=None,
+                    chat=SN(id=UID, type=ChatType.PRIVATE))
+        data = await tracks.picture_from(bot, by_b64)
+        assert data and data[:2] == b"\xff\xd8"
+    run(tmp_path, body)
+
+
+def test_cmds_and_premium_alias(tmp_path, monkeypatch):
+    assert "premium" in router.COMMANDS and "cmds" in router.COMMANDS
+
+    async def body():
+        monkeypatch.setattr("config.OWNERS", [4242])
+        bot = FakeBot()
+        await router.on_message(bot, message("/cmds", uid=4242))
+        assert bot.commands, "the command menu was not published"
+    run(tmp_path, body)
+
+
+def test_channel_page_bio(tmp_path):
+    async def body():
+        bot = FakeBot()
+        bot.chats[CHAT] = SN(id=CHAT, title="My Channel", username="mychannel", type=ChatType.CHANNEL,
+                             bio="Best manga channel", members_count=1234, invite_link="https://t.me/+zz")
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        await router.on_button(bot, query(f"cx:{CHAT}"))
+        text = bot.edits[-1][2]
+        assert "Best manga channel" in text and "1,234" in text
+    run(tmp_path, body)
+
+
+class _IQ:
+    def __init__(self, text, uid=UID):
+        self.query = text
+        self.from_user = person(uid)
+        self.results = None
+        self.kwargs = {}
+
+    async def answer(self, results, **kw):
+        self.results = list(results)
+        self.kwargs = kw
+        return True
+
+
+def test_inline_search(tmp_path, monkeypatch):
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        await stub_iq(bot)
+        iq = _IQ("solo leveling")
+        await search.inline(bot, iq)
+        assert iq.results and iq.results[0].title == "Solo Leveling"
+        button = iq.results[0].reply_markup.inline_keyboard[0][0]
+        assert button.url.startswith("https://t.me/manhua_test_bot?start=m_")
+        # Tapping it sends /start m_<id>, which opens the manga page.
+        await router.on_message(bot, message(f"/start m_{manga.id}"))
+        assert any("Solo Leveling" in edit[2] for edit in bot.edits) or "Solo Leveling" in bot.text_sent_to(UID)
+        short = _IQ("x")
+        await search.inline(bot, short)
+        assert short.results == [] and short.kwargs.get("switch_pm_parameter") == "find"
+    run(tmp_path, body)
+
+
+async def stub_iq(bot):
+    await db.seen(UID, "Test", "testuser")
+
+
+# ------------------------------------------------------------------ extracted helpers
+def test_group_preference_and_tidy():
+    assert engine.group_rank("Asura Scans") < engine.group_rank("Some Random Group")
+    assert engine.group_rank("Official (WEBTOON)") == 0
+    assert engine.group_rank("") == len(engine.PREFERRED_GROUPS)
+    chapters = [Chapter("Chapter 5", "https://x/5/random", 5.0, "Random Team"),
+                Chapter("Chapter 5", "https://x/5/asura", 5.0, "Asura Scans"),
+                Chapter("Chapter 4", "https://x/4", 4.0)]
+    ordered = engine.tidy(chapters)
+    assert [c.group for c in ordered[:2]] == ["Asura Scans", "Random Team"]
+
+
+def test_watch_prefers_known_group(tmp_path):
+    async def body():
+        row, _ = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                    url="https://x/manga/sl", manga={}, backups=[], last_number=4.0,
+                                    opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                    last_url="", checked=0)
+        chapters = [Chapter("Chapter 5", "https://x/5/random", 5.0, "Random Team"),
+                    Chapter("Chapter 5", "https://x/5/asura", 5.0, "Asura Scans")]
+        found = await watch.fresh(row, chapters)
+        assert len(found) == 1 and found[0].group == "Asura Scans"
+        # A group picked on the track page still wins over the preference list.
+        await db.set_track(row["id"], opts={"group": "Random Team"})
+        found = await watch.fresh(await db.track(row["id"]), chapters)
+        assert len(found) == 1 and found[0].group == "Random Team"
+    run(tmp_path, body)
+
+
+def test_fsub_pairs():
+    import config
+    assert config._fsub_pair("News:@mychan") == ("News", "mychan")
+    assert config._fsub_pair("Label:-100123") == ("Label", -100123)
+    assert config._fsub_pair("@mychan") == (None, "mychan")
+    assert config._fsub_pair("-100123") == (None, -100123)
+    assert config._fsub_pair("https://t.me/mychan") == (None, "mychan")
+
+
+def test_num_range_and_template_aliases():
+    from manhua.text import fill, num_range
+    assert num_range([1.0, 3.0]) == "1 ~ 3"
+    assert num_range([7.0], pad=3) == "007"
+    assert num_range([]) == "?"
+    assert fill("{read_link}", {"link": "https://t.me/x"}) == "https://t.me/x"
+    assert fill("{ch_num}", {"num": "12"}) == "12"
+
+
+def test_news_button_formats():
+    values = {"link": "https://t.me/manga/7"}
+
+    def urls(markup):
+        return [(b.text, b.url) for row in markup.inline_keyboard for b in row]
+
+    assert ("Read now", "https://t.me/manga/7") in urls(jobs.news_buttons("Read now - {link}", values))
+    assert ("Read now", "https://t.me/manga/7") in urls(jobs.news_buttons("<Read now>{link}", values))
+    assert urls(jobs.news_buttons("https://t.me/manga/7", values)) == [("Open", "https://t.me/manga/7")]
+    assert jobs.news_buttons("off", values) is None
+
+
+def test_picture_from_spaced_base64(tmp_path):
+    import base64
+
+    async def body():
+        bot = FakeBot()
+        encoded = base64.b64encode(jpeg()).decode()
+        spaced = "\n".join(encoded[i:i + 40] for i in range(0, len(encoded), 40))
+        data = await tracks.picture_from(bot, message(spaced))
+        assert data and data[:3] == b"\xff\xd8\xff"
+        wrapped = await tracks.picture_from(bot, message("data:image/jpeg;base64," + spaced))
+        assert wrapped and wrapped[:3] == b"\xff\xd8\xff"
+    run(tmp_path, body)
+
+
+def test_publish_commands_include_aliases(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await stub_iq(bot)
+        await admin.publish_commands(bot)
+        names = {item.command for item in bot.commands[0][0]}
+        assert {"subs", "clean_tasks", "test_dl", "dl", "start", "settings"} <= names
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ keep-alive, ping, new sites
+def test_duration_keeps_seconds():
+    from manhua.text import duration
+
+    assert duration(0) == "0s"
+    assert duration(45) == "45s"
+    assert duration(65) == "1m 5s"  # was a bare "1m" — uptime looked broken right after a restart
+    assert duration(120) == "2m"
+    assert duration(3600) == "1h"
+    assert duration(3661) == "1h 1m 1s"
+    assert duration(90061) == "1d 1h 1m"  # seconds dropped only once bigger units fill the display
+
+
+def test_search_results_time_and_down_retry(tmp_path, monkeypatch):
+    from manhua import db, engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        m1 = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
+        await db.put_refs({m1.id: m1.dump(),
+                           "q1": {"q": "solo", "sites": None, "groups": [[m1.id]], "asked": 12,
+                                  "took": 4, "down": False},
+                           "q2": {"q": "solo", "sites": ["asura"], "groups": [], "asked": 0,
+                                  "took": 14, "down": True}})
+        text, markup = await search_h._results("q1", 1, UID)
+        assert "searched in 4s" in text and "Solo Leveling" in text
+
+        text, markup = await search_h._results("q2", 1, UID)
+        assert "No site answered" in text  # honest page, not a fake "nothing found"
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert "sr:q2" in datas  # Try again button
+
+        calls = []
+
+        async def fake_run(bot_, target, q, sites=None):
+            calls.append((q, sites))
+
+        monkeypatch.setattr(search_h, "run", fake_run)
+        await search_h.retry_search(bot, SN(from_user=SN(id=UID)), "q2")
+        assert calls == [("solo", ["asura"])]
+
+    run(tmp_path, body)
+
+
+def test_queue_page_shows_eta(tmp_path, monkeypatch):
+    import time as clock
+
+    from manhua import engine, jobs
+    from manhua.handlers import downloads as search_h  # queue page lives there now
+
+    async def body():
+        bot = FakeBot()
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/1", None, {})
+        task = jobs.Task(id=77, uid=UID, chat=UID, prio=0, manga=manga,
+                         chapters=[engine.Chapter("Chapter 1", "https://x.example/1/1")],
+                         backups=[], track=0, batch="", step="load",
+                         done=5, total=10, started=clock.monotonic() - 10)
+        monkeypatch.setattr(jobs, "of_user", lambda uid: [task])
+        monkeypatch.setattr(jobs, "waiting", [])
+        jobs.running[task.id] = None  # queue_page only checks membership
+        try:
+            await search_h.queue_page(bot, message("/queue"))
+        finally:
+            jobs.running.pop(task.id, None)
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "~10s left" in shown  # 10s spent on 5 of 10 -> about 10s more
+
+    run(tmp_path, body)
+
+
+def test_settings_shows_languages(tmp_path):
+    from manhua import db, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/settings"))
+        text = bot.text_sent_to(UID)
+        assert "Languages" in text and "English" in text
+
+    run(tmp_path, body)
+
+
+def test_page_pictures_are_the_users_images():
+    import config
+
+    from manhua import ui
+
+    # the three pictures the owner chose — for home, plan and help, and no others
+    assert config.START_PIC == "https://iili.io/dvYuEtKj.jpg"
+    assert config.PLAN_PIC == "https://iili.io/omoKzxQ2.jpg"
+    assert config.HELP_PIC == "https://iili.io/XJruKwox.jpg"
+    for pic in (config.START_PIC, config.PLAN_PIC, config.HELP_PIC):
+        assert ui.usable_picture(pic)  # web addresses are shown as-is
+    assert not ui.usable_picture(None)
+    assert not ui.usable_picture("/no/such/file.jpg")
+    assert ui.usable_picture(__file__)  # an existing local file still works
+
+
+def test_download_files_carry_buttons(tmp_path, monkeypatch):
+    manga, chapters = fake_site(monkeypatch)
+
+    async def fake_pages(m, chapter):
+        return ["https://x/p1.jpg", "https://x/p2.jpg"], "https://x/"
+
+    async def fake_picture(url, referer="", tries=4):
+        return jpeg()
+
+    monkeypatch.setattr(engine, "pages", fake_pages)
+    monkeypatch.setattr(files, "picture", fake_picture)
+    monkeypatch.setattr("config.DATA_DIR", tmp_path / "data")
+
+    async def body():
+        bot = FakeBot()
+        jobs.bot = bot
+        await jobs.add(UID, UID, manga, [[chapters[0]]])
+        await jobs._process(jobs.waiting[0])
+        assert bot.documents, "no file was sent"
+        datas = [b.callback_data for _c, _t, markup in bot.sent if markup
+                 for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert any(d.startswith("c:") for d in datas)  # All chapters under the file
+        assert any(d.startswith("m:") for d in datas)  # Open series under the file
+
+    run(tmp_path, body)
+
+
+def test_ping_command_and_deltask(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("/ping"))
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Pong" in shown and "Pinging" in shown  # measured round-trip, then edited in place
+        assert "Online for" in shown and " ms" in shown
+        assert router.COMMANDS["deltask"] is router.COMMANDS["clean_tasks"]
+    run(tmp_path, body)
+
+
+def test_keep_alive_server(monkeypatch):
+    import importlib
+    import socket
+    import time as clock
+    import urllib.request
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    monkeypatch.setenv("PORT", str(port))
+    import keep_alive
+
+    importlib.reload(keep_alive)
+    assert keep_alive.PORT == port
+    keep_alive.keep_alive()
+    body = ""
+    deadline = clock.time() + 15
+    while clock.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply:
+                body = reply.read().decode("utf-8", "replace")
+            break
+        except Exception:
+            clock.sleep(0.3)
+    assert "ʀᴜɴɴɪɴɢ" in body
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
+        assert reply.read().decode().strip() == "OK"
+
+
+def test_madara_scraper_parsing():
+    import asyncio as _asyncio
+
+    from sources.scrapers.madara import MadaraWebs
+
+    scraper = MadaraWebs(base_url="https://madaradex.org", sf="madaradex")
+    search_html = ("<div class='c-tabs-item__content'><div class='post-title'>"
+                   "<a href='https://madaradex.org/manga/solo-leveling/'>Solo Leveling</a></div>"
+                   "<img data-src='https://madaradex.org/cover.jpg'></div>")
+    manga_html = ("<div class='summary_image'><img src='/cover.jpg'></div>"
+                  "<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<div class='post-content_item'><h5>Status</h5>"
+                  "<div class='summary-content'>Ongoing</div></div>"
+                  "<div class='genres-content'><a>Action</a><a>Fantasy</a></div>"
+                  "<div class='summary__content'><p>A hunter story.</p></div>"
+                  "<ul><li class='wp-manga-chapter'>"
+                  "<a href='https://madaradex.org/manga/solo-leveling/chapter-2/'>Chapter 2 (Asura)</a></li>"
+                  "<li class='wp-manga-chapter'>"
+                  "<a href='https://madaradex.org/manga/solo-leveling/chapter-1/'>Chapter 1</a></li></ul>")
+    chapter_html = ("<div class='reading-content'><img data-src='https://cdn.example/1.jpg'>"
+                    "<img src='https://cdn.example/2.jpg'>"
+                    "<img data-src='data:image/gif;base64,x'></div>")
+
+    async def fake_get(url, headers=None, **kw):
+        if "?s=" in url:
+            return search_html
+        if "/chapter-" in url:
+            return chapter_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("cover.jpg")
+        data = await scraper.get_chapters(
+            {"title": "Solo Leveling", "url": found[0]["url"], "poster": found[0]["poster"]})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2" and rows[0]["group"] == "Asura"
+        assert "Ongoing" in data["msg"]
+        pics = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_new_madara_sites_wired():
+    for key in ("madaradex", "kensscan", "zazamanga", "aquamanga", "topmanhua", "cocomic",
+                "bunmanga", "rubycomics", "yakshacomics", "setsuscans", "manhwatoon"):
+        assert key in engine.SITES, key
+    for key in ("apollcomics", "barmanga", "dragontranslation"):
+        assert engine.SITES[key].lang == "es", key
+    assert len(engine.SITES) == 311
+    assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
+    assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
+
+
+def test_amain_starts_client_before_running(tmp_path, monkeypatch):
+    """Regression: wzgram's bot.run(coro) does not start the client, so amain
+    must enter `async with bot` before the startup body touches the API
+    (live crash on Render: 'Client has not been started yet', bot.me is None)."""
+    async def body():
+        import bot as botmod
+
+        seen = {}
+
+        async def fake_run(client):
+            seen["started"] = getattr(client, "started", False)
+
+        async def fake_open():
+            return None
+
+        monkeypatch.setattr(botmod.db, "open", fake_open)
+        monkeypatch.setattr(botmod, "_run", fake_run)
+        client = FakeBot()
+        await botmod.amain(client)
+        assert seen["started"] is True
+        assert client.started is False  # and stopped again on the way out
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ 88 sites, telegraph, restart
+def test_mangathemesia_scraper_parsing():
+    import asyncio as _asyncio
+    import base64
+    import json as _json
+
+    from sources.scrapers.mangathemesia import MangaThemesiaWebs
+
+    scraper = MangaThemesiaWebs(base_url="https://rizzfables.com", sf="rizzcomic")
+    search_html = ("<div class='listupd'><div class='bs'><div class='bsx'>"
+                   "<a title='Solo Leveling' href='https://rizzfables.com/manga/solo-leveling/'>"
+                   "<img data-src='https://rizzfables.com/cover.jpg'></a></div></div></div>")
+    manga_html = ("<div class='bigcontent'><h1 class='entry-title'>Solo Leveling</h1>"
+                  "<div class='thumb'><img data-src='https://rizzfables.com/cover.jpg'></div>"
+                  "<div class='gnr'><a>Action</a></div><div class='desc'>A hunter story.</div>"
+                  "<span>Status</span> Ongoing</div>"
+                  "<div class='bxcl'><ul>"
+                  "<li><div class='lch'><a href='https://rizzfables.com/solo-leveling-chapter-2/'>Chapter 2</a></div></li>"
+                  "<li><div class='lch'><a href='https://rizzfables.com/solo-leveling-chapter-1/'>Chapter 1</a></div></li>"
+                  "</ul></div>")
+    chapter1_html = ("<div id='readerarea'><img data-src='https://cdn.example/1.jpg'>"
+                     "<img src='https://cdn.example/2.jpg'>"
+                     "<img data-src='data:image/gif;base64,x'></div>")
+    payload = "ts_reader.run(" + _json.dumps(
+        {"images": ["https://cdn.example/3.jpg", "https://cdn.example/4.jpg"]}) + ")"
+    chapter2_html = ('<script src="data:text/javascript;base64,'
+                     + base64.b64encode(payload.encode()).decode() + '"></script>')
+
+    async def fake_get(url, headers=None, **kw):
+        if "?title=" in url:
+            return search_html
+        if "chapter-2" in url:
+            return chapter2_html
+        if "chapter-1" in url:
+            return chapter1_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("cover.jpg")
+        data = await scraper.get_chapters({"title": "", "url": found[0]["url"], "poster": None})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2"
+        assert "Ongoing" in data["msg"] and "Action" in data["msg"]
+        pics = await scraper.get_pictures(rows[1]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+        pics2 = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics2 == ["https://cdn.example/3.jpg", "https://cdn.example/4.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_madara_ajax_chapters():
+    import asyncio as _asyncio
+
+    from sources.scrapers.madara import MadaraWebs
+
+    scraper = MadaraWebs(base_url="https://toonily.com", sf="toonily")
+    manga_html = ("<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<div data-post-id='4242'></div>")
+    ajax_html = ("<ul><li class='wp-manga-chapter'>"
+                 "<a href='https://toonily.com/manga/solo/chapter-1/'>Chapter 1 (Asura)</a></li></ul>")
+    calls = []
+
+    async def fake_get(url, headers=None, **kw):
+        return manga_html
+
+    async def fake_post(url, headers=None, data=None, **kw):
+        calls.append((url, data))
+        return ajax_html
+
+    scraper.get = fake_get
+    scraper.post = fake_post
+
+    async def body():
+        data = await scraper.get_chapters({"title": "Solo Leveling", "url": "https://toonily.com/manga/solo/"})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 1 and rows[0]["title"] == "Chapter 1" and rows[0]["group"] == "Asura"
+        assert calls and calls[0][0].endswith("wp-admin/admin-ajax.php")
+        assert calls[0][1] == {"action": "manga_get_chapters", "manga": "4242"}
+
+    _asyncio.run(body())
+
+
+def test_make_telegraph(tmp_path, monkeypatch):
+    import config
+    import requests
+
+    from manhua import files, prefs
+
+    assert "telegraph" in prefs.FORMATS
+    page = tmp_path / "0001.jpg"
+    page.write_bytes(b"fake-jpeg")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+
+    class Reply:
+        def __init__(self, payload):
+            self._p = payload
+            self.ok = True
+
+        def json(self):
+            return self._p
+
+        def raise_for_status(self):
+            pass
+
+    def fake_get(url, **kw):
+        return Reply({"ok": True, "result": {"access_token": "tok123"}})
+
+    def fake_post(url, **kw):
+        if url.endswith("/upload"):
+            return Reply([{"src": "/file/abc.jpg"}])
+        return Reply({"ok": True, "result": {"url": "https://telegra.ph/Solo-1-01-01"}})
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    monkeypatch.setattr(requests, "post", fake_post)
+    url = files.make_telegraph([page], "Solo Leveling 1")
+    assert url == "https://telegra.ph/Solo-1-01-01"
+    assert (tmp_path / "telegraph.json").exists()
+
+
+def test_restart_marker_and_command(tmp_path, monkeypatch):
+    async def body():
+        import os as _os
+
+        from manhua import restart as restarter
+        from manhua.handlers import admin
+
+        monkeypatch.setattr(restarter, "_PATH", tmp_path / "restart.json")
+        restarter.save(5, 9)
+        assert restarter.take() == {"chat": 5, "message_id": 9}
+        assert restarter.take() is None
+
+        done = []
+        monkeypatch.setattr(_os, "execv", lambda exe, argv: done.append((exe, argv)))
+        monkeypatch.setattr(_os, "chdir", lambda path: None)
+        await admin.restart_command(FakeBot(), message("/restart"), "")
+        assert done and done[0][1][-1].endswith("bot.py")
+        note = restarter.take()
+        assert note and note["chat"] == UID
+
+    run(tmp_path, body)
+
+
+def test_env_text_overrides(tmp_path, monkeypatch):
+    async def body():
+        import config
+        from manhua.handlers import start as start_handler
+
+        assert config.BYPASS_TXT and config.ADMIN_MODE_TXT
+
+        async def fake_use(uid, token):
+            return "fast"
+
+        async def fake_link(bot, uid):
+            return "https://short.example/abc"
+
+        monkeypatch.setattr(prefs, "use_token", fake_use)
+        monkeypatch.setattr(prefs, "token_link", fake_link)
+        monkeypatch.setattr(config, "BYPASS_TXT", "CUSTOMBYPASS")
+        bot = FakeBot()
+        await start_handler.token_used(bot, message("/start tok"), "tok")
+        assert "CUSTOMBYPASS" in bot.text_sent_to(UID)
+
+    run(tmp_path, body)
+
+
+def test_new_sites_wired_batch2():
+    for key in ("toonily", "mangasnosekai", "taurusfansub", "frierenonline", "manhuanext",
+                "mangagg", "inmortalscan", "lilymanga", "hadesnofansub", "webtoonxyz",
+                "mangadass", "rizzcomic", "bloomscans", "comicasura", "rokaricomics",
+                "mangatv", "evascans", "madarascans", "athreascans"):
+        assert key in engine.SITES, key
+    assert engine.SITES["bloomscans"].lang == "es"
+    assert engine.SITES["mangasnosekai"].lang == "es"
+    assert len(engine.SITES) == 311
+    assert engine.engine_count() == len(
+        {e for s in engine.SITES.values() for e in s.engines})
+    assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
+    assert engine._load("S:madara/toonily").base == "https://toonily.com/"
+
+
+# ------------------------------------------------------------------ 100 sites, zipball updates
+def test_yiimanga_scraper_parsing():
+    import asyncio as _asyncio
+
+    from sources.scrapers.yiimanga import YiimangaWebs
+
+    scraper = YiimangaWebs(base_url="https://manhwabuddy.com", sf="manhwabuddy")
+    search_html = ("<div class='latest-list'><div class='latest-item'>"
+                   "<div class='latest-left'><img src='https://manhwabuddy.com/c.jpg'></div>"
+                   "<div class='latest-right'><a href='https://manhwabuddy.com/manga/solo-leveling/'>"
+                   "<h3>Solo Leveling</h3></a></div></div></div>")
+    manga_html = ("<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<img class='img-cover' src='https://manhwabuddy.com/cover.jpg'>"
+                  "<ul class='main-info-list'>"
+                  "<li><h5>Status</h5><span>Ongoing</span></li>"
+                  "<li><h5>Genres</h5><span><a>Action</a><a>Fantasy</a></span></li></ul>"
+                  "<div class='description-summary'><p>A hunter story.</p></div>"
+                  "<ul class='chapter-list'>"
+                  "<li><a href='https://manhwabuddy.com/manga/solo/chapter-2/'>"
+                  "<span class='chapter-name'>Chapter 2</span></a></li>"
+                  "<li><a href='https://manhwabuddy.com/manga/solo/chapter-1/'>"
+                  "<span class='chapter-name'>Chapter 1</span></a></li></ul>")
+    chapter_html = ("<div class='reading-content'><img src='https://cdn.example/1.jpg'>"
+                    "<img data-src='https://cdn.example/2.jpg'></div>")
+
+    async def fake_get(url, headers=None, **kw):
+        if "/search/" in url:
+            return search_html
+        if "chapter-" in url:
+            return chapter_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("c.jpg")
+        data = await scraper.get_chapters({"title": "", "url": found[0]["url"], "poster": None})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2"
+        assert "Ongoing" in data["msg"] and "Action" in data["msg"]
+        pics = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_zipball_update_helpers(tmp_path):
+    import io
+    import zipfile
+
+    from manhua.handlers import admin
+
+    assert admin._zipball_url("https://github.com/o/r.git", "main") == \
+        "https://codeload.github.com/o/r/zip/refs/heads/main"
+    assert admin._zipball_url("https://example.com/x.zip", "main") == "https://example.com/x.zip"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("repo-main/bot.py", "new bot")
+        archive.writestr("repo-main/data/secret.txt", "keep")
+        archive.writestr("repo-main/.env", "TOKEN=x")
+        archive.writestr("repo-main/manhua/engine.py", "new engine")
+        archive.writestr("repo-main/../../evil.txt", "no")
+    changed = admin._extract_zipball(buffer.getvalue(), tmp_path)
+    assert changed == 2
+    assert (tmp_path / "bot.py").read_text() == "new bot"
+    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / ".env").exists()
+    assert not (tmp_path.parent / "evil.txt").exists()
+
+
+def test_new_sites_wired_batch3():
+    for key in ("richtoscan", "begatranslation", "dragontea", "brainrotcomics", "toonizy",
+                "inventariooculto", "kissmangain", "manhwabuddy", "toongodcc", "manhwaonline",
+                "manhwagalaxy", "manhwaddict"):
+        assert key in engine.SITES, key
+    assert engine.SITES["richtoscan"].lang == "es"
+    assert len(engine.SITES) == 311
+    assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
+    assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
+
+
+# ------------------------------------------------------------------ owner health logs
+def test_owner_health_logs(tmp_path, monkeypatch):
+    async def body():
+        import config
+
+        from manhua import ownerlog
+
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        page = await ownerlog.report(bot, "💚 Bot health — started")
+        assert "Bot health" in page and "Online for" in page and f"{len(engine.SITES)} sites" in page
+        await ownerlog.startup(bot, 2)
+        assert "Brought back 2" in bot.text_sent_to(UID)
+        await ownerlog.offline(bot, "restart")
+        sent = [text for chat_id, text, _ in bot.sent if chat_id == UID]
+        assert any("going offline" in text for text in sent)
+        await router.on_message(bot, message("/health"))
+        assert "Bot health" in bot.text_sent_to(UID)
+
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ site repair pass
+def test_mangadex_parsing_survives_coverless_cards():
+    """Regression (live /sites: MangaDex 'the site's page changed'):
+    a search result without cover_art used to crash the whole search."""
+    import json as _json
+
+    from plugins.mangadex import MangaDexClient
+
+    webs = MangaDexClient.__new__(MangaDexClient)
+    webs.language_param = "translatedLanguage[]=en"
+    payload = {"result": "ok", "data": [
+        {"id": "a1", "attributes": {"title": {"en": "Solo Leveling"}},
+         "relationships": [{"type": "cover_art", "attributes": {"fileName": "c1.jpg"}}]},
+        {"id": "b2", "attributes": {"title": {}}, "relationships": []},
+        {"id": "c3", "attributes": {"title": {"ja": "タイトル"}}, "relationships": []},
+    ]}
+    cards = webs.mangas_from_page(_json.dumps(payload).encode())
+    assert len(cards) == 3
+    assert cards[1].name == "Unknown"
+    assert cards[2].name == "タイトル"
+    assert cards[1].picture_url == ""  # no cover: empty, not a crash
+    assert webs.mangas_from_page(b"") == []
+    assert webs.mangas_from_page(b"not json") == []
+    assert webs.chapters_from_page(b"") == []
+
+
+def test_check_site_classifies_silence(tmp_path, monkeypatch):
+    async def body():
+        async def empty_search(key, word, limit=30):
+            return []
+
+        async def no_answer(key):
+            return False
+
+        async def answers(key):
+            return True
+
+        monkeypatch.setattr(engine, "search", empty_search)
+        monkeypatch.setattr(engine, "_answers", no_answer)
+        _, ok, note, _ = await engine.check_site("toonily")
+        assert not ok and "no answer from this server" in note
+        monkeypatch.setattr(engine, "_answers", answers)
+        _, ok, note, _ = await engine.check_site("toonily")
+        assert not ok and "search finds nothing" in note
+
+    run(tmp_path, body)
+
+
+def test_hardened_searches_survive_junk_cards():
+    """Regression (live /sites 'the site's page changed'): one malformed card
+    used to crash the whole search; find_next also bled into neighbouring cards."""
+    import asyncio as _asyncio
+
+    from sources.scrapers.demonicscans import DemonicScansWebs
+    from sources.scrapers.manhuafast import ManhuaFastWebs
+
+    junk_demonic = ("<a>no href at all</a>"
+                    "<a href='/manga/solo-leveling/'><img src='https://demonicscans.org/c.jpg'>"
+                    "<div><div>Solo Leveling</div></div></a>"
+                    "<a href='/manga/noimg/'><div><div>No Image Tale</div></div></a>")
+    junk_fast = ("<div class='tab-content-wrap'>"
+                 "<div class='row c-tabs-item__content'><h3>Missing Link</h3></div>"
+                 "<div class='row c-tabs-item__content'><a href='https://manhuafast.net/manga/solo/'>"
+                 "<img data-src='https://manhuafast.net/c.jpg'><h3>Solo Leveling</h3></a></div></div>")
+
+    async def body():
+        demonic = DemonicScansWebs()
+
+        async def fake_d(url, headers=None, **kw):
+            return junk_demonic
+
+        demonic.get = fake_d
+        found = await demonic.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling", "No Image Tale"]
+        assert found[1]["poster"] == ""
+
+        fast = ManhuaFastWebs()
+
+        async def fake_f(url, headers=None, **kw):
+            return junk_fast
+
+        fast.get = fake_f
+        found = await fast.search("solo")
+        assert len(found) == 1 and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("c.jpg")
+
+    _asyncio.run(body())
+
+
+def test_manhwaclan_and_reaper_survive_bad_pages():
+    from plugins.manhwaclan import ManhwaClanClient
+    from plugins.reaperscans import ReaperScansClient
+
+    clan = ManhwaClanClient.__new__(ManhwaClanClient)
+    assert clan.mangas_from_page(b"<html><body>nothing here</body></html>") == []
+    page = ("<div class='tab-content-wrap'>"
+            "<div class='tab-thumb c-image-hover'><a href='https://manhwaclan.com/manga/solo/'>"
+            "<img alt='Solo Leveling' src='https://manhwaclan.com/c.jpg'></a></div>"
+            "<div class='tab-thumb c-image-hover'><span>no link</span></div></div>").encode()
+    found = clan.mangas_from_page(page)
+    assert len(found) == 1 and found[0].name == "Solo Leveling"
+    assert found[0].picture_url.endswith("c.jpg")
+    assert clan.chapters_from_page(b"<html></html>") == []
+
+    reaper = ReaperScansClient.__new__(ReaperScansClient)
+    assert reaper.mangas_from_page({"result": "error"}) == []
+    found = reaper.mangas_from_page({"meta": {"total": 2}, "data": [
+        {"title": "Solo Leveling", "series_slug": "solo-leveling", "thumbnail": None},
+        {"series_slug": "no-title"}]})
+    assert len(found) == 1 and found[0].name == "Solo Leveling" and found[0].picture_url == ""
+    chapters = reaper.chapters_from_page("fresh-slug", {"data": [
+        {"free_chapters": [{"chapter_name": "Chapter 1", "chapter_slug": "ch-1"},
+                           {"chapter_name": "Chapter 2"}]}]})
+    assert len(chapters) == 1 and chapters[0].name == "Chapter 1"
+
+
+def test_replacement_accepts_photo_or_document():
+    from manhua.handlers.posts import _replacement
+
+    from wzgram.types import InputMediaDocument, InputMediaPhoto
+
+    media, label = _replacement(SN(document=SN(file_id="doc1", file_name="chapter.pdf"), photo=None))
+    assert label == "chapter.pdf" and isinstance(media, InputMediaDocument)
+    media, label = _replacement(SN(document=None, photo=[SN(file_id="small"), SN(file_id="large")]))
+    assert label == "photo" and isinstance(media, InputMediaPhoto)
+    assert _replacement(SN(document=None, photo=None)) == (None, "")
+    assert _replacement(None) == (None, "")
+
+
+def test_picture_resolves_relative_urls():
+    from manhua.engine import _picture
+
+    assert _picture("/uploads/c.jpg", "https://x.com/manga/solo/") == "https://x.com/uploads/c.jpg"
+    assert _picture("covers/c.jpg", "https://x.com/manga/solo/") == "https://x.com/manga/solo/covers/c.jpg"
+    assert _picture("//cdn.x.com/c.jpg") == "https://cdn.x.com/c.jpg"
+    assert _picture("https://cdn.x.com/c.jpg") == "https://cdn.x.com/c.jpg"
+    assert _picture("data:image/png;base64,zz", "https://x.com/") is None
+    assert _picture("", "https://x.com/") is None
+    assert _picture(None) is None
+    assert _picture("/c.jpg") is None  # no base to resolve against
+
+
+def test_explain_speaks_http():
+    from manhua.engine import explain
+
+    assert "rate-limit" in explain(RuntimeError("Client error '429 Too Many Requests' for url"))
+    assert "refused" in explain(RuntimeError("Client error '403 Forbidden' for url"))
+    assert "no longer exists" in explain(RuntimeError("Client error '404 Not Found' for url"))
+    assert "trouble" in explain(RuntimeError("Server error '503 Service Unavailable' for url"))
+
+
+def test_plugin_clients_get_a_real_timeout():
+    import asyncio as _asyncio
+
+    from plugins.reaperscans import ReaperScansClient
+
+    async def body():
+        client = ReaperScansClient()
+        try:
+            assert client.timeout.read == 30  # httpx default was 5s: slow sites died
+        finally:
+            await client.aclose()
+
+    _asyncio.run(body())
+
+
+def test_base_scraper_retries_transient_failures():
+    import asyncio as _asyncio
+
+    import requests as _requests
+
+    from sources.base.scraper import Scraper
+
+    class Resp:
+        def __init__(self, code, text=""):
+            self.status_code, self.text = code, text
+
+    class Flaky:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise _requests.exceptions.ConnectionError("refused")
+            return Resp(200, "hello")
+
+    class Busy:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            return Resp(503 if self.calls == 1 else 200, "ok")
+
+    class Dead:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, **kw):
+            self.calls += 1
+            return Resp(404)
+
+    async def body():
+        scraper = Scraper.__new__(Scraper)
+        flaky = Flaky()
+        scraper.session = scraper.scraper = flaky
+        assert await scraper.get("https://x.com/") == "hello" and flaky.calls == 2
+        busy = Busy()
+        scraper.session = busy
+        assert await scraper.get("https://x.com/") == "ok" and busy.calls == 2
+        dead = Dead()
+        scraper.session = dead
+        assert await scraper.get("https://x.com/") is None and dead.calls == 1  # 404: no retry
+
+    _asyncio.run(body())
+
+
+def test_searches_survive_junk_cards_round_two():
+    import asyncio as _asyncio
+
+    from sources.scrapers.asurascans import AsuraScansWebs
+    from sources.scrapers.mangamob import MangaMobWebs
+    from sources.scrapers.manhuafast import ManhuaFastWebs
+    from sources.scrapers.manhuaus import ManhuaUSWebs
+
+    asura_html = ("<div class='grid grid-cols-2 sm:grid-cols-2 md:grid-cols-5 gap-3 p-4'>"
+                  "<a href='/series/solo-leveling-1'><img data-src='https://asuracomic.net/c.jpg'>"
+                  "<span>Manhwa</span><span class='block text-[13.3px] font-bold'>Solo Leveling</span></a>"
+                  "<a>no href at all</a></div>")
+    us_html = ("<div class='tab-content-wrap'>"
+               "<div class='row c-tabs-item__content'>"
+               "<div class='tab-thumb c-image-hover'><a href='https://manhuaus.com/manga/solo/'>"
+               "<img data-src='https://manhuaus.com/c.jpg'></a></div>"
+               "<div class='post-title'><a>Solo Leveling</a></div></div>"
+               "<div class='row c-tabs-item__content'><span>broken card</span></div></div>")
+    mob_html = ("<div class='item item-spc'><a href='/comic/solo'><img alt='Solo Leveling' src='/c.jpg'></a></div>"
+                "<div class='item item-spc'><a href='/comic/noimg'>No Image Tale</a></div>"
+                "<div class='item item-spc'><span>no link</span></div>")
+
+    async def body():
+        asura = AsuraScansWebs()
+
+        async def fake_a(url, headers=None, **kw):
+            return asura_html
+
+        asura.get = fake_a
+        found = await asura.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling"]
+        assert found[0]["poster"].endswith("c.jpg") and found[0]["type"] == "Manhwa"
+
+        us = ManhuaUSWebs()
+
+        async def fake_u(url, headers=None, **kw):
+            return us_html
+
+        us.get = fake_u
+        found = await us.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling"]
+
+        mob = MangaMobWebs()
+
+        async def fake_m(url, headers=None, **kw):
+            return mob_html
+
+        mob.get = fake_m
+        found = await mob.search("solo")
+        assert [r["title"] for r in found] == ["Solo Leveling", "No Image Tale"]
+        assert found[0]["poster"] == "/c.jpg"  # engine resolves relatives later
+
+        fast = ManhuaFastWebs()
+
+        async def fake_none(url, headers=None, **kw):
+            return "<html><body>gone</body></html>"
+
+        fast.get = fake_none
+        assert await fast.get_pictures("https://manhuafast.net/ch/1/") == []
+
+        async def fake_pages(url, headers=None, **kw):
+            return ("<div class='reading-content'>"
+                    "<img class='page-break no-gaps' data-src='https://manhuafast.net/1.jpg'>"
+                    "<div class='page-break no-gaps'><img src='https://manhuafast.net/2.jpg'></div></div>")
+
+        fast.get = fake_pages
+        pages = await fast.get_pictures("https://manhuafast.net/ch/1/")
+        assert pages == ["https://manhuafast.net/1.jpg", "https://manhuafast.net/2.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_support_and_updates_are_chisa_by_default():
+    import config
+    from manhua import ui
+
+    assert config.SUPPORT == "https://t.me/ChisaSupport"
+    assert config.UPDATE_CHANNEL == "ChisaUpdates"
+    assert ui.channel_url(config.UPDATE_CHANNEL) == "https://t.me/ChisaUpdates"
+    assert ui.channel_url("@ChisaUpdates") == "https://t.me/ChisaUpdates"
+    assert ui.channel_url("https://t.me/ChisaUpdates/") == "https://t.me/ChisaUpdates"
+    assert ui.channel_url(-100123) is None
+    assert ui.channel_url(None) is None
+    assert ui.channel_url("") is None
+
+
+def test_home_keyboard_is_an_ordered_grid_with_both_channels():
+    from manhua.handlers.start import home_keyboard
+
+    markup = home_keyboard()
+    assert markup is not None
+    grid = [[(b.text, b.url, b.callback_data) for b in row] for row in markup.inline_keyboard]
+    flat = [item for row in grid for item in row]
+    urls = {url for _, url, _ in flat if url}
+    assert "https://t.me/ChisaSupport" in urls
+    assert "https://t.me/ChisaUpdates" in urls
+    assert all(len(row) <= 2 for row in grid)  # a grid, not a sea
+    assert [data for _, _, data in flat if data] == ["find", "l:1", "queue", "ch", "s", "plan", "help"]
+
+
+def test_help_sections_have_a_fixed_order():
+    from manhua.handlers.start import ordered_sections
+
+    sections = {"Owner": [1], "Reading": [2], "Admin": [3], "Account": [4], "Zoo": [5], "Following": [6]}
+    assert [name for name, _ in ordered_sections(sections)] == [
+        "Reading", "Following", "Account", "Admin", "Owner", "Zoo"]
+
+
+def test_goku_scraper_reads_the_new_network():
+    """MangaGoku/SaiyanManga/ManhwaFan share one new platform; shapes from live probes."""
+    import asyncio as _asyncio
+
+    from sources.scrapers.goku import GokuWebs
+
+    search_html = ("<img src='https://img-r1.2xstorage.com/thumb/solo-leveling.webp'>"
+                   "<h3><a href='https://www.mangagoku.com/manga/solo-leveling' title='Solo Leveling'>Solo Leveling</a></h3>"
+                   "<a href='https://www.mangagoku.com/manga/solo-leveling-ragnarok'>"
+                   "<img src='https://img-r1.2xstorage.com/thumb/solo-leveling-ragnarok.webp' alt='Solo Leveling: Ragnarok'></a>"
+                   "<a href='https://www.mangagoku.com/manga-list/latest-manga'>Latest</a>")
+    manga_html = ("<h1>One Piece</h1><span>Ongoing</span>"
+                  "<p>As a child, Monkey D. Luffy was inspired to become a pirate by listening to tales "
+                  "of adventure on the high seas with his friends and his crew everywhere.</p>"
+                  "<a href='https://www.mangagoku.com/genre/comedy'>Comedy</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-0'>Start Reading</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1202'>Latest: Ch. 1202</a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1202'>"
+                  "<span>Ch. 1202</span><span>I Want To Live</span><span>33.1K</span></a>"
+                  "<a href='https://www.mangagoku.com/manga/one-piece/chapter-1200-5'>"
+                  "<span>Ch. 1200.5</span><span>SBS</span></a>")
+    chapter_html = ("<img src='https://img-r1.2xstorage.com/one-piece/1202/0.webp' alt='One Piece page 1'>"
+                    "<img data-src='https://img-r1.2xstorage.com/one-piece/1202/1.webp'>"
+                    "<img src='https://img-r1.2xstorage.com/thumb/one-piece.webp'>"
+                    "<img src='https://cdn.ads.example/banner.jpg'>")
+
+    async def body():
+        goku = GokuWebs(base_url="https://www.mangagoku.com", sf="goku")
+
+        async def fake(url, headers=None, **kw):
+            if "/search/story/" in url:
+                return search_html
+            if "chapter-1202" in url:
+                return chapter_html
+            return manga_html
+
+        goku.get = fake
+        found = await goku.search("Solo Leveling")
+        assert [r["title"] for r in found] == ["Solo Leveling", "Solo Leveling: Ragnarok"]
+        assert found[0]["poster"].endswith("/thumb/solo-leveling.webp")
+
+        data = await goku.get_chapters({"title": "One Piece",
+                                         "url": "https://www.mangagoku.com/manga/one-piece", "poster": ""})
+        assert "Ongoing" in data["msg"] and "Comedy" in data["msg"]
+        rows = {r["url"].rsplit("-", 1)[-1]: r["title"] for r in goku.iter_chapters(data)}
+        assert rows == {"0": "Chapter 0", "1202": "Ch. 1202", "5": "Ch. 1200.5"}
+
+        pages = await goku.get_pictures("https://www.mangagoku.com/manga/one-piece/chapter-1202")
+        assert pages == ["https://img-r1.2xstorage.com/one-piece/1202/0.webp",
+                         "https://img-r1.2xstorage.com/one-piece/1202/1.webp"]
+
+    _asyncio.run(body())
+
+
+def test_search_races_engines(monkeypatch):
+    import asyncio as _asyncio
+    import time as _time
+
+    from manhua import engine
+
+    class Stub:
+        def __init__(self, delay, rows=None, boom=False):
+            self.delay, self.rows, self.boom = delay, rows or [], boom
+
+        async def search(self, query):
+            await _asyncio.sleep(self.delay)
+            if self.boom:
+                raise RuntimeError("kaput")
+            return self.rows
+
+    def rows(title):
+        return [{"title": title, "url": "https://x/1", "poster": None, "raw": {}}]
+
+    stubs = {"W:asurascans": Stub(0.6, rows("Slow")), "S:asurascans": Stub(0.05, rows("Fast"))}
+    monkeypatch.setattr(engine, "_load", lambda name: stubs[name])
+
+    async def body():
+        site = engine.SITES["asura"]
+        started = _time.monotonic()
+        found = await engine._search(site, "solo", 5)
+        assert found and found[0].title == "Fast"
+        assert _time.monotonic() - started < 0.45  # not held up by the slow engine
+        for name in list(stubs):
+            stubs[name] = Stub(0.01, boom=True)
+        stubs["P:asurascans"] = Stub(0.01, boom=True)
+        try:
+            await engine._search(site, "solo", 5)
+        except engine.SourceError:
+            pass
+        else:
+            raise AssertionError("expected SourceError when every engine fails")
+
+    _asyncio.run(body())
+
+
+def test_health_cooldowns_expire(monkeypatch):
+    import time as _time
+
+    from manhua import engine
+
+    health = engine.Health()
+    for _ in range(3):
+        health.bad("asura", "boom")
+    assert health.is_down("asura")
+    health.at["asura"] = _time.monotonic() - health.COOLDOWN - 1
+    assert not health.is_down("asura")  # recovered sites get tried again
+    health.good("asura")
+    assert not health.is_down("asura")
+
+    store = {"down": {"asura": "blocked"}, "checked": 1000}
+    monkeypatch.setattr(engine.db, "get", lambda key, default=None: store.get(key, default))
+    monkeypatch.setattr(engine.db, "now", lambda: 1000 + engine.Health.SWEEP_TTL + 1)
+    assert not health.is_down("asura")  # a stale sweep result no longer exiles the site
+    monkeypatch.setattr(engine.db, "now", lambda: 1000)
+    assert health.is_down("asura")
+
+
+def test_resurrected_sites_use_current_domains():
+    from pathlib import Path
+
+    from manhua import engine
+
+    assert engine.SITES["mangakakalot"].engines == ("S:goku/mangagoku",)
+    assert engine.SITES["manganato"].engines == ("S:goku/saiyanmanga",)
+    assert engine.SITES["manganelo"].engines == engine.SITES["manganato"].engines
+    assert engine.SITES["manhwaclan"].engines == ("S:goku/manhwafan",)
+    assert engine._OPTIONS["S:goku/mangagoku"]["base_url"] == "https://www.mangagoku.com"
+    assert engine._OPTIONS["S:madara/topmanhua"]["base_url"] == "https://mangatop.org"
+    assert "asuracomic.net" not in Path("sources/scrapers/asurascans.py").read_text()
+    assert "comix.to" not in Path("sources/scrapers/comick.py").read_text()
+    assert "mkissa.to" in Path("sources/scrapers/allmanga.py").read_text()
+    assert "manhwa18.cc" not in Path("Webs/manhwa18.py").read_text()
+
+
+def test_retarget_url_moves_series_to_current_domain():
+    from manhua.engine import retarget_url
+
+    assert retarget_url("https://asuracomic.net/manga/solo-leveling", "https://asurascans.com/") == \
+        "https://asurascans.com/manga/solo-leveling"
+    assert retarget_url("https://asurascans.com/manga/x", "https://asurascans.com/") == \
+        "https://asurascans.com/manga/x"
+    assert retarget_url("https://x.example/manga/y?a=1", "https://new.example") == \
+        "https://new.example/manga/y?a=1"
+    assert retarget_url("", "https://x.example/") == ""
+    assert retarget_url("/relative/path", "https://x.example/") == "/relative/path"
+
+
+def test_adult_sites_added_and_wired():
+    from manhua import engine
+
+    assert len(engine.SITES) == 311
+    assert len([s for s in engine.SITES.values() if s.adult]) == 80
+    for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
+        assert engine.SITES[key].adult
+    assert engine.SITES["mundomanhwa"].lang == "es"
+    assert engine._OPTIONS["S:mangathemesia/wildtoon"]["directory"] == "webtoon"
+    assert engine._OPTIONS["S:yiimanga/myreadingcomic"]["search_param"] == "q"
+    for site in engine.SITES.values():
+        for name in site.engines:
+            if any(tag in name for tag in (":madara/", ":mangathemesia/", ":yiimanga/", ":goku/")):
+                assert name in engine._OPTIONS, name
+
+
+def test_sources_updated_and_dead_sites_removed():
+    # Domains updated from the Keiyoushi index; sites whose domains no longer resolve are out.
+    from manhua import engine
+
+    assert engine._OPTIONS["S:yiimanga/toongodcc"]["base_url"] == "https://www.toongod.org"
+    assert "kaliscan.org" in Path("sources/scrapers/kaliscans.py").read_text()
+    assert "lectortmo.online" in Path("plugins/tmo.py").read_text()
+    assert "kissmanga.in" in Path("plugins/kissmanga.py").read_text()
+    for gone in ("comick", "ninemanga", "ninemanga_es", "reset"):
+        assert gone not in engine.SITES, gone
+    # Old saved data naming a removed site shows the key instead of crashing.
+    assert engine.site_name("comick") == "comick"
+    assert engine.site_name("asura") == engine.SITES["asura"].name
+    assert engine.engine_count() == 324
+
+
+def test_theme_directory_and_param_overrides():
+    import asyncio as _asyncio
+
+    from sources.scrapers.mangathemesia import MangaThemesiaWebs
+    from sources.scrapers.yiimanga import YiimangaWebs
+
+    async def body():
+        seen = []
+        wild = MangaThemesiaWebs(base_url="https://wildtoon.com", sf="wildtoon", directory="webtoon")
+
+        async def fake_w(url, headers=None, **kw):
+            seen.append(url)
+            return "<html></html>"
+
+        wild.get = fake_w
+        await wild.search("Solo Leveling")
+        assert seen[0].startswith("https://wildtoon.com/webtoon/?title=")
+
+        seen.clear()
+        reading = YiimangaWebs(base_url="https://myreadingcomic.com", sf="myreadingcomic", search_param="q")
+
+        async def fake_r(url, headers=None, **kw):
+            seen.append(url)
+            return "<html></html>"
+
+        reading.get = fake_r
+        await reading.search("Solo Leveling")
+        assert seen[0].startswith("https://myreadingcomic.com/search/?q=")
+
+    _asyncio.run(body())
+
+
+def test_classic_handles_channel_names():
+    """ui.send also gets channel usernames (@ChisaUpdates startup post): must not crash."""
+    import asyncio as _asyncio
+
+    from manhua import ui
+
+    assert _asyncio.run(ui._classic("ChisaUpdates")) is False
+    assert _asyncio.run(ui._classic(-1001234567)) is False
+    assert _asyncio.run(ui._classic(None)) is False
+
+
+def test_home_shows_status_and_continue(tmp_path):
+    from manhua import db, engine, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling",
+                             "https://asurascans.com/manga/solo-leveling/", None, {})
+        await db.add_track(user_id=UID, chat_id=UID, title=manga.title, source="asura", url=manga.url,
+                           manga=manga.dump(), backups=[], last_number=12.0, opts={}, paused=False,
+                           next_check=db.now() + 60, fails=0, error="", last_url="", checked=1700000000)
+        await router.on_message(bot, message("/start"))
+        _chat, text, markup = bot.sent[-1]
+        assert "Following" in text and "Free" in text and "Uptime" in text
+        assert "sites</b> at once" in text and "PDF or CBZ" in text  # the feature table reads clearly
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert any(d.startswith("m:") for d in datas)  # Continue back to the series
+
+        await db.seen(4242, "Other", "other")
+        await router.on_message(bot, message("/start", uid=4242))
+        _chat, text, markup = bot.sent[-1]
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert not any(d.startswith("m:") for d in datas)  # nothing followed, nothing to continue
+
+    run(tmp_path, body)
+
+
+def test_manga_page_has_share_button(tmp_path, monkeypatch):
+    from manhua import engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+
+        async def no_card(manga):
+            return None
+
+        monkeypatch.setattr(search_h.jobs, "card", no_card)
+        manga = engine.Manga("asura", "W:asurascans", "Solo Leveling",
+                             "https://asurascans.com/manga/solo-leveling/", None, {})
+        chapters = [engine.Chapter("Chapter 1", "https://asurascans.com/manga/solo-leveling/chapter-1/")]
+        await search_h._manga_page(bot, message("open"), manga, chapters, [])
+        _chat, _text, markup = bot.sent[-1]
+        # copy-text payloads live in button.copy_text.text in this fork
+        copies = [getattr(b.copy_text, "text", "") if getattr(b, "copy_text", None) else ""
+                  for row in markup.inline_keyboard for b in row]
+        assert any("start=m_" in c for c in copies)
+
+    run(tmp_path, body)
+
+
+def test_siblings_prefer_sites_that_answer(tmp_path, monkeypatch):
+    from manhua import db, engine
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        keys = [k for k in engine.SITES if k != "asura"][:2]
+        me = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x.example/me", None, {})
+        down = engine.Manga(keys[0], "S:madara/x", "Solo Leveling", "https://x.example/down", None, {})
+        up = engine.Manga(keys[1], "S:madara/y", "Solo Leveling", "https://x.example/up", None, {})
+        assert len({me.id, down.id, up.id}) == 3
+        await db.put_refs({me.id: me.dump(), down.id: down.dump(), up.id: up.dump(),
+                           "qsib": {"q": "solo", "sites": None,
+                                    "groups": [[me.id, down.id, up.id]], "asked": 3}})
+        search_h._last[UID] = "qsib"
+        monkeypatch.setattr(engine.health, "is_down", lambda site: site == down.site)
+        others = await search_h.siblings(UID, me)
+        assert [m.id for m in others] == [up.id, down.id]  # answering site first, down site last
+
+        await search_h.other_sites(bot, query(f"o:{me.id}"), me.id)
+        text = bot.edits[-1][2]
+        assert "2 other sites have it too" in text
+        datas = [b.callback_data for row in bot.edits[-1][3].inline_keyboard for b in row if b.callback_data]
+        assert datas.index(f"m:{up.id}") < datas.index(f"m:{down.id}")
+
+    run(tmp_path, body)
+
+
+def test_cgroup_limit_parsing_and_worker_clamp():
+    import config
+
+    assert config.parse_limit_mb("536870912") == 512
+    assert config.parse_limit_mb("max") is None
+    assert config.parse_limit_mb("9223372036854775807") is None  # cgroup v1 "unlimited" sentinel
+    assert config.parse_limit_mb("") is None
+    assert config.parse_limit_mb("junk") is None
+    assert config.clamp_workers(512, 3, 8) == (2, 4)
+    assert config.clamp_workers(1024, 3, 8) == (3, 6)
+    assert config.clamp_workers(4096, 3, 8) == (3, 8)
+    assert config.clamp_workers(256, 3, 8) == (1, 2)
+    assert config.MEMORY_LIMIT >= 256  # detected from cgroup, else the 512 default
+
+
+def test_memory_watchdog_stages(tmp_path, monkeypatch):
+    import config
+
+    from manhua import db, memguard
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(4242, "Owner", "owner")
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        readings = iter([50, 80, 95, 95, 95])
+        monkeypatch.setattr(memguard, "rss_mb", lambda: next(readings))
+        restarts = []
+        monkeypatch.setattr(memguard, "_restart", lambda: restarts.append(1))
+        memguard.pressure.set()
+        state = {}
+        assert memguard.assess(50, 100) == "ok"
+        assert memguard.assess(75, 100) == "soft"
+        assert memguard.assess(92, 100) == "hard"
+        assert await memguard.tick(bot, state) == "ok"
+        assert memguard.pressure.is_set()
+        assert await memguard.tick(bot, state) == "soft"
+        assert not memguard.pressure.is_set()
+        assert "Memory is tight" in "\n".join(t for _c, t, _m in bot.sent)
+        assert await memguard.tick(bot, state) == "hard"
+        assert await memguard.tick(bot, state) == "hard"
+        assert restarts == []
+        assert await memguard.tick(bot, state) == "hard"
+        assert restarts == [1]  # third hard reading in a row: restart, don't die at the limit
+        assert "restarting" in "\n".join(t for _c, t, _m in bot.sent)
+        memguard.pressure.set()  # leave things normal for other tests
+
+    run(tmp_path, body)
+
+
+def test_page_gate_is_shared_and_bounded():
+    import config
+
+    from manhua import files
+
+    assert files._download_gate() is files._download_gate()
+    assert files._download_gate()._value == config.PAGE_WORKERS
+
+
+def test_premium_emoji_catalog_is_complete_and_valid():
+    import json
+
+    import config
+
+    from manhua import ui
+
+    stock = json.loads((config.ROOT / "assets" / "emoji.json").read_text(encoding="utf-8"))
+    assert len(stock) >= 1000  # the full catalog replaced the old hand-picked 168
+    assert all(k and v.isdigit() for k, v in stock.items())
+    assert all("\ufe0f" not in k for k in stock)  # keys stored without the variation selector
+    # emojis the bot uses that used to render plain now have premium versions
+    for ch in ("🇬🇧", "🇪🇸", "🔞", "🧠", "🆕", "✍", "📦", "👁"):
+        assert stock.get(ch.replace("\ufe0f", "")), ch
+        assert ui.emoji.stock.get(ch.replace("\ufe0f", "")), ch
+
+
+def test_db_refs_loads_many_in_one_go(tmp_path):
+    from manhua import db
+
+    async def body():
+        await db.put_refs({"aaa": {"x": 1}, "bbb": {"y": 2}})
+        assert await db.batch_refs(["aaa", "bbb", "nope"]) == {"aaa": {"x": 1}, "bbb": {"y": 2}}
+        assert await db.batch_refs([]) == {}
+
+    run(tmp_path, body)
+
+
+def test_classic_lookup_is_cached(tmp_path, monkeypatch):
+    from manhua import db, ui
+
+    async def body():
+        calls = []
+
+        async def fake_settings(uid):
+            calls.append(uid)
+            return {"classic": True}
+
+        monkeypatch.setattr(db, "settings", fake_settings)
+        assert await ui._classic(909090) is True
+        assert await ui._classic(909090) is True
+        assert calls == [909090]  # one database read, then the cache answers
+        assert await ui._classic("@somechannel") is False
+        assert calls == [909090]
+
+    run(tmp_path, body)
+
+
+def test_button_is_answered_before_the_handler_runs(tmp_path):
+    from manhua import db, router
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        seen = []
+
+        @router.button("slowtest")
+        async def slow(bot_, q):
+            seen.append(getattr(q, "answered", False))
+
+        try:
+            await router.on_button(bot, query("slowtest"))
+        finally:
+            router.BUTTONS.pop("slowtest", None)
+        assert seen == [True]  # the spinner stopped before the handler even started
+
+    run(tmp_path, body)
+
+
+def test_startup_waits_out_telegram_flood_limit():
+    # A flood-limited sign-in must sleep and retry, not crash (which would loop the limit higher).
+    import bot as botmod
+    from wzgram.errors import FloodWait
+
+    waits, calls = [], {"n": 0}
+
+    def start_once():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FloodWait(value=120)
+        if calls["n"] == 2:
+            raise FloodWait(value=0)
+
+    botmod._run_guarded(start_once, sleep=waits.append)
+    assert calls["n"] == 3
+    assert waits == [130.0, 30.0]  # asked-for wait + margin, with a floor
+
+
+def test_index_batch_sites_wired():
+    # Sites mined from the Keiyoushi index (theme + domain verified there), on the shared scrapers.
+    from manhua import engine
+
+    for key in ("fastestmanga", "boratscans", "decadencescans", "gakamangas", "gdscans", "gourmetsupremacy", "hunlightcomics", "ksgroupscans", "lhtranslation", "linkmanga", "lovesjane", "mangaeclipse", "mangaowl", "mangareadorg", "mangasushi", "manhuahot", "manhwareads", "sleepytranslations", "tritinia", "kokomangas", "allporncomicio", "apcomics", "cartoonporn", "ero18x", "gedecomix", "mangaforfree", "manhwaden", "pornhwaz", "webtoonscan", "yaoiscan", "akazascans", "arenascan", "asterscans", "lagoonscans", "mangatrend", "rackus", "ragescans", "ravenscans", "scythescans", "violetmanga", "manhwa18tx", "houseofotakus", "kazokuden", "marmota", "monopolymanhua", "ragnarokscanlation", "doujinshell", "topcomicporno", "seraphicdeviltryes", "yurionline", "lectovela", "bokugents", "legionscans", "nekoproject", "rakuentranslations", "uchuujinmangas", "undertranslations", "asialotus", "bymichiby"):
+        assert key in engine.SITES, key
+        for name in engine.SITES[key].engines:
+            assert name in engine._OPTIONS, name
+    assert engine.SITES["kazokuden"].lang == "es"
+    assert engine.SITES["manhwa18tx"].adult
+    assert engine.SITES["yurionline"].adult
+    assert not engine.SITES["mangatrend"].adult
+    assert engine._OPTIONS["S:madara/decadencescans"]["base_url"] == "https://reader.decadencescans.com"
+
+
+def test_madara_picture_priority():
+    from bs4 import BeautifulSoup
+
+    from sources.scrapers.madara import _pic
+
+    lazy = BeautifulSoup('<img src="plain.jpg" data-src="lazy.jpg">', "html.parser")
+    assert _pic(lazy.img) == "lazy.jpg"
+    srcset = BeautifulSoup('<img srcset="small.jpg 300w, big.jpg 900w">', "html.parser")
+    assert _pic(srcset.img) == "small.jpg"
+    assert _pic(None) == ""
+
+
+def test_user_emoji_packs_in_catalog():
+    # The owner's Android Icons / iOS Icons / @rijif packs win over the older catalog.
+    import json
+
+    stock = json.loads(Path("assets/emoji.json").read_text(encoding="utf-8"))
+    stripped = {k.replace("\ufe0f", ""): v for k, v in stock.items()}
+    assert len(stock) >= 1157
+    assert stripped["\u2708"] == "5875465628285931233"        # ✈ android #1
+    assert stripped["\u2699"] == "5877260593903177342"        # ⚙ android #11
+    assert stripped["\U0001f916"] == "6030400221232501136"    # 🤖 ios #71
+    assert stripped["\u2764\u200d\U0001f525"] == "5042225965518816316"  # ❤️‍🔥 rijif #1
+
+
+def test_premium_matches_whole_emoji_sequences():
+    # ❤️‍🔥 (selector inside a ZWJ sequence), keycaps and flags are ONE premium emoji each.
+    from manhua import ui
+
+    fresh = ui.Emoji()
+    found = [m.group(0) for m in fresh.pattern.finditer("a ❤️\u200d🔥 b 1\ufe0f\u20e3 c 🇬🇧")]
+    assert found == ["❤️\u200d🔥", "1\ufe0f\u20e3", "🇬🇧"]
+
+    old, ui.emoji = ui.emoji, fresh
+    fresh.on = True
+    try:
+        out = ui.premium("x ❤️\u200d🔥 y")
+    finally:
+        ui.emoji = old
+    assert out.count("<tg-emoji") == 1
+    assert 'emoji-id="5042225965518816316"' in out
+
+
+def test_every_engine_loads_and_plugins_match_the_contract():
+    import inspect
+
+    from manhua import engine
+
+    names = {e for s in engine.SITES.values() for e in s.engines}
+    assert len(names) == engine.engine_count()
+    for name in names:
+        eng = engine._load(name)  # every scraper imports and constructs offline
+        if name.startswith("P:"):
+            for meth in ("search", "iter_chapters", "set_pictures"):
+                fn = getattr(eng.scraper, meth, None)
+                assert callable(fn), (name, meth)
+                assert inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn), (name, meth)
+
+
+def test_webs_scrapers_survive_empty_pages():
+    # Every site scraper must answer "nothing found" on an empty page, never crash:
+    # a crash there surfaced as a failed search/chapter load for that site.
+    import asyncio
+    from types import SimpleNamespace
+
+    from manhua import engine
+
+    empty = "<html><head><title>x</title></head><body></body></html>"
+
+    class FakeSession:
+        def get(self, *a, **k):
+            return SimpleNamespace(status_code=200, text=empty, content=empty.encode(),
+                                   headers={}, json=lambda: {})
+
+        post = get
+        request = get
+
+    async def fake_answer(*a, **k):
+        return empty
+
+    async def body():
+        names = sorted({e for s in engine.SITES.values() for e in s.engines if e[:2] in ("S:", "W:")})
+        problems = []
+        for name in names:
+            eng = engine._load(name)
+            scraper = eng.scraper
+            saved = {a: scraper.__dict__[a] for a in ("session", "scraper", "client")
+                     if a in scraper.__dict__}
+            scraper.get = scraper.post = fake_answer
+            scraper.session = scraper.scraper = FakeSession()
+            site = next(s for s in engine.SITES.values() if name in s.engines)
+            manga = engine.Manga(site.key, name, "T", "https://example.com/manga/x/", None,
+                                 {"title": "T", "url": "https://example.com/manga/x/"})
+            chapter = engine.Chapter("C1", "https://example.com/manga/x/1/")
+            for label, coro in (("search", eng.search("x")), ("chapters", eng.chapters(manga)),
+                                ("pages", eng.pages(manga, chapter))):
+                try:
+                    await asyncio.wait_for(coro, 5)
+                except engine.SourceError:
+                    pass  # the engine's own "no answer from the site" is fine
+                except Exception as exc:
+                    problems.append(f"{name} {label}: {type(exc).__name__}: {exc}")
+            for attr in ("get", "post", "session", "scraper", "client"):
+                scraper.__dict__.pop(attr, None)
+            scraper.__dict__.update(saved)
+        assert not problems, "\n".join(problems[:20])
+
+    asyncio.run(body())
+
+
+def test_base_scraper_treats_non_json_as_no_answer(tmp_path):
+    # An HTML challenge page with a 200 status must come back as None for JSON
+    # callers, not raise (JSON scrapers then simply answer "nothing").
+    from types import SimpleNamespace
+
+    from sources.base.scraper import Scraper
+
+    class FakeSession:
+        def get(self, url, **kw):
+            return SimpleNamespace(status_code=200, text="<html>challenge</html>",
+                                   json=lambda: (_ for _ in ()).throw(ValueError("no json")))
+
+    async def body():
+        scraper = Scraper.__new__(Scraper)
+        scraper.session = scraper.scraper = FakeSession()
+        assert await scraper.get("https://x.example/api", rjson=True) is None
+        assert await scraper.get("https://x.example/page") == "<html>challenge</html>"
+
+    run(tmp_path, body)

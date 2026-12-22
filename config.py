@@ -1,39 +1,182 @@
-# Manhua-Bot Configuration
-# Enhanced fork with PostgreSQL backend
+"""Everything the bot reads from the environment (or from a .env file)."""
 
 import os
-from dotenv import load_dotenv
-load_dotenv()
+import re
+from pathlib import Path
+from typing import Any
 
-class Config:
-    API_ID = int(os.getenv("API_ID", "0"))
-    API_HASH = os.getenv("API_HASH", "")
-    BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-    # PostgreSQL connection string
-    # Example: postgresql://user:pass@localhost:5432/manhua_bot
-    DATABASE_URL = os.getenv("DATABASE_URL", os.getenv("MONGO_DB_URI", ""))
-    OWNER_ID = [int(x) for x in os.getenv("OWNER_ID", "").split()] if os.getenv("OWNER_ID") else []
-    LOG_GROUP = int(os.getenv("LOG_GROUP", "0") or "0")
-    MAX_IMAGE_SIZE = 10 * 1024 * 1024
-    MAX_PDF_SIZE = 50 * 1024 * 1024
-    DOWNLOAD_DIR = "downloads"
-    MAX_IMAGE_WIDTH = 2500
-    JPEG_QUALITY = 100
-    ENABLE_WEBP = True
-    FSUB_CHANNELS = []
-    _fsub = os.getenv("FSUB_CHANNELS", "")
-    if _fsub:
-        for x in _fsub.split():
-            try:
-                FSUB_CHANNELS.append(int(x))
-            except ValueError:
-                FSUB_CHANNELS.append(x)
-    DEFAULT_FTYPE = os.getenv('DEFAULT_FTYPE', 'pdf')  # pdf | cbz | links
-    # Optional global webhook (Discord or generic JSON)
-    WEBHOOK_URL = os.getenv("WEBHOOK_URL", "")
-    # Album mode: send small chapters as Telegram media groups (max pages)
-    ALBUM_MAX_PAGES = int(os.getenv("ALBUM_MAX_PAGES", "10"))
-    # Post a rate poll after chapter uploads
-    ENABLE_RATE_POLL = os.getenv("ENABLE_RATE_POLL", "0") in ("1", "true", "True", "yes")
-    IS_PRIVATE = os.getenv("IS_PRIVATE", "").lower() in ("1", "true", "yes")
-    UPDATE_CHANNEL = os.getenv("UPDATE_CHANNEL", "")
+ROOT = Path(__file__).resolve().parent
+
+
+def _load_dotenv() -> None:
+    path = ROOT / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key.strip().removeprefix("export ").strip(), value)
+
+
+_load_dotenv()
+
+
+def _text(*names: str, default: str = "") -> str:
+    for name in names:
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return default
+
+
+def _int(*names: str, default: int = 0) -> int:
+    try:
+        return int(_text(*names))
+    except ValueError:
+        return default
+
+
+def _flag(*names: str, default: bool = False) -> bool:
+    value = _text(*names).lower()
+    return default if not value else value in ("1", "true", "yes", "on")
+
+
+def _ids(*names: str) -> list[int]:
+    out = []
+    for part in _text(*names).replace(",", " ").split():
+        try:
+            out.append(int(part))
+        except ValueError:
+            pass
+    return out
+
+
+def chat_ref(value: str):
+    """``-100123`` -> int, ``@name`` or ``https://t.me/name`` -> ``name``."""
+    value = str(value).strip().rstrip("/")
+    if value.lstrip("-").isdigit():
+        return int(value)
+    return value.split("/")[-1].lstrip("@") or None
+
+
+API_ID = _int("API_ID")
+API_HASH = _text("API_HASH")
+BOT_TOKEN = _text("BOT_TOKEN")
+
+OWNERS = _ids("OWNER_ID", "OWNER")
+ADMINS = _ids("ADMINS")
+OWNER_SHELL = _flag("OWNER_SHELL", default=True)
+
+DATA_DIR = Path(_text("DATA_DIR", default=str(ROOT / "data"))).expanduser()
+DATABASE_URL = _text("DATABASE_URL", "DB_URL", "MONGO_DB_URI")  # a Mongo address gets a clear refusal in db.py
+
+LOG_CHAT = chat_ref(_text("LOG_GROUP", "LOG_CHANNEL")) if _text("LOG_GROUP", "LOG_CHANNEL") else None
+# Operator channels: a copy of every file goes to CONSTANT_DUMP_CHANNEL, and the bot
+# announces itself in UPDATE_CHANNEL on start. Both are the operator's own choice.
+CONSTANT_DUMP = chat_ref(_text("CONSTANT_DUMP_CHANNEL")) if _text("CONSTANT_DUMP_CHANNEL") else None
+# Updates channel: @ChisaUpdates by default. Set UPDATE_CHANNEL=off to silence the start post.
+_upd = _text("UPDATE_CHANNEL", default="@ChisaUpdates")
+UPDATE_CHANNEL = None if _upd.lower() in ("off", "none", "-") else chat_ref(_upd)
+# /update from a repository other than this checkout's own remote: fetch it and reset to it.
+UPSTREAM_REPO = _text("UPSTREAM_REPO")
+UPSTREAM_BRANCH = _text("UPSTREAM_BRANCH", default="main")
+GITHUB_EMAIL = _text("GITHUB_EMAIL", default="bot@example.com")
+GITHUB_USERNAME = _text("GITHUB_USERNAME", default="manhua-bot")
+def _fsub_pair(part: str) -> tuple[str | None, Any]:
+    """``Label:@name`` or ``Label:-100...`` -> (label, ref); a plain ref -> (None, ref)."""
+    if "://" not in part and ":" in part:
+        label, _, ref = part.rpartition(":")
+        if label.strip() and ref and "/" not in ref and re.fullmatch(r"@?-?\w+", ref):
+            return label.strip(), chat_ref(ref)
+    return None, chat_ref(part)
+
+
+FSUB = [pair for pair in (_fsub_pair(p) for p in _text("FSUB_CHANNELS", "FORCE_SUB_CHANNEL").replace(",", " ").split())
+        if pair[1]]
+FSUB_TEXT = _text("FORCE_SUB_TEXT")  # the owner can word the join page
+PRIVATE = _flag("PRIVATE_MODE", "IS_PRIVATE")
+# Wording for two special pages; the operator can replace either through the environment.
+BYPASS_TXT = _text("BYPASS_TXT", default=(
+    "<blockquote><b>🔑 That unlock link doesn't count</b></blockquote>\n"
+    "<blockquote>It was already opened, opened too quickly, or opened by someone else. "
+    "Please request a fresh link and open it yourself — skipping tools and shared links "
+    "don't work.</blockquote>"))
+ADMIN_MODE_TXT = _text("ADMIN_MODE_TXT", default=(
+    "<blockquote><b>🔒 Admin mode</b></blockquote>\n"
+    "<blockquote>This bot is private right now — only premium users and admins can use it. "
+    "Please try again later.</blockquote>"))
+# Health logs to the owners: a report on start, a note when going offline, then every HEALTH_HOURS.
+HEALTH_LOGS = _flag("HEALTH_LOGS", default=True)
+HEALTH_HOURS = max(1, _int("HEALTH_HOURS", default=6))
+
+# Link shortener: address with {} where the link goes, e.g. https://site.com/api?api=KEY&url={}
+SHORTENER = _text("SHORTENER_API", "SHORTENER")
+TOKEN_HOURS = _int("TOKEN_HOURS", "DURATION", default=20)
+
+def parse_limit_mb(text: str) -> int | None:
+    """A cgroup memory limit in bytes ("max" or a huge sentinel when there is none) -> MB."""
+    text = (text or "").strip()
+    if not text.isdigit():
+        return None
+    mb = int(text) // (1024 * 1024)
+    return mb if 0 < mb <= 1_000_000 else None
+
+
+def cgroup_limit_mb() -> int | None:
+    """The RAM this process is allowed (Render/Docker), if the host says so."""
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            found = parse_limit_mb(Path(path).read_text(encoding="utf-8"))
+        except OSError:
+            found = None
+        if found:
+            return found
+    return None
+
+
+def clamp_workers(limit_mb: int, workers: int, pages: int) -> tuple[int, int]:
+    """Fewer download workers on small boxes, so page pictures cannot pile up in RAM."""
+    if limit_mb <= 256:
+        return max(1, min(workers, 1)), max(1, min(pages, 2))
+    if limit_mb <= 512:
+        return max(1, min(workers, 2)), max(1, min(pages, 4))
+    if limit_mb <= 1024:
+        return max(1, min(workers, 3)), max(1, min(pages, 6))
+    return workers, pages
+
+
+# Memory safety: MEMORY_LIMIT_MB=0 detects the host limit (cgroup), else 512 (Render free).
+MEMORY_WATCHDOG = _flag("MEMORY_WATCHDOG", default=True)
+MEMORY_LIMIT_MB = _int("MEMORY_LIMIT_MB", default=0)
+MEMORY_LIMIT = MEMORY_LIMIT_MB or cgroup_limit_mb() or 512
+
+WORKERS = max(1, _int("WORKERS", default=3))
+PAGE_WORKERS = max(1, _int("PAGE_WORKERS", default=8))
+WORKERS, PAGE_WORKERS = clamp_workers(MEMORY_LIMIT, WORKERS, PAGE_WORKERS)
+FREE_LANES = max(1, _int("FREE_JOBS", default=1))
+PREMIUM_LANES = max(1, _int("PREMIUM_JOBS", default=3))
+FREE_QUEUE = _int("FREE_QUEUE", default=50)
+CHECK_MINUTES = max(5, _int("CHECK_MINUTES", default=15))
+
+PREMIUM_EMOJI = _flag("PREMIUM_EMOJI", default=True)
+PROXY = _text("PROXY_URL")
+PORT = _int("PORT")
+# Support chat: @ChisaSupport by default. Set SUPPORT_URL=off to hide the buttons.
+SUPPORT = _text("SUPPORT_URL", default="https://t.me/ChisaSupport")
+if SUPPORT.lower() in ("off", "none", "-"):
+    SUPPORT = ""
+# Page pictures: web addresses or local files (set START_PIC/PLAN_PIC/HELP_PIC to change).
+# Web ones are loaded by Telegram itself, so no download is needed.
+START_PIC = _text("START_PIC", default="https://iili.io/dvYuEtKj.jpg")
+PLAN_PIC = _text("PLAN_PIC", default="https://iili.io/omoKzxQ2.jpg")
+HELP_PIC = _text("HELP_PIC", default="https://iili.io/XJruKwox.jpg")
+
+
+def missing() -> list[str]:
+    need = {"API_ID": API_ID, "API_HASH": API_HASH, "BOT_TOKEN": BOT_TOKEN, "OWNER_ID": OWNERS}
+    return [name for name, value in need.items() if not value]
