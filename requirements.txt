@@ -6,6 +6,8 @@ WarpCrypto
 
 # Rich messages and the bot's own code.
 Pillow
+pillow-avif-plugin
+pillow-heif
 pikepdf
 curl_cffi
 SQLAlchemy

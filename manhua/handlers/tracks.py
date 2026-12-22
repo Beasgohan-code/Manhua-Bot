@@ -439,7 +439,7 @@ async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> O
             pass
     text = (message.text or "").strip()
     if text:
-        raw = text.split(",", 1)[-1] if text.startswith("data:image") else text
+        raw = "".join((text.split(",", 1)[-1] if text.startswith("data:image") else text).split())
         if raw.startswith(("http://", "https://")):
             try:
                 data = await files.picture(raw, "", 3)

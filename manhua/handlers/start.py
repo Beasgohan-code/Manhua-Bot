@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from wzgram.errors import RPCError
@@ -14,6 +15,7 @@ from ..router import MENU, allowed, button, command
 from ..text import duration, esc
 
 PARTY = 5046509860389126442  # message effect: confetti
+STARTED = int(time.time())  # the start page shows how long the bot has been up
 
 
 def person(user) -> str:

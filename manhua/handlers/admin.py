@@ -127,8 +127,19 @@ async def update(bot, message, _):
 
 
 def _git_pull() -> str:
+    def run(*args: str):
+        return subprocess.run(["git", *args], cwd=config.ROOT, capture_output=True, text=True, timeout=180)
+
     try:
-        done = subprocess.run(["git", "pull", "--ff-only"], cwd=config.ROOT, capture_output=True, text=True, timeout=120)
+        if config.UPSTREAM_REPO:  # update from a repository other than this checkout's own remote
+            run("config", "user.email", config.GITHUB_EMAIL)
+            run("config", "user.name", config.GITHUB_USERNAME)
+            fetched = run("fetch", "--depth=1", config.UPSTREAM_REPO, config.UPSTREAM_BRANCH)
+            if fetched.returncode != 0:
+                return (fetched.stderr or fetched.stdout)[-1500:]
+            done = run("reset", "--hard", "FETCH_HEAD")
+        else:
+            done = run("pull", "--ff-only")
         return "" if done.returncode == 0 else (done.stderr or done.stdout)[-1500:]
     except Exception as exc:
         return str(exc)
@@ -413,12 +424,21 @@ async def set_commands(bot, message, _):
     await ui.send(bot, message.chat.id, ui.note("✅ Command menu updated."))
 
 
+# Well-known aliases are worth a place in Telegram's menu next to their main command.
+EXTRA_COMMANDS = {"subs": "Manga you follow", "clean_tasks": "Stop all your downloads",
+                  "test_dl": "Download a chapter by its link", "dl": "Download a chapter by its link"}
+
+
 async def publish_commands(bot) -> None:
     """The commands Telegram shows, splitting admin and owner ones by who may press them."""
     everyone, admins = [], []
     for name, entry in MENU:
         item = BotCommand(name, cut(entry.about, 100))
         (admins if entry.level else everyone).append(item)
+    shown = {item.command for item in everyone + admins}
+    for name, about in EXTRA_COMMANDS.items():
+        if name not in shown:
+            everyone.append(BotCommand(name, about))
     await bot.set_bot_commands(everyone, scope=BotCommandScopeDefault())
     await bot.set_bot_commands(everyone, scope=BotCommandScopeAllPrivateChats())
     if not admins:

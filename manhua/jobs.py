@@ -801,11 +801,13 @@ def news_buttons(text: str, values: dict) -> Optional[InlineKeyboardMarkup]:
     for line in (text or "Read now - {link}").splitlines():
         row = []
         for part in line.split("|"):
-            found = re.match(r"\s*(.+?)\s*-\s*(\S+)\s*$", part)
+            found = re.match(r"\s*(.+?)\s*-\s*(\S+)\s*$", part) or re.match(r"\s*<([^>]+)>\s*(\S+)\s*$", part)
             if found:
                 url = fill(found.group(2), values, escape=False)
                 if re.match(r"(https?|tg)://", url):
                     row.append(ui.btn(fill(found.group(1), values, escape=False)[:64], url=url))
+            elif re.fullmatch(r"(?:https?|tg)://\S+", part.strip()):
+                row.append(ui.btn("Open", url=fill(part.strip(), values, escape=False)))
         lines.append(row)
     return ui.kb(*lines)
 

@@ -19,6 +19,18 @@ from xml.sax.saxutils import escape as xml_escape
 from curl_cffi.requests import AsyncSession
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
+try:  # some sites serve AVIF/HEIC pages, which Pillow cannot read on its own
+    import pillow_avif  # noqa: F401
+except Exception:
+    pass
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    pillow_heif.register_avif_opener()
+except Exception:
+    pass
+
 import config
 
 log = logging.getLogger("files")
@@ -110,6 +122,23 @@ async def picture(url: str, referer: str = "", tries: int = 4) -> bytes:
             await asyncio.sleep(2 * (attempt + 1))
         else:
             await asyncio.sleep(0.3)
+    if last == "not a picture":  # a challenge page instead of a picture: one browser-like try
+        try:
+            import cloudscraper
+
+            def grab() -> bytes:
+                client = cloudscraper.create_scraper()
+                try:
+                    reply = client.get(url, headers={"Referer": referer} if referer else {}, timeout=30)
+                    return reply.content if reply.status_code == 200 else b""
+                finally:
+                    client.close()
+
+            found = await asyncio.to_thread(grab)
+            if found and is_picture(found):
+                return found
+        except Exception:
+            pass
     raise PagesMissing(f"{last} for a page")
 
 

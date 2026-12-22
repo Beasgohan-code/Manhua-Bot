@@ -567,6 +567,20 @@ async def pages(manga: Manga, chapter: Chapter) -> Tuple[List[str], str]:
     return urls, f"{origin.scheme}://{origin.netloc}/"
 
 
+# Scanlation groups worth taking a chapter from first when several groups released
+# the same chapter number. Lower is better; anything else keeps the site's own order.
+PREFERRED_GROUPS = ("official", "utoon", "templescan", "lunatoon", "magusmanga", "asura",
+                    "violetscan", "luacomic")
+
+
+def group_rank(group: str) -> int:
+    name = (group or "").lower()
+    for index, want in enumerate(PREFERRED_GROUPS):
+        if want in name:
+            return index
+    return len(PREFERRED_GROUPS)
+
+
 def tidy(chapters: List[Chapter]) -> List[Chapter]:
     """Newest first, each link once. Sites disagree about the order they list in."""
     seen, out = set(), []
@@ -584,7 +598,8 @@ def tidy(chapters: List[Chapter]) -> List[Chapter]:
         rising = sum(b > a for a, b in zip(numbers, numbers[1:]))
         return out if falling >= rising else out[::-1]
     place = {id(c): i for i, c in enumerate(out)}
-    return sorted(out, key=lambda c: (-(c.number if c.number is not None else -1), place[id(c)]))
+    return sorted(out, key=lambda c: (-(c.number if c.number is not None else -1),
+                                      group_rank(c.group), place[id(c)]))
 
 
 def site_url(manga: Manga) -> str:

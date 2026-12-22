@@ -72,7 +72,10 @@ async def fresh(row: dict, chapters: List[Chapter]) -> List[Chapter]:
             continue
         if chapter.ident in done or (retry.get(chapter.ident) or [0, 0])[1] > now:
             continue
-        if chapter.ident not in best or (options.get("group") and chapter.group == options["group"]):
+        chosen = best.get(chapter.ident)
+        if chosen is None or (options.get("group") and chapter.group == options["group"]) \
+                or (not options.get("group")
+                    and engine.group_rank(chapter.group) < engine.group_rank(chosen.group)):
             best[chapter.ident] = chapter
     order = {c.url: i for i, c in enumerate(chapters)}
     return sorted(best.values(), key=lambda c: -order[c.url])

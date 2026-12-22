@@ -1,8 +1,9 @@
 """Everything the bot reads from the environment (or from a .env file)."""
 
 import os
+import re
 from pathlib import Path
-from typing import List
+from typing import Any, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 
@@ -79,7 +80,22 @@ LOG_CHAT = chat_ref(_text("LOG_GROUP", "LOG_CHANNEL")) if _text("LOG_GROUP", "LO
 # announces itself in UPDATE_CHANNEL on start. Both are the operator's own choice.
 CONSTANT_DUMP = chat_ref(_text("CONSTANT_DUMP_CHANNEL")) if _text("CONSTANT_DUMP_CHANNEL") else None
 UPDATE_CHANNEL = chat_ref(_text("UPDATE_CHANNEL")) if _text("UPDATE_CHANNEL") else None
-FSUB = [ref for ref in map(chat_ref, _text("FSUB_CHANNELS", "FORCE_SUB_CHANNEL").replace(",", " ").split()) if ref]
+# /update from a repository other than this checkout's own remote: fetch it and reset to it.
+UPSTREAM_REPO = _text("UPSTREAM_REPO")
+UPSTREAM_BRANCH = _text("UPSTREAM_BRANCH", default="master")
+GITHUB_EMAIL = _text("GITHUB_EMAIL", default="bot@example.com")
+GITHUB_USERNAME = _text("GITHUB_USERNAME", default="manhua-bot")
+def _fsub_pair(part: str) -> Tuple[Optional[str], Any]:
+    """``Label:@name`` or ``Label:-100...`` -> (label, ref); a plain ref -> (None, ref)."""
+    if "://" not in part and ":" in part:
+        label, _, ref = part.rpartition(":")
+        if label.strip() and ref and "/" not in ref and re.fullmatch(r"@?-?\w+", ref):
+            return label.strip(), chat_ref(ref)
+    return None, chat_ref(part)
+
+
+FSUB = [pair for pair in (_fsub_pair(p) for p in _text("FSUB_CHANNELS", "FORCE_SUB_CHANNEL").replace(",", " ").split())
+        if pair[1]]
 FSUB_TEXT = _text("FORCE_SUB_TEXT")  # the owner can word the join page
 PRIVATE = _flag("PRIVATE_MODE", "IS_PRIVATE")
 

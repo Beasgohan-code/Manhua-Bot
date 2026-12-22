@@ -68,7 +68,7 @@ def num_range(numbers: List[Optional[float]], pad: int = 0) -> str:
     known = sorted({n for n in numbers if n is not None})
     if not known:
         return "?"
-    return num(known[0], pad) if len(known) == 1 else f"{num(known[0], pad)}-{num(known[-1], pad)}"
+    return num(known[0], pad) if len(known) == 1 else f"{num(known[0], pad)} ~ {num(known[-1], pad)}"
 
 
 def parse_picks(text: str) -> List[tuple]:
@@ -175,9 +175,9 @@ DEFAULT_UPDATE = "<b>{manga}</b>\n<blockquote>Chapter {num} is out!</blockquote>
 ALIASES = {
     "manga_title": "manga", "manga_name": "manga", "title": "manga", "name": "manga",
     "chapter": "num", "chapter_num": "num", "chapter_number": "num", "chap_no": "num", "chap_num": "num",
-    "episode": "num", "episode_number": "num", "number": "num",
-    "chap_title": "chapter_title", "chapter_name": "chapter_title",
-    "chapter_link": "link", "url": "link", "post": "link",
+    "episode": "num", "episode_number": "num", "episode_num": "num", "number": "num",
+    "chap_title": "chapter_title", "chapter_name": "chapter_title", "ch_num": "num", "ep_num": "num",
+    "chapter_link": "link", "url": "link", "post": "link", "read_link": "link", "read_url": "link",
     "channel_link": "channel_url", "file_name": "file", "quality": "quality",
 }
 FIELDS = {

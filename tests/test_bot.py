@@ -632,3 +632,86 @@ def test_inline_search(tmp_path, monkeypatch):
 
 async def stub_iq(bot):
     await db.seen(UID, "Test", "testuser")
+
+
+# ------------------------------------------------------------------ extracted helpers
+def test_group_preference_and_tidy():
+    assert engine.group_rank("Asura Scans") < engine.group_rank("Some Random Group")
+    assert engine.group_rank("Official (WEBTOON)") == 0
+    assert engine.group_rank("") == len(engine.PREFERRED_GROUPS)
+    chapters = [Chapter("Chapter 5", "https://x/5/random", 5.0, "Random Team"),
+                Chapter("Chapter 5", "https://x/5/asura", 5.0, "Asura Scans"),
+                Chapter("Chapter 4", "https://x/4", 4.0)]
+    ordered = engine.tidy(chapters)
+    assert [c.group for c in ordered[:2]] == ["Asura Scans", "Random Team"]
+
+
+def test_watch_prefers_known_group(tmp_path):
+    async def body():
+        row, _ = await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                                    url="https://x/manga/sl", manga={}, backups=[], last_number=4.0,
+                                    opts={}, next_check=db.now(), paused=False, fails=0, error="",
+                                    last_url="", checked=0)
+        chapters = [Chapter("Chapter 5", "https://x/5/random", 5.0, "Random Team"),
+                    Chapter("Chapter 5", "https://x/5/asura", 5.0, "Asura Scans")]
+        found = await watch.fresh(row, chapters)
+        assert len(found) == 1 and found[0].group == "Asura Scans"
+        # A group picked on the track page still wins over the preference list.
+        await db.set_track(row["id"], opts={"group": "Random Team"})
+        found = await watch.fresh(await db.track(row["id"]), chapters)
+        assert len(found) == 1 and found[0].group == "Random Team"
+    run(tmp_path, body)
+
+
+def test_fsub_pairs():
+    import config
+    assert config._fsub_pair("News:@mychan") == ("News", "mychan")
+    assert config._fsub_pair("Label:-100123") == ("Label", -100123)
+    assert config._fsub_pair("@mychan") == (None, "mychan")
+    assert config._fsub_pair("-100123") == (None, -100123)
+    assert config._fsub_pair("https://t.me/mychan") == (None, "mychan")
+
+
+def test_num_range_and_template_aliases():
+    from manhua.text import fill, num_range
+    assert num_range([1.0, 3.0]) == "1 ~ 3"
+    assert num_range([7.0], pad=3) == "007"
+    assert num_range([]) == "?"
+    assert fill("{read_link}", {"link": "https://t.me/x"}) == "https://t.me/x"
+    assert fill("{ch_num}", {"num": "12"}) == "12"
+
+
+def test_news_button_formats():
+    values = {"link": "https://t.me/manga/7"}
+
+    def urls(markup):
+        return [(b.text, b.url) for row in markup.inline_keyboard for b in row]
+
+    assert ("Read now", "https://t.me/manga/7") in urls(jobs.news_buttons("Read now - {link}", values))
+    assert ("Read now", "https://t.me/manga/7") in urls(jobs.news_buttons("<Read now>{link}", values))
+    assert urls(jobs.news_buttons("https://t.me/manga/7", values)) == [("Open", "https://t.me/manga/7")]
+    assert jobs.news_buttons("off", values) is None
+
+
+def test_picture_from_spaced_base64(tmp_path):
+    import base64
+
+    async def body():
+        bot = FakeBot()
+        encoded = base64.b64encode(jpeg()).decode()
+        spaced = "\n".join(encoded[i:i + 40] for i in range(0, len(encoded), 40))
+        data = await tracks.picture_from(bot, message(spaced))
+        assert data and data[:3] == b"\xff\xd8\xff"
+        wrapped = await tracks.picture_from(bot, message("data:image/jpeg;base64," + spaced))
+        assert wrapped and wrapped[:3] == b"\xff\xd8\xff"
+    run(tmp_path, body)
+
+
+def test_publish_commands_include_aliases(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await stub_iq(bot)
+        await admin.publish_commands(bot)
+        names = {item.command for item in bot.commands[0][0]}
+        assert {"subs", "clean_tasks", "test_dl", "dl", "start", "settings"} <= names
+    run(tmp_path, body)

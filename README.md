@@ -74,6 +74,11 @@ Without `DATABASE_URL` everything is stored in a SQLite file under `DATA_DIR` (d
 `data/bot.db`). A MongoDB address is refused on purpose — this bot uses PostgreSQL/SQLite.
 A session file (`manhua.session`) is created in `DATA_DIR` on first run.
 
+With `PORT` set, the bot also answers on that port (hosts like Railway/Render check it).
+Force-sub channels can carry a label — `News:@mychannel` shows as "News" on the join page.
+`/update` pulls this checkout's remote; set `UPSTREAM_REPO`/`UPSTREAM_BRANCH` to update
+from another repository instead.
+
 ### Tests
 
 ```bash

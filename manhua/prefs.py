@@ -96,7 +96,7 @@ async def not_joined(bot, uid: int) -> List[Tuple[str, str]]:
     from wzgram.errors import RPCError, UserNotParticipant
 
     out = []
-    for chat in config.FSUB:
+    for label, chat in config.FSUB:
         if _member.get((uid, chat), 0) > time.monotonic():
             continue
         try:
@@ -110,10 +110,13 @@ async def not_joined(bot, uid: int) -> List[Tuple[str, str]]:
         except UserNotParticipant:
             if chat not in _links:
                 try:
-                    info = await bot.get_chat(chat)
-                    link = f"https://t.me/{info.username}" if info.username else (
-                        info.invite_link or (await bot.create_chat_invite_link(chat)).invite_link)
-                    _links[chat] = (info.title or "Channel", link)
+                    if label and isinstance(chat, str):  # the label is the name, the ref is the link
+                        _links[chat] = (label, f"https://t.me/{chat}")
+                    else:
+                        info = await bot.get_chat(chat)
+                        link = f"https://t.me/{info.username}" if info.username else (
+                            info.invite_link or (await bot.create_chat_invite_link(chat)).invite_link)
+                        _links[chat] = (label or info.title or "Channel", link)
                 except RPCError:
                     continue  # the bot is not an admin there: do not lock everybody out
             out.append(_links[chat])

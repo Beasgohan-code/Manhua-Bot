@@ -16,6 +16,30 @@ from manhua.handlers import settings, start, tracks  # noqa: F401
 log = logging.getLogger("bot")
 
 
+def _serve_port() -> None:
+    """Hosts like Railway or Render want something listening on $PORT. A tiny page is enough."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"Manhua Bot is running.\n")
+
+        def log_message(self, *args):
+            pass
+
+    def run() -> None:
+        try:
+            ThreadingHTTPServer(("0.0.0.0", config.PORT), Handler).serve_forever()
+        except Exception:
+            log.exception("could not listen on port %s", config.PORT)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def wire(bot) -> None:
     """Every update goes through the router, or to the channel reader."""
 
@@ -63,6 +87,8 @@ async def amain(bot) -> None:
 
     restored = await jobs.start(bot)
     watch.start()
+    if config.PORT:
+        _serve_port()
     if config.UPDATE_CHANNEL:
         try:
             await ui.send(bot, config.UPDATE_CHANNEL,
