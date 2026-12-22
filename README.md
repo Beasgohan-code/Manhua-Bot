@@ -81,8 +81,9 @@ Without `DATABASE_URL` everything is stored in a SQLite file under `DATA_DIR` (d
 `data/bot.db`). A MongoDB address is refused on purpose — this bot uses PostgreSQL/SQLite.
 A session file (`manhua.session`) is created in `DATA_DIR` on first run.
 
-With `PORT` set, `keep_alive.py` also answers on that port (hosts like Railway/Render check
-it, and sleeping hosts stay awake); `KEEP_ALIVE_URL` is pinged every five minutes if set.
+With `PORT` set, `keep_alive.py` answers there (`/` and `/health`) and pings the bot every
+five minutes — via `RENDER_EXTERNAL_URL` on Render, or `KEEP_ALIVE_URL` if you set one —
+so sleeping hosts stay awake.
 Force-sub channels can carry a label — `News:@mychannel` shows as "News" on the join page.
 `/update` pulls this checkout's remote; set `UPSTREAM_REPO`/`UPSTREAM_BRANCH` to update
 from another repository instead.

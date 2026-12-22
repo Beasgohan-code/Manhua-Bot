@@ -728,32 +728,34 @@ def test_ping_command_and_deltask(tmp_path):
     run(tmp_path, body)
 
 
-def test_keep_alive_server():
-    import json
+def test_keep_alive_server(monkeypatch):
+    import importlib
     import socket
     import time as clock
     import urllib.request
-
-    import keep_alive
 
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
     probe.close()
-    keep_alive.keep_alive(port)
-    body = b""
+    monkeypatch.setenv("PORT", str(port))
+    import keep_alive
+
+    importlib.reload(keep_alive)
+    assert keep_alive.PORT == port
+    keep_alive.keep_alive()
+    body = ""
     deadline = clock.time() + 15
     while clock.time() < deadline:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply:
-                body = reply.read()
+                body = reply.read().decode("utf-8", "replace")
             break
         except Exception:
             clock.sleep(0.3)
-    assert b"running" in body.lower()
+    assert "ʀᴜɴɴɪɴɢ" in body
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
-        data = json.loads(reply.read())
-    assert data["ok"] is True and data["uptime_seconds"] >= 0
+        assert reply.read().decode().strip() == "OK"
 
 
 def test_madara_scraper_parsing():

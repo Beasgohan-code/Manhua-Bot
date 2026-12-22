@@ -18,9 +18,12 @@ log = logging.getLogger("bot")
 
 def _serve_port() -> None:
     """Hosts like Railway or Render want something listening on $PORT: see keep_alive.py."""
-    import keep_alive
+    try:
+        import keep_alive
 
-    keep_alive.keep_alive(config.PORT)
+        keep_alive.keep_alive()
+    except Exception:
+        log.exception("keep-alive failed to start")
 
 
 def wire(bot) -> None:

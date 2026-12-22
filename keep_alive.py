@@ -1,104 +1,64 @@
-"""A tiny web server that keeps the bot awake on hosts that sleep.
+"""Keep the bot awake on hosts that sleep (Render & friends).
 
-Start it from the bot with ``keep_alive()`` (runs in a thread, on $PORT), or
-run this file on its own: ``python keep_alive.py``. Flask is used when it is
-installed; otherwise a small stdlib server answers instead. Set
-KEEP_ALIVE_URL to also ping that address every five minutes, for external
-cron services.
+A small Flask health server plus a thread that pings this bot every five
+minutes, so the host does not put it to sleep. Started by bot.py when PORT
+is set, or on its own with ``python keep_alive.py``.
 """
 
-from __future__ import annotations
-
+import logging
 import os
 import threading
 import time
-import urllib.request
 
-STARTED = time.monotonic()
-app = None
+import requests
+from flask import Flask
 
-try:
-    from flask import Flask
+import config
 
-    app = Flask(__name__)
+log = logging.getLogger("keepalive")
+PORT = config.PORT or int(os.environ.get("PORT", "8080"))
 
-    @app.route("/")
-    def home():
-        return _page()
+# ── Flask health check ────────────────────────────────────────────────────────
 
-    @app.route("/health")
-    def health():
-        return {"ok": True, "uptime_seconds": int(time.monotonic() - STARTED)}
-except Exception:  # Flask not installed: the stdlib server below is used instead
-    app = None
+_flask = Flask(__name__)
 
 
-def _uptime() -> str:
-    seconds = int(time.monotonic() - STARTED)
-    parts = []
-    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
-        if seconds >= size:
-            parts.append(f"{seconds // size}{unit}")
-            seconds %= size
-    return " ".join(parts[:2]) or f"{seconds}s"
+@_flask.route("/")
+def _home():
+    return "❍ ᴍᴀɴʜᴜᴀʙᴏᴛ ɪꜱ ʀᴜɴɴɪɴɢ 💕", 200
 
 
-def _page() -> str:
-    return ("<!doctype html><title>Manhua Bot</title>"
-            "<h1>Manhua Bot is running</h1>"
-            f"<p>Online for {_uptime()}.</p>")
+@_flask.route("/health")
+def _health():
+    return "OK", 200
 
 
-def _run_stdlib(port: int) -> None:
-    import json
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path.startswith("/health"):
-                body = json.dumps(
-                    {"ok": True, "uptime_seconds": int(time.monotonic() - STARTED)}).encode()
-                kind = "application/json"
-            else:
-                body = _page().encode()
-                kind = "text/html; charset=utf-8"
-            self.send_response(200)
-            self.send_header("Content-Type", kind)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args):
-            pass
-
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+def _run_flask() -> None:
+    _flask.run(host="0.0.0.0", port=PORT, use_reloader=False)
 
 
-def server(port: int | None = None) -> None:
-    """Serve forever (blocks). The classic keep-alive entry point."""
-    chosen = int(port or os.environ.get("PORT") or 8080)
-    if app is not None:
-        app.run(host="0.0.0.0", port=chosen, threaded=True)
-    else:
-        _run_stdlib(chosen)
+# ── Keep-Alive ────────────────────────────────────────────────────────────────
 
-
-def _ping_loop() -> None:
-    url = os.environ.get("KEEP_ALIVE_URL", "").strip()
-    if not url:
-        return
+def _keep_alive() -> None:
+    url = (os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL")
+           or f"http://127.0.0.1:{PORT}")
     while True:
         try:
-            urllib.request.urlopen(url, timeout=20).read()
-        except Exception:
-            pass
+            requests.get(url, timeout=10)
+            log.info(f"Keep-alive ping sent → {url}")
+        except Exception as e:
+            log.warning(f"Keep-alive ping failed: {e}")
         time.sleep(300)
 
 
-def keep_alive(port: int | None = None) -> None:
-    """Start the web server (and the optional ping loop) in background threads."""
-    threading.Thread(target=server, args=(port,), daemon=True).start()
-    threading.Thread(target=_ping_loop, daemon=True).start()
+def keep_alive() -> None:
+    """Start the Flask health server and the ping thread."""
+    threading.Thread(target=_run_flask, daemon=True).start()
+    threading.Thread(target=_keep_alive, daemon=True).start()
+    log.info(f"Flask health server on port {PORT}")
+    log.info("Keep-alive thread started")
 
 
 if __name__ == "__main__":
-    server()
+    keep_alive()
+    threading.Event().wait()
