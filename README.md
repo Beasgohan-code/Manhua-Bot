@@ -1,6 +1,6 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot. It searches **55 sites at once** (70 scrapers),
+A Telegram manga/manhwa/manhua bot. It searches **69 sites at once**,
 downloads chapters as PDF/CBZ,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
@@ -74,7 +74,8 @@ Without `DATABASE_URL` everything is stored in a SQLite file under `DATA_DIR` (d
 `data/bot.db`). A MongoDB address is refused on purpose — this bot uses PostgreSQL/SQLite.
 A session file (`manhua.session`) is created in `DATA_DIR` on first run.
 
-With `PORT` set, the bot also answers on that port (hosts like Railway/Render check it).
+With `PORT` set, `keep_alive.py` also answers on that port (hosts like Railway/Render check
+it, and sleeping hosts stay awake); `KEEP_ALIVE_URL` is pinged every five minutes if set.
 Force-sub channels can carry a label — `News:@mychannel` shows as "News" on the join page.
 `/update` pulls this checkout's remote; set `UPSTREAM_REPO`/`UPSTREAM_BRANCH` to update
 from another repository instead.
@@ -95,7 +96,8 @@ The tests run fully offline with a fake Telegram client.
 | `bot.py` | entry point and update wiring |
 | `config.py` | every setting from the environment / `.env` |
 | `manhua/` | this bot's own code (db, engine, jobs, watch, ui, handlers) |
-| `sources/`, `Webs/`, `plugins/`, `models/`, `tools/` | the 70 scrapers |
+| `sources/`, `Webs/`, `plugins/`, `models/`, `tools/` | the site scrapers |
+| `keep_alive.py` | tiny web server that keeps the bot awake on sleeping hosts |
 | `richgram/` | vendored richgram (see the note in `requirements.txt`) |
 | `assets/` | premium emoji IDs and the start picture |
 | `tests/` | offline tests with a fake client |

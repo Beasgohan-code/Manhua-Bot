@@ -181,11 +181,41 @@ SITES: Dict[str, Site] = {site.key: site for site in (
     Site("manhwa18", "Manhwa18", ("W:manhwa18",), adult=True),
     Site("mangadistrict", "Manga District", ("P:mangadistrict",), adult=True),
     Site("omega", "Omega Scans", ("P:omgeascans",), adult=True),
+    # Sites on the Madara WordPress theme: one shared scraper, address in _OPTIONS.
+    Site("madaradex", "MadaraDex", ("S:madara/madaradex",)),
+    Site("kensscan", "Kensscan", ("S:madara/kensscan",)),
+    Site("zazamanga", "Zazamanga", ("S:madara/zazamanga",)),
+    Site("aquamanga", "Aqua Manga", ("S:madara/aquamanga",)),
+    Site("topmanhua", "TopManhua", ("S:madara/topmanhua",)),
+    Site("cocomic", "Cocomic", ("S:madara/cocomic",)),
+    Site("bunmanga", "Bun Manga", ("S:madara/bunmanga",)),
+    Site("rubycomics", "Ruby Comics", ("S:madara/rubycomics",)),
+    Site("yakshacomics", "Yaksha Comics", ("S:madara/yakshacomics",)),
+    Site("setsuscans", "Setsu Scans", ("S:madara/setsuscans",)),
+    Site("manhwatoon", "Manhwa Toon", ("S:madara/manhwatoon",)),
+    Site("apollcomics", "Apoll Comics", ("S:madara/apollcomics",), lang="es"),
+    Site("barmanga", "BarManga", ("S:madara/barmanga",), lang="es"),
+    Site("dragontranslation", "Dragon Translation", ("S:madara/dragontranslation",), lang="es"),
 )}
 LANGUAGES = {"es-la": "es"}
 _OPTIONS = {
     "P:mangadex/es": {"language": ("es-la", "es")},
     "P:ninemanga/es": {"language": "es"},
+    # Every site running the Madara theme uses the same scraper (sources/scrapers/madara.py).
+    "S:madara/madaradex": {"base_url": "https://madaradex.org", "sf": "madaradex"},
+    "S:madara/kensscan": {"base_url": "https://kensscan.com", "sf": "kensscan"},
+    "S:madara/zazamanga": {"base_url": "https://www.zazamanga.com", "sf": "zazamanga"},
+    "S:madara/aquamanga": {"base_url": "https://aquamanga.io", "sf": "aquamanga"},
+    "S:madara/topmanhua": {"base_url": "https://www.topmanhua.fan", "sf": "topmanhua"},
+    "S:madara/cocomic": {"base_url": "https://cocomic.co", "sf": "cocomic"},
+    "S:madara/bunmanga": {"base_url": "https://bunmanga.com", "sf": "bunmanga"},
+    "S:madara/rubycomics": {"base_url": "https://rubycomics.net", "sf": "rubycomics"},
+    "S:madara/yakshacomics": {"base_url": "https://yakshacomics.com", "sf": "yakshacomics"},
+    "S:madara/setsuscans": {"base_url": "https://setsuscans.com", "sf": "setsuscans"},
+    "S:madara/manhwatoon": {"base_url": "https://www.manhwatoon.com", "sf": "manhwatoon"},
+    "S:madara/apollcomics": {"base_url": "https://apollcomics.es", "sf": "apollcomics"},
+    "S:madara/barmanga": {"base_url": "https://archiviumbar.com", "sf": "barmanga"},
+    "S:madara/dragontranslation": {"base_url": "https://dragontranslation.org", "sf": "dragontranslation"},
 }
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 

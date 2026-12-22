@@ -715,3 +715,100 @@ def test_publish_commands_include_aliases(tmp_path):
         names = {item.command for item in bot.commands[0][0]}
         assert {"subs", "clean_tasks", "test_dl", "dl", "start", "settings"} <= names
     run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ keep-alive, ping, new sites
+def test_ping_command_and_deltask(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await router.on_message(bot, message("/ping"))
+        assert "Pong" in bot.text_sent_to(UID)
+        assert "Online for" in bot.text_sent_to(UID)
+        assert router.COMMANDS["deltask"] is router.COMMANDS["clean_tasks"]
+    run(tmp_path, body)
+
+
+def test_keep_alive_server():
+    import json
+    import socket
+    import time as clock
+    import urllib.request
+
+    import keep_alive
+
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    keep_alive.keep_alive(port)
+    body = b""
+    deadline = clock.time() + 15
+    while clock.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as reply:
+                body = reply.read()
+            break
+        except Exception:
+            clock.sleep(0.3)
+    assert b"running" in body.lower()
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
+        data = json.loads(reply.read())
+    assert data["ok"] is True and data["uptime_seconds"] >= 0
+
+
+def test_madara_scraper_parsing():
+    import asyncio as _asyncio
+
+    from sources.scrapers.madara import MadaraWebs
+
+    scraper = MadaraWebs(base_url="https://madaradex.org", sf="madaradex")
+    search_html = ("<div class='c-tabs-item__content'><div class='post-title'>"
+                   "<a href='https://madaradex.org/manga/solo-leveling/'>Solo Leveling</a></div>"
+                   "<img data-src='https://madaradex.org/cover.jpg'></div>")
+    manga_html = ("<div class='summary_image'><img src='/cover.jpg'></div>"
+                  "<div class='post-title'><h1>Solo Leveling</h1></div>"
+                  "<div class='post-content_item'><h5>Status</h5>"
+                  "<div class='summary-content'>Ongoing</div></div>"
+                  "<div class='genres-content'><a>Action</a><a>Fantasy</a></div>"
+                  "<div class='summary__content'><p>A hunter story.</p></div>"
+                  "<ul><li class='wp-manga-chapter'>"
+                  "<a href='https://madaradex.org/manga/solo-leveling/chapter-2/'>Chapter 2 (Asura)</a></li>"
+                  "<li class='wp-manga-chapter'>"
+                  "<a href='https://madaradex.org/manga/solo-leveling/chapter-1/'>Chapter 1</a></li></ul>")
+    chapter_html = ("<div class='reading-content'><img data-src='https://cdn.example/1.jpg'>"
+                    "<img src='https://cdn.example/2.jpg'>"
+                    "<img data-src='data:image/gif;base64,x'></div>")
+
+    async def fake_get(url, headers=None, **kw):
+        if "?s=" in url:
+            return search_html
+        if "/chapter-" in url:
+            return chapter_html
+        return manga_html
+
+    scraper.get = fake_get
+
+    async def body():
+        found = await scraper.search("solo")
+        assert found and found[0]["title"] == "Solo Leveling"
+        assert found[0]["poster"].endswith("cover.jpg")
+        data = await scraper.get_chapters(
+            {"title": "Solo Leveling", "url": found[0]["url"], "poster": found[0]["poster"]})
+        rows = scraper.iter_chapters(data, 1)
+        assert len(rows) == 2 and rows[0]["title"] == "Chapter 2" and rows[0]["group"] == "Asura"
+        assert "Ongoing" in data["msg"]
+        pics = await scraper.get_pictures(rows[0]["url"], data)
+        assert pics == ["https://cdn.example/1.jpg", "https://cdn.example/2.jpg"]
+
+    _asyncio.run(body())
+
+
+def test_new_madara_sites_wired():
+    for key in ("madaradex", "kensscan", "zazamanga", "aquamanga", "topmanhua", "cocomic",
+                "bunmanga", "rubycomics", "yakshacomics", "setsuscans", "manhwatoon"):
+        assert key in engine.SITES, key
+    for key in ("apollcomics", "barmanga", "dragontranslation"):
+        assert engine.SITES[key].lang == "es", key
+    assert len(engine.SITES) == 69
+    assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
+    assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"

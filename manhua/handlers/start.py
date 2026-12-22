@@ -138,6 +138,18 @@ async def plan(bot, target, *_):
         [ui.btn("Home", "home", "🏠")]))
 
 
+@command("ping", about="How fast the bot answers", section="Reading")
+async def ping(bot, message, _):
+    sent = getattr(message, "date", None)
+    stamp = sent.timestamp() if hasattr(sent, "timestamp") else sent
+    now = db.now()
+    rows = []
+    if isinstance(stamp, (int, float)) and 0 <= now - stamp < 3600:
+        rows.append(("Answer time", f"{max(0, int((now - stamp) * 1000))} ms"))
+    rows.append(("Online for", duration(now - STARTED)))
+    await ui.send(bot, message.chat.id, ui.head("🏓 Pong!") + ui.kv(rows))
+
+
 # ------------------------------------------------------------------ unlocking downloads
 async def token_page(bot, target) -> bool:
     """Ask for the daily unlock when a shortener is set. True when the user has to do it first."""

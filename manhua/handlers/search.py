@@ -534,6 +534,8 @@ async def queue_page(bot, target, *_):
     lines = []
     for task in tasks[:12]:
         step = jobs.STEPS[task.step]
+        if task.id in jobs.running:
+            step = "▶ " + step
         if task.id in jobs.running and task.total:
             step += f" {task.done * 100 // max(1, task.total)}%"
         lines.append((esc(cut(task.manga.title, 40)), esc(task.label), step))
@@ -560,7 +562,7 @@ async def stop_all(bot, query, *_):
     await queue_page(bot, query)
 
 
-@command("clean_tasks", "clean_queue", "cancel", about="Stop all your downloads", section="Reading")
+@command("clean_tasks", "clean_queue", "cancel", "deltask", about="Stop all your downloads", section="Reading")
 async def clean(bot, message, link):
     uid = message.from_user.id
     if link.startswith("http"):  # /cancel <link> ends a subscription

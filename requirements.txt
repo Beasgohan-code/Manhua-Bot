@@ -13,6 +13,7 @@ curl_cffi
 SQLAlchemy
 asyncpg
 aiosqlite
+Flask  # keep_alive.py, when installed; a stdlib server is used otherwise
 
 # The cloned scrapers (sources/, Webs/, plugins/) need these.
 beautifulsoup4
