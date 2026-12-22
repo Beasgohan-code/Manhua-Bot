@@ -84,6 +84,8 @@ def setup_logging() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
     # Sites occasionally serve odd encodings; bs4 replacing a character is not an error.
     logging.getLogger("bs4.dammit").setLevel(logging.ERROR)
+    # wzgram drafts still pass the old rich_message arg; harmless noise, not our bug.
+    logging.getLogger("pyrogram.methods.messages.send_rich_message_draft").setLevel(logging.ERROR)
     rich = logging.getLogger("richgram")
     rich.setLevel(logging.DEBUG)
     rich.addFilter(_Louder())

@@ -1657,3 +1657,14 @@ def test_theme_directory_and_param_overrides():
         assert seen[0].startswith("https://myreadingcomic.com/search/?q=")
 
     _asyncio.run(body())
+
+
+def test_classic_handles_channel_names():
+    """ui.send also gets channel usernames (@ChisaUpdates startup post): must not crash."""
+    import asyncio as _asyncio
+
+    from manhua import ui
+
+    assert _asyncio.run(ui._classic("ChisaUpdates")) is False
+    assert _asyncio.run(ui._classic(-1001234567)) is False
+    assert _asyncio.run(ui._classic(None)) is False

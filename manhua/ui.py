@@ -270,8 +270,9 @@ def _media(picture: Union[str, Path, None]) -> list | None:
     return [InputRichMessageMedia(id="pic", media=InputMediaPhoto(str(picture)))]
 
 
-async def _classic(chat: int) -> bool:
-    return chat > 0 and bool((await db.settings(chat)).get("classic"))
+async def _classic(chat) -> bool:
+    """Classic (non-rich) messages are a per-user setting; channels and names have no settings."""
+    return isinstance(chat, int) and chat > 0 and bool((await db.settings(chat)).get("classic"))
 
 
 def _preview(url: str | None) -> LinkPreviewOptions:
