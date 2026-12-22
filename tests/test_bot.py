@@ -1581,7 +1581,7 @@ def test_home_keyboard_is_an_ordered_grid_with_both_channels():
     assert "https://t.me/ChisaSupport" in urls
     assert "https://t.me/ChisaUpdates" in urls
     assert all(len(row) <= 2 for row in grid)  # a grid, not a sea
-    assert [data for _, _, data in flat if data] == ["find", "l:1", "queue", "ch", "s", "plan", "help"]
+    assert [data for _, _, data in flat if data] == ["find", "random", "l:1", "queue", "ch", "s", "plan", "help"]
 
 
 def test_help_sections_have_a_fixed_order():
@@ -1812,8 +1812,10 @@ def test_home_shows_status_and_continue(tmp_path):
         await router.on_message(bot, message("/start"))
         _chat, text, markup = bot.sent[-1]
         assert "Following" in text and "Free" in text and "Uptime" in text
+        assert "sites</b> at once" in text and "PDF or CBZ" in text  # the feature table reads clearly
         datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
         assert any(d.startswith("m:") for d in datas)  # Continue back to the series
+        assert any(d == "random" for d in datas)  # 🎲 Random sits next to Search
 
         await db.seen(4242, "Other", "other")
         await router.on_message(bot, message("/start", uid=4242))
@@ -1966,3 +1968,22 @@ def test_page_gate_is_shared_and_bounded():
 
     assert files._download_gate() is files._download_gate()
     assert files._download_gate()._value == config.PAGE_WORKERS
+
+
+def test_home_random_button_opens_random_manga(tmp_path, monkeypatch):
+    from manhua.handlers import search as search_h
+    from manhua.handlers import start as start_h
+
+    async def body():
+        bot = FakeBot()
+        calls = []
+
+        async def fake_random(bot_, target, _):
+            calls.append(target)
+
+        monkeypatch.setattr(search_h, "random_manga", fake_random)
+        q = query("random")
+        await start_h.random_button(bot, q)
+        assert calls == [q]  # the button runs the same /random flow
+
+    run(tmp_path, body)

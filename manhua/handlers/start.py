@@ -29,10 +29,10 @@ def ordered_sections(sections: dict) -> list:
 
 
 def home_keyboard():
-    """The start page buttons: one ordered grid, support and updates paired at the end."""
+    """The start page buttons: search and random first, then your manga, links at the end."""
     updates = ui.channel_url(config.UPDATE_CHANNEL)
     return ui.kb(
-        [ui.btn("Search", "find", "🔍", "blue")],
+        [ui.btn("Search", "find", "🔍", "blue"), ui.btn("Random", "random", "🎲")],
         [ui.btn("My manga", "l:1", "🔔"), ui.btn("Queue", "queue", "📋")],
         [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
         [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
@@ -86,14 +86,18 @@ async def home(bot, target, *_):
     tracks = await db.user_tracks(uid)
     text = (
         ui.head(f"✨ {esc(bot.me.first_name)}", 2)
-        + f"<p>Hi {person(user)}! Send me the name of a manga, manhwa or manhua — I search "
-          f"<b>{len(engine.SITES)} sites</b> at once and bring chapters back as PDF or CBZ. "
-          f"Follow a series and new chapters come to you; link a channel and the bot posts there itself.</p>"
+        + f"<p>Hi {person(user)}! 👋</p>"
+        + ui.table(None, [
+            ("🔍 <b>Search</b>", f"send any title — I check <b>{len(engine.SITES)} sites</b> at once"),
+            ("📥 <b>Download</b>", "chapters as PDF or CBZ, one chapter or all of them"),
+            ("🔔 <b>Follow</b>", "new chapters land in your DMs automatically"),
+            ("📢 <b>Channels</b>", "link yours and I post new chapters there"),
+        ])
+        + ui.note("Just send a title to begin — or tap 🎲 Random for a surprise.")
         + ui.kv([
             ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
             ("Following", len(tracks)),
             ("Waiting now", len(jobs.of_user(uid))),
-            ("Sites", len(engine.SITES)),
             ("Uptime", duration(db.now() - STARTED)),
         ])
     )
@@ -107,6 +111,13 @@ async def home(bot, target, *_):
             pass  # a broken saved series must never break the start page
     picture = config.START_PIC if ui.usable_picture(config.START_PIC) else None
     await ui.show(bot, target, text, ui.kb(*rows), picture)
+
+
+@button("random")
+async def random_button(bot, query, *_):
+    from . import search  # imported here to avoid a cycle at load time
+
+    await search.random_manga(bot, query, "")
 
 
 @button("joined", free=True)
