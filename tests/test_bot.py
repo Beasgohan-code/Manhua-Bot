@@ -2020,3 +2020,22 @@ def test_button_is_answered_before_the_handler_runs(tmp_path):
         assert seen == [True]  # the spinner stopped before the handler even started
 
     run(tmp_path, body)
+
+
+def test_startup_waits_out_telegram_flood_limit():
+    # A flood-limited sign-in must sleep and retry, not crash (which would loop the limit higher).
+    import bot as botmod
+    from wzgram.errors import FloodWait
+
+    waits, calls = [], {"n": 0}
+
+    def start_once():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FloodWait(value=120)
+        if calls["n"] == 2:
+            raise FloodWait(value=0)
+
+    botmod._run_guarded(start_once, sleep=waits.append)
+    assert calls["n"] == 3
+    assert waits == [130.0, 30.0]  # asked-for wait + margin, with a floor

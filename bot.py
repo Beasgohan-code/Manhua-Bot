@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 
 from wzgram import idle
 from wzgram.enums import ChatType
+from wzgram.errors import FloodWait
 
 import config
 from manhua import app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
@@ -131,17 +133,42 @@ async def _run(bot) -> None:
         await db.close()
 
 
+def _flood_sleep(exc: BaseException) -> float:
+    """How long to wait out a Telegram flood limit, plus a margin."""
+    seconds = float(getattr(exc, "value", 0) or 0)
+    return max(30.0, seconds + 10.0)
+
+
+def _run_guarded(start_once, sleep=time.sleep) -> None:
+    """Run the bot. If Telegram flood-limits the sign-in (it does when a host keeps
+    restarting the service), wait as long as it asks and try again with a fresh
+    client instead of dying — a crash-restart loop only raises the limit further."""
+    while True:
+        try:
+            start_once()
+            return
+        except FloodWait as exc:
+            wait = _flood_sleep(exc)
+            log.warning("Telegram flood limit reached while signing in; waiting %.0f seconds, "
+                        "then starting again", wait)
+            sleep(wait)
+
+
+def _start_once() -> None:
+    bot = app.make()
+    app.bot = bot
+    bot.run(amain(bot))
+
+
 def main() -> None:
     app.setup_logging()
     missing = config.missing()
     if missing:
         log.error("missing settings: %s (see .env.example)", ", ".join(missing))
         sys.exit(1)
-    bot = app.make()
-    app.bot = bot
     if config.PORT:  # open the port first, so hosts see the service while the bot connects
         _serve_port()
-    bot.run(amain(bot))
+    _run_guarded(_start_once)
 
 
 if __name__ == "__main__":
