@@ -947,7 +947,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 246
+    assert len(engine.SITES) == 311
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1154,7 +1154,7 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 246
+    assert len(engine.SITES) == 311
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1239,7 +1239,7 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 246
+    assert len(engine.SITES) == 311
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
 
@@ -1742,8 +1742,8 @@ def test_retarget_url_moves_series_to_current_domain():
 def test_adult_sites_added_and_wired():
     from manhua import engine
 
-    assert len(engine.SITES) == 246
-    assert len([s for s in engine.SITES.values() if s.adult]) == 57
+    assert len(engine.SITES) == 311
+    assert len([s for s in engine.SITES.values() if s.adult]) == 80
     for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
         assert engine.SITES[key].adult
     assert engine.SITES["mundomanhwa"].lang == "es"
@@ -1768,7 +1768,7 @@ def test_sources_updated_and_dead_sites_removed():
     # Old saved data naming a removed site shows the key instead of crashing.
     assert engine.site_name("comick") == "comick"
     assert engine.site_name("asura") == engine.SITES["asura"].name
-    assert engine.engine_count() == 259
+    assert engine.engine_count() == 324
 
 
 def test_theme_directory_and_param_overrides():
