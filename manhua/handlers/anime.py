@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 import config
-from .. import anime, anime_watch, anilist, db, mode, prefs, ui
+from .. import anime, anime_watch, db, mode, prefs, ui
 from ..router import OWNER, Gone, button, command
 from ..text import cut, digest, esc
 
@@ -362,99 +362,6 @@ async def anime_button(bot, target, *_):
         await run_search(bot, message, message.text.strip())
 
     await ask(bot, target, ui.head("🎬 Anime search") + ui.note("Send the anime title you want."), answer)
-
-
-# ------------------------------------------------------------------ AniList charts
-def _chart_meta(row: dict) -> str:
-    bits = []
-    if row.get("score") is not None:
-        bits.append(f"⭐ {row['score']:.1f}")
-    if row.get("year"):
-        bits.append(str(row["year"]))
-    if row.get("episodes"):
-        bits.append(f"{row['episodes']} eps")
-    elif row.get("format"):
-        bits.append(row["format"])
-    return " · ".join(bits) if bits else "—"
-
-
-async def _show_chart(bot, target, kind: str = "top", page="1") -> None:
-    kind = kind if kind in anilist.SORTS else "top"
-    try:
-        page_no = max(1, int(page))
-    except (TypeError, ValueError):
-        page_no = 1
-    rows, has_next = await anilist.chart(kind, page_no, 20)
-    title = anilist.LABELS[kind]
-    if not rows:
-        text = ui.head(title) + ui.note(
-            "Couldn't load the chart right now — AniList is unreachable from here. Try again in a bit, "
-            "or just send a title to search.")
-        return await ui.show(bot, target, text, ui.kb(
-            [ui.btn("🔍 Search anime", "anime", "🎬", "blue")], [ui.btn("Home", "home", "🏠")]))
-    refs, buttons, lines = {}, [], []
-    base = (page_no - 1) * 20
-    for offset, row in enumerate(rows):
-        rank = base + offset + 1
-        lines.append((f"<b>{rank}.</b> {esc(cut(row['title'], 48))}", esc(_chart_meta(row))))
-        key = "t" + digest(f"{row.get('id') or row['title']}", 10)
-        refs[key] = {"q": row["title"]}
-        buttons.append(ui.btn(f"{rank}. {cut(row['title'], 38)}", f"ats:{key}"))
-    await db.put_refs(refs)
-    text = ui.head(title) + ui.note(
-        "Live from AniList. Tap a title and I'll find it on the download sources.") \
-        + ui.table(("Title", "Score · year · episodes"), lines)
-    picture = next((r["cover"] for r in rows if str(r.get("cover", "")).startswith("http")), None)
-    kinds = [ui.btn(("🏆 Top" if k == "top" else "🔥 Trending" if k == "trending" else "📈 Popular"),
-                    f"atop:{k}:1", color="blue" if k == kind else None) for k in ("top", "trending", "popular")]
-    nav = []
-    if page_no > 1:
-        nav.append(ui.btn("◀️ Prev", f"atop:{kind}:{page_no - 1}"))
-    if has_next:
-        nav.append(ui.btn("Next ▶️", f"atop:{kind}:{page_no + 1}"))
-    await ui.show(bot, target, text, ui.kb(
-        *ui.rows(buttons, 1), kinds, nav or None,
-        [ui.btn("🔍 Search anime", "anime", "🎬"), ui.btn("🎲 Random", "aran"), ui.btn("Home", "home", "🏠")]),
-        picture)
-
-
-@command("animetop", "topanime", "animetrending",
-         about="AniList top / trending anime chart — tap a title to watch it here", section="Reading")
-async def anime_top(bot, message, arg=""):
-    kind = (arg or "top").strip().lower()
-    await _show_chart(bot, message, kind if kind in anilist.SORTS else "top", 1)
-
-
-@button("atop")
-async def anime_top_page(bot, query, kind="top", page="1"):
-    await _show_chart(bot, query, kind, page)
-
-
-@button("ats")
-async def anime_title_search(bot, query, key):
-    data = await db.ref(key)
-    if not data or not data.get("q"):
-        raise Gone("This chart entry is too old. Open /animetop again.")
-    await run_search(bot, query, data["q"])
-
-
-async def _random_anime(bot, target) -> None:
-    row = await anilist.random_popular()
-    if not row:
-        return await ui.show(bot, target, ui.head("🎲 Random anime") + ui.note(
-            "Couldn't pick one right now — AniList is unreachable from here. Try again in a bit."),
-            ui.kb([ui.btn("🔍 Search anime", "anime", "🎬", "blue")], [ui.btn("Home", "home", "🏠")]))
-    await run_search(bot, target, row["title"])
-
-
-@command("randomanime", about="A random popular anime — finds it on the download sources", section="Reading")
-async def random_anime(bot, message, _):
-    await _random_anime(bot, message)
-
-
-@button("aran")
-async def random_anime_button(bot, query, *_):
-    await _random_anime(bot, query)
 
 
 @button("a")

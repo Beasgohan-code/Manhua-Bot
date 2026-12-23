@@ -19,13 +19,13 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   job survives a restart.
 - **Anime mode:** the owner can switch the whole bot between the manga downloader and
   the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
-  episodes and downloads them with yt-dlp. Searches AllAnime, AnimePahe and GogoAnime,
+  episodes and downloads them with a multi-engine layer (yt-dlp, ffmpeg, stream-downloader,
+  aria2, wget2, wget, curl, axel, streamlink… — auto-detected, tried in order, `/animeengines`
+  shows what's installed). Searches AllAnime, AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
-  and "Download all" runs with bounded parallel workers. `/animetop` shows live AniList
-  charts (all-time top, trending, most popular) and `/randomanime` picks a random popular
-  title — tap any chart entry and the bot finds it on the download sources. Verified
+  and "Download all" runs with bounded parallel workers. Verified
   per-site scrapers cover
   **142 real anime/hentai sites (144 sources with AllAnime + AnimePahe)** — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed

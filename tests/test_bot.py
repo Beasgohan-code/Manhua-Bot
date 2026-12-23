@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from manhua import db, engine, files, jobs, prefs, router, ui, watch  # noqa: E402
 from manhua.engine import Chapter, Manga  # noqa: E402
 from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: E402,F401
+from manhua.handlers import anime as _anime_handlers  # noqa: E402,F401  (registers anime commands)
 
 UID = 1001
 CHAT = -100555000111
@@ -3324,84 +3325,6 @@ def test_anime_quality_probe_cache(tmp_path, monkeypatch):
     run(tmp_path, body)
 
 
-def test_anilist_chart_parsing_pages_and_tap_to_search(tmp_path, monkeypatch):
-    from manhua import anilist
-    from manhua.handlers import anime as anime_h
-
-    payload = {"data": {"Page": {"pageInfo": {"hasNextPage": True}, "media": [
-        {"id": 1, "title": {"english": "Frieren: Beyond Journey's End", "romaji": "Sousou no Frieren"},
-         "averageScore": 94, "seasonYear": 2023, "episodes": 28, "format": "TV",
-         "coverImage": {"large": "https://img.example/frieren.jpg"}, "genres": ["Adventure", "Drama"]},
-        {"id": 2, "title": {"english": None, "romaji": "Romaji Only", "native": "native"},
-         "averageScore": None, "seasonYear": None, "episodes": None, "format": "TV_SHORT",
-         "coverImage": {}, "genres": []},
-        "garbage",
-    ]}}}
-
-    class FakeReply:
-        status_code = 200
-
-        def json(self):
-            return payload
-
-    async def body():
-        anilist._cache.clear()
-        monkeypatch.setattr(anilist.requests, "post", lambda url, **kw: FakeReply())
-        rows, has_next = await anilist.chart("top", 1, 20)
-        assert has_next is True and len(rows) == 2
-        assert rows[0]["title"].startswith("Frieren") and rows[0]["score"] == 9.4
-        assert rows[0]["year"] == 2023 and rows[0]["episodes"] == 28
-        assert rows[1]["title"] == "Romaji Only" and rows[1]["score"] is None
-
-        anilist._cache.clear()
-        bot = FakeBot()
-        await db.seen(UID, "Owner", "owner")
-        await router.on_message(bot, message("/animetop"))
-        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
-        assert "Top anime of all time" in shown and "Frieren" in shown and "9.4" in shown
-        datas = bot.buttons(UID)
-        assert "atop:trending:1" in datas and "atop:top:2" in datas
-        tap = next(d for d in datas if d.startswith("ats:"))
-
-        picked = []
-        async def fake_search(bot_, target, query, site_key=""):
-            picked.append(query)
-
-        monkeypatch.setattr(anime_h, "run_search", fake_search)
-        await router.on_button(bot, query(tap))
-        assert picked and picked[0].startswith("Frieren")
-
-        picked.clear()
-        await router.on_button(bot, query("atop:trending:1"))
-        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
-        assert "Trending now" in shown
-
-        await router.on_message(bot, message("/randomanime"))
-        assert picked and picked[0] in ("Frieren: Beyond Journey's End", "Romaji Only")
-
-    run(tmp_path, body)
-
-
-def test_anilist_unreachable_shows_friendly_page(tmp_path, monkeypatch):
-    from manhua import anilist
-
-    def boom(url, **kw):
-        raise OSError("no network")
-
-    async def body():
-        anilist._cache.clear()
-        monkeypatch.setattr(anilist.requests, "post", boom)
-        rows, has_next = await anilist.chart("top", 1, 20)
-        assert rows == [] and has_next is False
-        bot = FakeBot()
-        await db.seen(UID, "Owner", "owner")
-        await router.on_message(bot, message("/animetop"))
-        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
-        assert "unreachable" in shown
-
-    run(tmp_path, body)
-
-
 def test_pahe_series_title_fallback_and_gogo_cover(monkeypatch):
     from manhua import anime
 
@@ -3462,3 +3385,117 @@ def test_anime_search_skips_malformed_rows(tmp_path, monkeypatch):
         assert [r["title"] for r in rows] == ["Good One"]
 
     run(tmp_path, body)
+
+
+def test_engine_validation_timeout_and_flag_wiring(tmp_path, monkeypatch):
+    import sys as _sys
+
+    from manhua import engines
+
+    # error pages are never valid media; a plausible mp4 header is
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"<html><body>404 Not Found</body></html>" + b"x" * 2000)
+    assert engines._looks_like_error_page(bad) and not engines._valid(bad)
+    good = tmp_path / "good.mp4"
+    good.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 2000)
+    assert engines._valid(good)
+
+    # a CLI that writes an HTML error page: rejected and discarded
+    out = tmp_path / "video.mp4"
+    script = "import sys; open(sys.argv[1],'wb').write(b'<html>blocked</html>' + b'x'*3000)"
+    assert engines._run_cli([_sys.executable, "-c", script, str(out)], out, "fake") is None
+    assert not out.exists()
+
+    # a CLI that writes a partial file then hangs: killed at timeout, partial discarded
+    out2 = tmp_path / "video.mp4"
+    script2 = ("import sys, time; fh = open(sys.argv[1],'wb'); fh.write(b'x'*300); fh.flush();"
+               " time.sleep(60)")
+    import time as _t
+    started = _t.monotonic()
+    assert engines._run_cli([_sys.executable, "-c", script2, str(out2)], out2, "fake", timeout=1) is None
+    assert _t.monotonic() - started < 20
+    assert not out2.exists()
+
+    # resume/retry flags are wired into the CLI runners
+    captured = {}
+
+    def fake_run_cli(cmd, out, engine, timeout=1800, progress=None, total=0, keep_partial=False):
+        captured[engine] = (cmd, keep_partial)
+        out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 2000)
+        return out
+
+    monkeypatch.setattr(engines, "_run_cli", fake_run_cli)
+    monkeypatch.setattr(engines, "_content_length", lambda url, headers: 0)
+    monkeypatch.setattr(engines.shutil, "which", lambda name: "/usr/bin/fake")
+
+    engines.run_curl("https://x.test/v.mp4", tmp_path, "720", {})
+    cmd, keep = captured["curl"]
+    assert "-f" in cmd and "-C" in cmd and keep  # fail on HTTP errors + resume
+
+    engines.run_wget("https://x.test/v.mp4", tmp_path, "720", {})
+    cmd, keep = captured["wget"]
+    assert "-c" in cmd and "--tries=3" in cmd and keep
+
+    engines.run_wget2("https://x.test/v.mp4", tmp_path, "720", {})
+    cmd, keep = captured["wget2"]
+    assert "-c" in cmd and keep
+
+    engines.run_aria2("https://x.test/v.mp4", tmp_path, "720", {})
+    cmd, keep = captured["aria2"]
+    assert "-c" in cmd and "--retry-wait=5" in cmd and keep
+
+    engines.run_ffmpeg("https://x.test/v.m3u8", tmp_path, "720", {"User-Agent": "UA"})
+    cmd, _keep = captured["ffmpeg"]
+    assert "-reconnect_streamed" in cmd and "-rw_timeout" in cmd
+
+    # stream-downloader is a registered, detected engine
+    assert "Stream Downloader" in dict(engines.status_rows())
+    assert any(k == "stream-downloader" for k, _l, _r, _m in engines.ENGINES)
+
+
+def test_http_engine_resumes_with_range(tmp_path, monkeypatch):
+    import requests
+
+    from manhua import engines
+
+    folder = tmp_path
+    out = folder / "video.mp4"
+    out.write_bytes(b"x" * 1000)  # partial from an earlier attempt
+    seen = {}
+
+    class Reply:
+        status_code = 206
+        headers = {"Content-Length": "1000"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def iter_content(self, chunk_size=1):
+            yield b"y" * 1000
+
+    def fake_get(url, headers=None, **kw):
+        seen["headers"] = headers or {}
+        return Reply()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    got = engines.run_http("https://x.test/v.mp4", folder, "720", {})
+    assert seen["headers"].get("Range") == "bytes=1000-"
+    assert got == out and out.stat().st_size == 2000
+    assert out.read_bytes()[:1000] == b"x" * 1000 and out.read_bytes()[1000:] == b"y" * 1000
+
+    # an HTML error body is rejected and removed, not sent as a video
+    out.unlink()
+    seen.clear()
+
+    class HtmlReply(Reply):
+        status_code = 200
+
+        def iter_content(self, chunk_size=1):
+            yield b"<html>blocked</html>" + b"x" * 3000
+
+    monkeypatch.setattr(requests, "get", lambda url, headers=None, **kw: HtmlReply())
+    assert engines.run_http("https://x.test/v.mp4", folder, "720", {}) is None
+    assert not out.exists()

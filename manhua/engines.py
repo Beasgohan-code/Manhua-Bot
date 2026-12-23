@@ -2,13 +2,21 @@
 
 Each engine is detected at runtime (binary or Python module). The downloader tries
 them in a sensible order and reports which ones are available.
+
+Engines: yt-dlp, Streamlink, FFmpeg, stream-downloader (Rust HLS), N_m3u8DL-RE,
+aria2c, you-get, Lux, gallery-dl, Wget2, wget, cURL, Axel and a resumable plain
+HTTP fallback. Desktop managers (Motrix, uGet, Persepolis, pyLoad, JDownloader)
+are GUI/server apps that cannot run headless inside the bot container — and the
+popular ones are aria2 front-ends anyway, which the aria2 engine here covers.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -36,6 +44,59 @@ def _size(path: Path) -> int:
         return 0
 
 
+def _looks_like_error_page(path: Path) -> bool:
+    """True when a 'downloaded' file is really an HTML/text/PDF error page.
+
+    Plenty of CDNs answer a blocked or expired link with HTTP 200 and an HTML
+    body; without this check that becomes a corrupt 'video.mp4' sent to users.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512)
+    except OSError:
+        return True
+    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped.startswith(b"<") or stripped.startswith(b"%PDF"):
+        return True
+    # tiny plain-text bodies ("404 Not Found", "Access denied", ...)
+    return bool(re.match(rb"(?i)(404|403|401|500|502|503|access denied|not found|forbidden|error)\b",
+                         stripped))
+
+
+def _valid(path: Path) -> bool:
+    return path.exists() and _size(path) > 1024 and not _looks_like_error_page(path)
+
+
+def _discard(path: Path) -> None:
+    """Remove a failed output plus its resume sidecar files."""
+    for candidate in (path, Path(str(path) + ".aria2"), Path(str(path) + ".part"),
+                      Path(str(path) + ".ytdl"), Path(str(path) + ".st")):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Terminate a whole process group (engines spawn children, e.g. ffmpeg)."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+        return
+    except Exception:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        pass
+
+
 def _header_args(headers: dict[str, str], prefix: str = "--header=") -> list[str]:
     return [f"{prefix}{k}: {v}" for k, v in (headers or {}).items()]
 
@@ -58,10 +119,16 @@ def _watch_file(out: Path, total: int, stop: threading.Event, engine: str, progr
 
 
 def _run_cli(cmd: list[str], out: Path, engine: str, timeout: int = 1800,
-             progress: Progress | None = None, total: int = 0) -> Path | None:
-    """Run an external downloader command and watch the output file for progress."""
+             progress: Progress | None = None, total: int = 0, keep_partial: bool = False) -> Path | None:
+    """Run an external downloader command and watch the output file for progress.
+
+    On timeout the whole process group is killed. A result only counts when it
+    is a plausible media file (error pages are discarded); resumable engines
+    may keep their partial file so a later retry of the same episode resumes.
+    """
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
     except Exception as exc:
         log.debug("%s spawn failed: %r", engine, exc)
         return None
@@ -70,22 +137,39 @@ def _run_cli(cmd: list[str], out: Path, engine: str, timeout: int = 1800,
     try:
         proc.wait(timeout=timeout)
     except Exception:
-        proc.kill()
+        _kill_group(proc)
     finally:
         stop.set()
-    if out.exists() and _size(out) > 1024:
+        watcher.join(timeout=2)
+    if _valid(out):
         _report(progress, engine=engine, done=_size(out), total=_size(out), pct=100.0, speed=0, eta=0)
         return out
+    if not keep_partial or _looks_like_error_page(out):
+        _discard(out)
     return None
+
+
+def _run_quiet(cmd: list[str], timeout: int) -> None:
+    """Run a fire-and-forget CLI (gallery-dl, lux) with a hard process-group stop."""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except Exception:
+        return
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        _kill_group(proc)
 
 
 def _find_output(folder: Path, before: set[Path]) -> Path | None:
     try:
         files = [p for p in folder.iterdir() if p.is_file() and p not in before
-                 and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8", ".tmp")]
+                 and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8", ".tmp", ".aria2")]
     except OSError:
         return None
-    return max(files, key=_size) if files else None
+    valid = [p for p in files if _valid(p)]
+    return max(valid, key=_size) if valid else None
 
 
 def _content_length(url: str, headers: dict[str, str]) -> int:
@@ -113,15 +197,21 @@ def run_ytdlp(url: str, folder: Path, quality: str, headers: dict[str, str], pro
                     speed=data.get("speed") or 0, eta=data.get("eta") or 0)
 
     options = dict(opts or {})
+    options.setdefault("continuedl", True)      # resume .part files on retry
+    options.setdefault("retries", 5)
+    options.setdefault("fragment_retries", 5)
+    options.setdefault("socket_timeout", 30)
     options["progress_hooks"] = [hook]
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)
         if info and info.get("entries"):
             info = info["entries"][0]
         path = Path(ydl.prepare_filename(info or {}))
-    if path.exists() and _size(path) > 1024:
+    if _valid(path):
         _report(progress, engine="yt-dlp", done=_size(path), total=_size(path), pct=100.0, speed=0, eta=0)
         return path
+    if path.exists() and _looks_like_error_page(path):
+        _discard(path)
     return None
 
 
@@ -132,7 +222,7 @@ def run_streamlink(url: str, folder: Path, quality: str, headers: dict[str, str]
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
     height = quality if str(quality).lower() not in ("best", "max", "auto") else "best"
-    cmd = [exe, "--http-header", *[f"{k}={v}" for k, v in (headers or {}).items()],
+    cmd = [exe, "--retry-streams", "3", "--http-header", *[f"{k}={v}" for k, v in (headers or {}).items()],
            "-o", str(out), "--force", url, str(height)]
     if str(height).isdigit():
         cmd[-1] = f"{height}p"
@@ -145,7 +235,12 @@ def run_ffmpeg(url: str, folder: Path, quality: str, headers: dict[str, str], pr
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-y", "-loglevel", "error", "-i", url, "-c", "copy", str(out)]
+    cmd = [exe, "-y", "-loglevel", "error"]
+    if url.lower().startswith(("http://", "https://")):
+        # ride out CDN hiccups instead of aborting the whole episode
+        cmd += ["-rw_timeout", "15000000", "-reconnect", "1", "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5"]
+    cmd += ["-i", url, "-c", "copy", str(out)]
     if headers:
         cmd[cmd.index("-i"):cmd.index("-i")] = ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
     return _run_cli(cmd, out, "ffmpeg", progress=progress)
@@ -157,10 +252,26 @@ def run_aria2(url: str, folder: Path, quality: str, headers: dict[str, str], pro
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn",
+    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "-c", "--timeout=30", "--connect-timeout=10",
+           "--retry-wait=5", "--console-log-level=warn",
            "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out.name, "-d", str(folder),
            *_header_args(headers), url]
-    return _run_cli(cmd, out, "aria2", progress=progress, total=_content_length(url, headers))
+    return _run_cli(cmd, out, "aria2", progress=progress, total=_content_length(url, headers),
+                    keep_partial=True)
+
+
+def run_streamdownloader(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
+    """Rust stream-downloader CLI for HLS/DASH playlists (auto-detected when installed)."""
+    exe = shutil.which("stream-downloader")
+    if not exe:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / "video.mp4"
+    for cmd in ([exe, "--input", url, "--output", str(out)],
+                [exe, url, "-o", str(out)]):
+        if _run_cli(cmd, out, "stream-downloader", progress=progress):
+            return out
+    return None
 
 
 def run_youget(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -181,11 +292,7 @@ def run_gallerydl(url: str, folder: Path, quality: str, headers: dict[str, str],
         return None
     folder.mkdir(parents=True, exist_ok=True)
     before = set(folder.iterdir())
-    cmd = [exe, "-d", str(folder), url]
-    try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1200)
-    except Exception:
-        pass
+    _run_quiet([exe, "-d", str(folder), url], timeout=1200)
     return _find_output(folder, before)
 
 
@@ -195,11 +302,7 @@ def run_lux(url: str, folder: Path, quality: str, headers: dict[str, str], progr
         return None
     folder.mkdir(parents=True, exist_ok=True)
     before = set(folder.iterdir())
-    cmd = [exe, "-o", str(folder), url]
-    try:
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1200)
-    except Exception:
-        pass
+    _run_quiet([exe, "-o", str(folder), url], timeout=1200)
     return _find_output(folder, before)
 
 
@@ -219,8 +322,9 @@ def run_wget2(url: str, folder: Path, quality: str, headers: dict[str, str], pro
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-q", "-O", str(out), *_header_args(headers), url]
-    return _run_cli(cmd, out, "wget2", progress=progress, total=_content_length(url, headers))
+    cmd = [exe, "-q", "-c", "-t", "3", "--timeout=30", "-O", str(out), *_header_args(headers), url]
+    return _run_cli(cmd, out, "wget2", progress=progress, total=_content_length(url, headers),
+                    keep_partial=True)
 
 
 def run_wget(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -229,8 +333,10 @@ def run_wget(url: str, folder: Path, quality: str, headers: dict[str, str], prog
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-q", "-O", str(out), *_header_args(headers), url]
-    return _run_cli(cmd, out, "wget", progress=progress, total=_content_length(url, headers))
+    cmd = [exe, "-q", "-c", "--tries=3", "--waitretry=5", "--timeout=30", "-O", str(out),
+           *_header_args(headers), url]
+    return _run_cli(cmd, out, "wget", progress=progress, total=_content_length(url, headers),
+                    keep_partial=True)
 
 
 def run_curl(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -239,8 +345,11 @@ def run_curl(url: str, folder: Path, quality: str, headers: dict[str, str], prog
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-L", "-s", "-o", str(out), *_header_args(headers, "-H"), url]
-    return _run_cli(cmd, out, "curl", progress=progress, total=_content_length(url, headers))
+    # -f: HTTP errors must fail instead of being saved as a fake video.mp4; -C - resumes
+    cmd = [exe, "-L", "-f", "-s", "-C", "-", "--retry", "3", "--retry-delay", "5",
+           "--connect-timeout", "15", "-o", str(out), *_header_args(headers, "-H"), url]
+    return _run_cli(cmd, out, "curl", progress=progress, total=_content_length(url, headers),
+                    keep_partial=True)
 
 
 def run_axel(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -250,7 +359,8 @@ def run_axel(url: str, folder: Path, quality: str, headers: dict[str, str], prog
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
     cmd = [exe, "-n", "8", "-o", str(out), *_header_args(headers, "-H"), url]
-    return _run_cli(cmd, out, "axel", progress=progress, total=_content_length(url, headers))
+    return _run_cli(cmd, out, "axel", progress=progress, total=_content_length(url, headers),
+                    keep_partial=True)
 
 
 def run_http(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -258,27 +368,44 @@ def run_http(url: str, folder: Path, quality: str, headers: dict[str, str], prog
 
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
+    have = _size(out)
+    req_headers = dict(headers or {})
+    if have:
+        req_headers["Range"] = f"bytes={have}-"
     try:
-        with requests.get(url, headers=headers or {}, stream=True, timeout=30) as reply:
-            if reply.status_code != 200:
+        with requests.get(url, headers=req_headers, stream=True, timeout=30) as reply:
+            if reply.status_code == 416 and have:
+                # range past the end: the partial is already the whole file (or garbage)
+                if _valid(out):
+                    return out
+                _discard(out)
                 return None
-            total = int(reply.headers.get("Content-Length") or 0)
-            done, start = 0, time.monotonic()
-            with open(out, "wb") as fh:
+            resumed = reply.status_code == 206 and have > 0
+            if reply.status_code not in (200, 206):
+                return None
+            if not resumed:
+                have = 0  # server ignored the Range header: start over
+            total = have + int(reply.headers.get("Content-Length") or 0)
+            done, grabbed, start = have, 0, time.monotonic()
+            with open(out, "ab" if resumed else "wb") as fh:
                 for chunk in reply.iter_content(chunk_size=256 * 1024):
                     if not chunk:
                         continue
                     fh.write(chunk)
                     done += len(chunk)
+                    grabbed += len(chunk)
                     elapsed = max(0.001, time.monotonic() - start)
-                    speed = done / elapsed
+                    speed = grabbed / elapsed
                     pct = (done / total * 100) if total else 0.0
                     eta = ((total - done) / speed) if total and speed > 0 else 0
                     _report(progress, engine="http", done=done, total=total, pct=pct, speed=speed, eta=eta)
-        if out.exists() and _size(out) > 1024:
-            return out
     except Exception as exc:
         log.debug("http engine failed: %r", exc)
+        return None  # partial stays on disk so a retry resumes it
+    if _valid(out):
+        return out
+    if _looks_like_error_page(out):
+        _discard(out)
     return None
 
 
@@ -296,6 +423,7 @@ ENGINES: list[tuple[str, str, object, bool]] = [
     ("yt-dlp", "yt-dlp", run_ytdlp, True),
     ("streamlink", "Streamlink", run_streamlink, True),
     ("ffmpeg", "FFmpeg", run_ffmpeg, True),
+    ("stream-downloader", "Stream Downloader", run_streamdownloader, True),
     ("aria2", "aria2c", run_aria2, True),
     ("N_m3u8DL-RE", "N_m3u8DL-RE", run_nm3u8dl, True),
     ("you-get", "you-get", run_youget, True),
