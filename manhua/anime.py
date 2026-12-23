@@ -141,6 +141,7 @@ async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
         _search_allanime(query),
         asyncio.to_thread(_blocking_pahe_search, query),
         asyncio.to_thread(_blocking_gogo_search, query),
+        _search_wp(query),
     ]
     if adult:
         jobs.append(_search_adult(query))
@@ -150,12 +151,12 @@ async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
         if isinstance(part, Exception):
             continue
         for item in part:
-            key = item["title"].lower()
+            key = (item["title"].lower(), item.get("source", ""))
             if key in seen:
                 continue
             seen.add(key)
             out.append(item)
-    return out[:30]
+    return out[:40]
 
 
 async def series(sid: str) -> dict[str, Any] | None:
@@ -165,6 +166,9 @@ async def series(sid: str) -> dict[str, Any] | None:
         return await asyncio.to_thread(_gogo_series, sid[5:])
     if sid.startswith("hanime:"):
         return await _hanime_series(sid[7:])
+    for sf, name, base in WP_ANIME:
+        if sid.startswith(sf + ":"):
+            return await _wp_series(sf, base, sid[len(sf) + 1:])
     for sf, name, base, paths in ADULT_TUBES:
         if sid.startswith(sf + ":"):
             return await _tube_series(sf, base, sid[len(sf) + 1:])
@@ -260,6 +264,10 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
         info = await series(sid)
         match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
         return [match["url"]] if match and match.get("url") else []
+    if any(sid.startswith(sf + ":") for sf, _, _ in WP_ANIME):
+        info = await series(sid)
+        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
+        return [match["url"]] if match and match.get("url") else []
     if sid.startswith("pahe:") or sid.startswith("gogo:"):
         info = await series(sid)
         match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
@@ -277,6 +285,105 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
     if page not in urls:
         urls.append(page)
     return urls
+
+
+# ------------------------------------------------------------------ WordPress anime themes
+# Shared scraper for the common WP anime theme (search at /?s=, cards .bs, episodes .eplister).
+WP_ANIME = [
+    ("9anime", "9anime", "https://9anime.org.lv"),
+    ("nosub", "AnimeNoSub", "https://animenosub.to"),
+]
+
+
+def _blocking_wp_search(sf: str, name: str, base: str, query: str) -> list[dict[str, Any]]:
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+
+    try:
+        reply = requests.get(base.rstrip("/") + "/", params={"s": query},
+                             headers={**HEADERS, "Referer": base + "/"}, timeout=15)
+        if reply.status_code != 200:
+            return []
+        soup = BeautifulSoup(reply.text, "html.parser")
+    except Exception as exc:
+        log.debug("wp anime search %s failed: %r", name, exc)
+        return []
+    out, seen = [], set()
+    for card in soup.select(".listupd .bs, .bs, .listo .bs"):
+        link = card.select_one("a[href]")
+        if not link:
+            continue
+        href = urljoin(base + "/", link["href"])
+        if href in seen:
+            continue
+        seen.add(href)
+        title_node = card.select_one(".tt, .title, h2, h3")
+        title = " ".join((title_node.get_text() if title_node else link.get("title") or link.get_text()).split())
+        if not title:
+            continue
+        img = card.select_one("img")
+        cover = ""
+        if img:
+            cover = img.get("data-lazy-src") or img.get("data-src") or img.get("src") or ""
+            if cover and not cover.startswith("http"):
+                cover = urljoin(base + "/", cover)
+        out.append({"id": f"{sf}:{href}", "title": title, "url": href, "cover": cover, "source": name})
+        if len(out) >= 15:
+            break
+    return out
+
+
+async def _wp_series(sf: str, base: str, url: str) -> dict[str, Any] | None:
+    def fetch():
+        from bs4 import BeautifulSoup
+        from urllib.parse import urljoin
+
+        try:
+            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
+            soup = BeautifulSoup(reply.text, "html.parser") if reply.status_code == 200 else None
+        except Exception:
+            soup = None
+        title = ""
+        cover = ""
+        if soup:
+            node = soup.select_one("h1.entry-title, h1")
+            title = " ".join(node.get_text().split()) if node else ""
+            og = soup.select_one('meta[property="og:image"]')
+            cover = og.get("content", "") if og else ""
+        title = title or url.rstrip("/").split("/")[-1].replace("-", " ").title()
+        episodes = []
+        if soup:
+            for link in soup.select(".eplister li a, .episode-list a, .episodios a"):
+                href = link.get("href")
+                if not href:
+                    continue
+                full = urljoin(base + "/", href)
+                label = " ".join(link.get_text().split()) or f"Episode {len(episodes) + 1}"
+                num_node = link.select_one(".num, .epl-num")
+                num = " ".join(num_node.get_text().split()) if num_node else ""
+                if not num:
+                    m = re.search(r"(\d+(?:\.\d+)?)", label) or re.search(r"episode-(\d+)", full)
+                    num = m.group(1) if m else str(len(episodes) + 1)
+                episodes.append({"num": num, "title": f"Episode {num}", "url": full})
+        episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+        if not episodes:
+            episodes = [{"num": "1", "title": title, "url": url}]
+        return {"id": f"{sf}:{url}", "title": title, "cover": cover, "episodes": episodes}
+
+    return await asyncio.to_thread(fetch)
+
+
+async def _search_wp(query: str) -> list[dict[str, Any]]:
+    parts = await asyncio.gather(
+        *(asyncio.to_thread(_blocking_wp_search, sf, name, base, query) for sf, name, base in WP_ANIME),
+        return_exceptions=True,
+    )
+    out = []
+    for part in parts:
+        if isinstance(part, Exception):
+            continue
+        out.extend(part)
+    return out
 
 
 # ------------------------------------------------------------------ adult (18+) sources
@@ -494,3 +601,12 @@ async def download_episode(sid: str, ep: str, quality: str = "720") -> Path:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
     raise RuntimeError(str(last) if last else "no playable source found")
+
+
+def sources(adult: bool = False) -> list[tuple[str, str, bool]]:
+    """(key, name, is_adult) for every anime source the bot can search."""
+    rows = [("allanime", "AllAnime", False), ("animepahe", "AnimePahe", False), ("gogoanime", "GogoAnime", False)]
+    rows += [(sf, name, False) for sf, name, _ in WP_ANIME]
+    rows.append(("hanime", "HAnime.tv", True))
+    rows += [(sf, name, True) for sf, name, _, _ in ADULT_TUBES]
+    return [row for row in rows if adult or not row[2]]
