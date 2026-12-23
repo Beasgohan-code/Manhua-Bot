@@ -1005,12 +1005,23 @@ async def download_episode(sid: str, ep: str, quality: str = "720", title: str =
     raise RuntimeError(str(last) if last else "no playable source found")
 
 
+def _flood_wait(exc: Exception) -> float | None:
+    """Seconds Telegram wants us to wait after a FLOOD_WAIT error, else None."""
+    value = getattr(exc, "value", None)
+    if isinstance(value, (int, float)) and value > 0 and "Flood" in type(exc).__name__:
+        return float(value)
+    m = re.search(r"FLOOD_WAIT_(\d+)", str(getattr(exc, "CODE", "") or ""))
+    return float(m.group(1)) if m else None
+
+
 async def send_episode(bot, chat, path, caption) -> None:
     """Send a downloaded episode as a streaming video with a generated thumbnail.
 
     Transient upload failures (network resets, expired file references) get
-    one retry after a short pause; a TypeError means the client has no
-    thumbnail support, so retry once without it. The last error propagates.
+    one retry after a short pause; FloodWait errors get Telegram's own wait
+    (up to two) instead of wasting that retry; a TypeError means the client
+    has no thumbnail support, so retry once without it. The last error
+    propagates.
     """
     from . import engines as engine_registry
 
@@ -1023,7 +1034,10 @@ async def send_episode(bot, chat, path, caption) -> None:
     if thumb:
         kwargs["thumb"] = str(thumb)
     last_exc: Exception | None = None
-    for attempt in range(2):
+    attempts = 0
+    flood_waits = 0
+    while True:
+        attempts += 1
         try:
             await sender(chat, str(path), **kwargs)
             return
@@ -1033,9 +1047,15 @@ async def send_episode(bot, chat, path, caption) -> None:
             return
         except Exception as exc:
             last_exc = exc
-            if attempt == 0:
+            wait = _flood_wait(exc)
+            if wait is not None and flood_waits < 2:
+                flood_waits += 1
+                await asyncio.sleep(min(wait + 2, 180))
+                continue
+            if attempts < 2:
                 await asyncio.sleep(2)
-    raise last_exc
+                continue
+            raise
 
 
 def sources(adult: bool = False) -> list[tuple[str, str, bool]]:

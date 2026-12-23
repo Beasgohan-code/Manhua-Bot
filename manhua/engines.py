@@ -980,5 +980,14 @@ def available() -> list[tuple[str, str]]:
 
 
 def status_rows() -> list[tuple[str, str]]:
-    return [(label, "✅ installed" if installed(key) else "❌ missing")
-            for key, label, _runner, _media in ENGINES]
+    rows = []
+    for key, label, _runner, _media in ENGINES:
+        if installed(key):
+            rows.append((label, "✅ installed"))
+        elif key == "stream-downloader":
+            # no canonical binary exists; the built-in parallel HLS engine
+            # covers exactly what it used to do
+            rows.append((label, "— superseded by Native HLS"))
+        else:
+            rows.append((label, "❌ missing"))
+    return rows

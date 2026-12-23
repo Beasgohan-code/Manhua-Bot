@@ -909,7 +909,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
                                              title=title, progress=progress)
         state["finished"] = True
         watcher.cancel()
-        caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
+        caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(QUALITY_LABELS.get(quality, quality))}"
         try:
             await anime.send_episode(bot, uid, path, caption)
         except Exception as send_exc:
@@ -971,7 +971,8 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(message)),
                           ui.kb([ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
                                  ui.btn("🌐 Other sites", other_data, "🔍")],
-                                [ui.btn("Home", "home", "🏠")]))
+                                [ui.btn("🔗 Try direct link", f"ald:{key}:{ep}", "🔗"),
+                                 ui.btn("Home", "home", "🏠")]))
 
 
 @button("ao")
@@ -1057,11 +1058,13 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
     """Download several episodes with live Rich progress (bar, speed, ETA)."""
     uid = target.from_user.id
     title = data.get("title") or "Anime"
+    quality_label = QUALITY_LABELS.get(quality, quality)
     status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(title, 70))}") + ui.note(
-        f"Queued <b>{len(episode_nums)}</b> episodes ({esc(quality)}) with {BATCH_WORKERS} workers…"))
+        f"Queued <b>{len(episode_nums)}</b> episodes ({esc(quality_label)}) with {BATCH_WORKERS} workers…"))
     sem = asyncio.Semaphore(BATCH_WORKERS)
     done = 0
     failed = 0
+    failed_eps: list[str] = []
     current: dict = {}
 
     async def one(ep: str) -> None:
@@ -1075,13 +1078,14 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
             try:
                 path = await anime.download_episode(data["id"], ep, quality=quality, title=title,
                                                      progress=progress)
-                caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(ep)} · {esc(quality)}"
+                caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(ep)} · {esc(quality_label)}"
                 await anime.send_episode(bot, uid, path, caption)
                 anime.cleanup(path)
                 done += 1
             except Exception as exc:
                 log.info("anime batch %s %s failed: %r", data.get("id"), ep, exc)
                 failed += 1
+                failed_eps.append(ep)
             current.pop(ep, None)
 
     async def board() -> None:
@@ -1094,7 +1098,8 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
                 await ui.edit(bot, status, ui.head(f"📥 {esc(cut(title, 70))}") + ui.kv([
                     ("Progress", f"{done + failed} / {len(episode_nums)} episodes"),
                     ("Sent", str(done)), ("Failed", str(failed) if failed else None),
-                    ("Quality", esc(quality)),
+                    ("Quality", esc(quality_label)),
+                    ("Downloading", ", ".join(f"E{e}" for e in list(current)[:3]) or None),
                     ("Current", f"{ui.bar(float(p.get('pct') or 0), 10)} {float(p.get('pct') or 0):.0f}%"),
                     ("Speed", _speed_text(p.get("speed") or 0)),
                     ("ETA", _eta_text(p.get("eta") or 0)),
@@ -1109,10 +1114,17 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
     finally:
         watcher.cancel()
     if status:
-        await ui.edit(bot, status, ui.head("✅ Download finished") + ui.kv([
+        text = ui.head("✅ Download finished") + ui.kv([
             ("Title", esc(cut(title, 70))), ("Sent", done),
-            ("Failed", failed or None), ("Quality", esc(quality)),
-        ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+            ("Failed", failed or None), ("Quality", esc(quality_label)),
+        ])
+        if failed_eps:
+            shown = ", ".join(f"E{e}" for e in failed_eps[:15])
+            text += ui.note(f"Failed episodes: <b>{esc(shown)}</b>"
+                            + ("…" if len(failed_eps) > 15 else "")
+                            + " — tap Back and retry them one by one, or try 🔗 direct link.")
+        await ui.edit(bot, status, text,
+                      ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
 
 
 @button("aa")
@@ -1135,11 +1147,14 @@ async def anime_subs(bot, target, *_):
         return await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
             "Nothing yet. Open an anime and tap <b>Auto upload</b> — I will send every new episode here."),
             ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
-    lines = [(esc(cut(r["title"], 45)), f"{esc(r.get('quality') or '720')}p · up to E{r.get('last', 0):g}")
+    lines = [(esc(cut(r["title"], 45)),
+              esc(QUALITY_LABELS.get(str(r.get("quality") or "720"), str(r.get("quality") or "720")))
+              + f" · up to E{r.get('last', 0):g}")
              for r in rows[:25]]
     buttons = [ui.btn(f"Stop {cut(r['title'], 28)}", f"auf:{r['id']}", "⏹", "red") for r in rows[:12]]
     await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
-        f"<b>{len(rows)}</b> anime followed. New episodes download and upload automatically."),
+        f"<b>{len(rows)}</b> anime followed. New episodes download and upload automatically.")
+        + ui.table(None, lines),
         ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
 
 

@@ -4596,3 +4596,102 @@ def test_anime_next_episode_direct_link_and_continue(tmp_path, monkeypatch):
         await mode_mod.set_mode("manga")
 
     run(tmp_path, body)
+
+
+
+# ------------------------------------------------------------------ polish sweep: flood retry, batch summary, subs list
+
+
+def test_send_episode_floodwait_waits_then_succeeds(tmp_path, monkeypatch):
+    import asyncio as _a
+
+    from manhua import anime, engines
+
+    monkeypatch.setattr(engines, "extract_thumbnail", lambda p: None)
+    video = tmp_path / "ep.mp4"
+    video.write_bytes(b"x" * 3000)
+    sleeps = []
+    real_sleep = _a.sleep
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        await real_sleep(0)
+
+    monkeypatch.setattr(anime.asyncio, "sleep", fake_sleep)
+
+    class FloodWaitError(Exception):
+        def __init__(self, value):
+            super().__init__(f"FLOOD_WAIT_{value}")
+            self.value = value
+
+    class FloodBot:
+        def __init__(self):
+            self.calls = 0
+
+        async def send_video(self, chat, path, **kw):
+            self.calls += 1
+            if self.calls <= 2:
+                raise FloodWaitError(17)
+
+    async def body():
+        bot = FloodBot()
+        await anime.send_episode(bot, 123, video, "cap")
+        assert bot.calls == 3  # two flood waits, then through
+        assert sleeps == [19, 19]  # Telegram's wait + 2s buffer, honoured not ignored
+
+    _a.run(body())
+
+
+def test_batch_summary_lists_failed_episodes(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append(caption)
+
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"abatch00001": {"id": "show5", "title": "Naruto"}})
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Naruto", "cover": "",
+                    "episodes": [{"num": "1"}, {"num": "2"}, {"num": "3"}]}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
+            if str(ep) == "2":
+                raise RuntimeError("no playable stream")
+            return tmp_path / f"ep{ep}.mp4"
+
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+        await router.on_button(bot, query("aa:abatch00001:all:720"))
+        assert len(sent) == 2  # episodes 1 and 3 delivered
+        shown = "\n".join(e[2] for e in bot.edits)
+        assert "Failed episodes" in shown and "E2" in shown  # the failure is named, not just counted
+        assert "Download finished" in shown
+
+    run(tmp_path, body)
+
+
+def test_animesubs_lists_followed_anime(tmp_path):
+    from manhua import anime_watch
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await anime_watch.save([{
+            "id": "t1", "uid": UID, "chat": UID, "sid": "hianime:solo-leveling-383",
+            "title": "Solo Leveling", "quality": "1080", "last": 12.0,
+            "created": 0, "checked": 0, "error": "",
+        }])
+        await router.on_message(bot, message("/animesubs"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits)
+        assert "Solo Leveling" in shown
+        assert "1080" in shown and "E12" in shown  # quality + progress actually displayed
+        assert "animesubs" not in shown  # (sanity: no stray markup)
+
+    run(tmp_path, body)

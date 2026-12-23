@@ -73,8 +73,12 @@ async def set_news(value: str | None) -> None:
     await db.put("anime_news", value or None)
 
 
+_QUALITY_LABELS = {"480": "480p", "720": "720p", "1080": "1080p", "best": "🏆 Original"}
+
+
 async def _send(bot, chat: int, path, title: str, ep: str, quality: str) -> bool:
-    caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
+    label = _QUALITY_LABELS.get(str(quality or "720").strip().lower(), quality)
+    caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(label)}"
     try:
         await anime.send_episode(bot, chat, path, caption)
         return True
