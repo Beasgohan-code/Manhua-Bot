@@ -447,6 +447,11 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("coffeemanga", "Coffee Manga", ("S:mangathemesia/coffeemanga",)),
     Site("mangaparktv", "MangaPark.tv", ("S:madara/mangaparktv",)),
     Site("toongod", "ToonGod.cc", ("S:yiimanga/toongod",)),
+    Site("manhwaclub", "ManhwaClub.net", ("S:madara/manhwaclub",), adult=True),
+    Site("hentai20", "Hentai20", ("S:yiimanga/hentai20",), adult=True),
+    Site("hentaidesi", "Hentai Desi", ("S:mangathemesia/hentaidesi",), adult=True),
+    Site("topmanhuafan", "TopManhua.fan", ("S:madara/topmanhuafan",)),
+    Site("heavenmanga", "HeavenManga", ("S:madara/heavenmanga",), lang="es"),
 )}
 LANGUAGES = {"es-la": "es"}
 def site_name(key: str) -> str:
@@ -505,7 +510,7 @@ _OPTIONS = {
     # Sites on the YiiManga WordPress theme (sources/scrapers/yiimanga.py).
     "S:yiimanga/manhwabuddy": {"base_url": "https://manhwabuddy.com", "sf": "manhwabuddy"},
     "S:yiimanga/toongodcc": {"base_url": "https://www.toongod.org", "sf": "toongodcc"},
-    "S:yiimanga/manhwaonline": {"base_url": "https://manhwaonline.org", "sf": "manhwaonline"},
+    "S:yiimanga/manhwaonline": {"base_url": "https://manhwa-online.com", "sf": "manhwaonline"},
     "S:yiimanga/manhwagalaxy": {"base_url": "https://manhwagalaxy.com", "sf": "manhwagalaxy"},
     "S:yiimanga/manhwaddict": {"base_url": "https://manhwaddict.com", "sf": "manhwaddict"},
     # Adult sites.
@@ -515,7 +520,7 @@ _OPTIONS = {
     "S:madara/manhwa18today": {"base_url": "https://www.manhwa18.today", "sf": "manhwa18today"},
     "S:madara/manga18x": {"base_url": "https://manga18x.net", "sf": "manga18x"},
     "S:madara/manga18free": {"base_url": "https://manga18free.com", "sf": "manga18free"},
-    "S:madara/mangahot": {"base_url": "https://mangahot.org", "sf": "mangahot"},
+    "S:madara/mangahot": {"base_url": "https://mangafast.to", "sf": "mangahot"},
     "S:madara/mangamaniacs": {"base_url": "https://mangamaniacs.org", "sf": "mangamaniacs"},
     "S:madara/octopusmanga": {"base_url": "https://octopusmanga.com", "sf": "octopusmanga"},
     "S:madara/cucumbermanga": {"base_url": "https://cucumbermanga.com", "sf": "cucumbermanga"},
@@ -578,7 +583,7 @@ _OPTIONS = {
     "S:madara/monopolymanhua": {"base_url": "https://monopolymanhua.com", "sf": "monopolymanhua"},
     "S:madara/ragnarokscanlation": {"base_url": "https://ragnarokscanlation.org", "sf": "ragnarokscanlation"},
     "S:madara/doujinshell": {"base_url": "https://doujinshell.net", "sf": "doujinshell"},
-    "S:madara/topcomicporno": {"base_url": "https://topcomicporno.net", "sf": "topcomicporno"},
+    "S:madara/topcomicporno": {"base_url": "https://topcomicporno.com", "sf": "topcomicporno"},
     "S:madara/seraphicdeviltryes": {"base_url": "https://spanish.seraphic-deviltry.com", "sf": "seraphicdeviltryes"},
     "S:madara/yurionline": {"base_url": "https://yuri-online.com", "sf": "yurionline"},
     "S:mangathemesia/lectovela": {"base_url": "https://leer.lectovela.com", "sf": "lectovela"},
@@ -591,8 +596,8 @@ _OPTIONS = {
     "S:mangathemesia/asialotus": {"base_url": "https://asialotuss.com", "sf": "asialotus"},
     "S:mangathemesia/bymichiby": {"base_url": "https://bymichiby.com", "sf": "bymichiby"},
     "S:mangahub/mangafox": {"base_url": "https://mangafox.fun", "sf": "mangafox", "source": "mf01"},
-    "S:mangahub/mangahere": {"base_url": "https://mangahere.onl", "sf": "mangahere", "source": "mh01"},
-    "S:mangahub/mangahubio": {"base_url": "https://mangahub.io", "sf": "mangahubio", "source": "m01"},
+    "S:mangahub/mangahere": {"base_url": "https://www.mangahere.cc", "sf": "mangahere", "source": "mh01"},
+    "S:mangahub/mangahubio": {"base_url": "https://mangahub.ru", "sf": "mangahubio", "source": "m01"},
     "S:mangahub/mangakakalotfun": {"base_url": "https://mangakakalot.fun", "sf": "mangakakalotfun", "source": "mn01"},
     "S:mangahub/manganel": {"base_url": "https://manganel.me", "sf": "manganel", "source": "mn05"},
     "S:mangahub/mangaonlinefun": {"base_url": "https://mangaonline.fun", "sf": "mangaonlinefun", "source": "m02"},
@@ -725,10 +730,15 @@ _OPTIONS = {
     "S:eromuse/8muses": {"base_url": "https://comics.8muses.com", "sf": "8muses"},
     "S:eromuse/erofus": {"base_url": "https://www.erofus.com", "sf": "erofus", "variant": "erofus"},
     "S:mangathemesia/mangahome": {"base_url": "https://www.mangahome.com", "sf": "mangahome"},
-    "S:madara/mangafree": {"base_url": "https://mangafree.info", "sf": "mangafree"},
+    "S:madara/mangafree": {"base_url": "https://eggplants.net", "sf": "mangafree"},
     "S:mangathemesia/coffeemanga": {"base_url": "https://coffeemanga.net", "sf": "coffeemanga"},
     "S:madara/mangaparktv": {"base_url": "https://mangapark.tv", "sf": "mangaparktv"},
     "S:yiimanga/toongod": {"base_url": "https://toongod.cc", "sf": "toongod"},
+    "S:madara/manhwaclub": {"base_url": "https://manhwaclub.net", "sf": "manhwaclub"},
+    "S:yiimanga/hentai20": {"base_url": "https://hentai20.lol", "sf": "hentai20"},
+    "S:mangathemesia/hentaidesi": {"base_url": "https://hentaidesi.com", "sf": "hentaidesi"},
+    "S:madara/topmanhuafan": {"base_url": "https://www.topmanhua.fan", "sf": "topmanhuafan"},
+    "S:madara/heavenmanga": {"base_url": "https://heavenmanga.com", "sf": "heavenmanga"},
 }
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 
