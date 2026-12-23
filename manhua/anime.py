@@ -163,6 +163,20 @@ async def _extra_search(query: str) -> list[dict[str, Any]]:
     return out
 
 
+async def search_site(key: str, query: str, adult: bool = False) -> list[dict[str, Any]]:
+    """Search one chosen anime/hanime site (or a built-in source like allanime/animepahe)."""
+    if key == "allanime":
+        return await _search_allanime(query)
+    if key == "animepahe":
+        return await asyncio.to_thread(_blocking_pahe_search, query)
+    rows = await anime_sites.search_site(key, query)
+    try:
+        await save_health()
+    except Exception:
+        pass
+    return rows
+
+
 async def search(query: str, adult: bool = False, progress=None, on_found=None) -> list[dict[str, Any]]:
     """Search every configured anime/hanime source; partial results come back in time."""
     results = await asyncio.gather(
@@ -195,6 +209,10 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None) 
             score = 3
         return (score, len(title))
     out.sort(key=rank)
+    try:
+        await save_health()
+    except Exception:
+        pass
     return out[:60]
 
 
@@ -574,17 +592,48 @@ def _blocking_probe(url: str, headers: dict[str, str]) -> list[int]:
         return []
 
 
+_quality_cache: dict[tuple[str, str], list[int]] = {}
+
+
+async def load_health() -> None:
+    """Restore anime source health saved by the previous run."""
+    try:
+        from . import db
+        data = db.get("anime_health")
+        if data:
+            anime_sites.import_health(data)
+    except Exception:
+        pass
+
+
+async def save_health() -> None:
+    """Persist anime source health so cooldowns survive restarts."""
+    try:
+        from . import db
+        await db.put("anime_health", anime_sites.export_health() or None)
+    except Exception:
+        pass
+
+
 async def probe_qualities(sid: str, ep: str) -> list[int]:
     """Detect which video heights this episode actually offers."""
+    key = (sid, str(ep))
+    if key in _quality_cache:
+        return _quality_cache[key]
     try:
         sources = await episode_sources(sid, ep)
     except Exception:
         return []
+    heights: list[int] = []
     for url in sources[:3]:
         heights = await asyncio.to_thread(_blocking_probe, url, HEADERS)
         if heights:
-            return heights
-    return []
+            break
+    if heights:
+        if len(_quality_cache) > 300:
+            _quality_cache.clear()
+        _quality_cache[key] = heights
+    return heights
 
 
 async def _download_from(sid: str, ep: str, folder: Path, quality: str, progress=None) -> Path:
