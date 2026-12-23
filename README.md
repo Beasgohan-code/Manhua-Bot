@@ -17,6 +17,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   (10 chapters per file, 50, …), as PDF or CBZ, original quality or any step from 95% down to 25%. Files are cached
   and sent again instantly. A queue with premium priority keeps long downloads fair, and a
   job survives a restart.
+- **Anime mode:** the owner can switch the whole bot between the manga downloader and
+  the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
+  episodes and downloads them with yt-dlp.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
   when the main one fails or a page is missing. Per-manga options override your settings.
