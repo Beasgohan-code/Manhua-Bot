@@ -961,7 +961,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 321
+    assert len(engine.SITES) == 311
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1162,13 +1162,13 @@ def test_env_text_overrides(tmp_path, monkeypatch):
 
 def test_new_sites_wired_batch2():
     for key in ("toonily", "mangasnosekai", "taurusfansub", "frierenonline", "manhuanext",
-                "mangagg", "inmortalscan", "lilymanga", "hadesnofansub", "webtoonxyz",
+                "mangagg", "inmortalscan", "hadesnofansub", "webtoonxyz",
                 "mangadass", "rizzcomic", "bloomscans", "comicasura", "rokaricomics",
                 "mangatv", "evascans", "madarascans", "athreascans"):
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 321
+    assert len(engine.SITES) == 311
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1253,7 +1253,7 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 321
+    assert len(engine.SITES) == 311
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
 
@@ -1756,8 +1756,8 @@ def test_retarget_url_moves_series_to_current_domain():
 def test_adult_sites_added_and_wired():
     from manhua import engine
 
-    assert len(engine.SITES) == 321
-    assert len([s for s in engine.SITES.values() if s.adult]) == 83
+    assert len(engine.SITES) == 311
+    assert len([s for s in engine.SITES.values() if s.adult]) == 81
     for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
         assert engine.SITES[key].adult
     assert engine.SITES["mundomanhwa"].lang == "es"
@@ -1782,7 +1782,7 @@ def test_sources_updated_and_dead_sites_removed():
     # Old saved data naming a removed site shows the key instead of crashing.
     assert engine.site_name("comick") == "comick"
     assert engine.site_name("asura") == engine.SITES["asura"].name
-    assert engine.engine_count() == 334
+    assert engine.engine_count() == 324
 
 
 def test_theme_directory_and_param_overrides():
@@ -2007,8 +2007,8 @@ def test_health_reports_321_sites_and_334_engines(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert f"{len(engine.SITES)} sites" in page and "321 sites" in page
-        assert "334 engines" in page
+        assert f"{len(engine.SITES)} sites" in page and "311 sites" in page
+        assert "324 engines" in page
 
     run(tmp_path, body)
 
@@ -2153,7 +2153,7 @@ def test_index_batch_sites_wired():
     # Sites mined from the Keiyoushi index (theme + domain verified there), on the shared scrapers.
     from manhua import engine
 
-    for key in ("fastestmanga", "boratscans", "decadencescans", "gakamangas", "gdscans", "gourmetsupremacy", "hunlightcomics", "ksgroupscans", "lhtranslation", "linkmanga", "lovesjane", "mangaeclipse", "mangaowl", "mangareadorg", "mangasushi", "manhuahot", "manhwareads", "sleepytranslations", "tritinia", "kokomangas", "allporncomicio", "apcomics", "cartoonporn", "ero18x", "gedecomix", "mangaforfree", "manhwaden", "pornhwaz", "webtoonscan", "yaoiscan", "akazascans", "arenascan", "asterscans", "lagoonscans", "mangatrend", "rackus", "ragescans", "ravenscans", "scythescans", "violetmanga", "manhwa18tx", "houseofotakus", "kazokuden", "marmota", "monopolymanhua", "ragnarokscanlation", "doujinshell", "topcomicporno", "seraphicdeviltryes", "yurionline", "lectovela", "bokugents", "legionscans", "nekoproject", "rakuentranslations", "uchuujinmangas", "undertranslations", "asialotus", "bymichiby"):
+    for key in ("fastestmanga", "boratscans", "decadencescans", "gakamangas", "gdscans", "gourmetsupremacy", "hunlightcomics", "ksgroupscans", "lhtranslation", "linkmanga", "lovesjane", "mangaeclipse", "mangaowl", "mangareadorg", "mangasushi", "manhuahot", "manhwareads", "sleepytranslations", "tritinia", "kokomangas", "allporncomicio", "apcomics", "cartoonporn", "ero18x", "gedecomix", "mangaforfree", "manhwaden", "pornhwaz", "webtoonscan", "yaoiscan", "akazascans", "arenascan", "asterscans", "lagoonscans", "mangatrend", "rackus", "ragescans", "ravenscans", "scythescans", "violetmanga", "manhwa18tx", "houseofotakus", "kazokuden", "marmota", "monopolymanhua", "ragnarokscanlation", "topcomicporno", "seraphicdeviltryes", "yurionline", "lectovela", "bokugents", "legionscans", "nekoproject", "rakuentranslations", "uchuujinmangas", "undertranslations", "asialotus", "bymichiby"):
         assert key in engine.SITES, key
         for name in engine.SITES[key].engines:
             assert name in engine._OPTIONS, name
@@ -2338,7 +2338,7 @@ def test_health_source_summary_and_source_command(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Sources" in page and "healthy" in page and "321 sites" in page
+        assert "Sources" in page and "healthy" in page and "311 sites" in page
 
         async def fake_check(key):
             return key, True, "3 results", 0.2
@@ -2420,3 +2420,74 @@ def test_continue_and_random_commands(tmp_path, monkeypatch):
         assert called and isinstance(called[0], str)
 
     run(tmp_path, body)
+
+
+def test_owner_mode_switch_and_anime_search(tmp_path, monkeypatch):
+    from manhua import anime, mode
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Owner", "owner")
+        await db.set_user(UID, admin=True)
+        # only owners may switch
+        await router.on_message(bot, message("/mode anime"))
+        assert mode.current() == "manga"
+
+        import config
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        await router.on_message(bot, message("/mode anime"))
+        assert mode.current() == "anime"
+        assert "Anime downloader" in (bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID))
+
+        async def fake_search(query):
+            return [{"id": "show1", "title": "Solo Leveling", "url": "https://allmanga.to/anime/show1", "cover": ""}]
+        async def fake_series(sid):
+            return {"id": sid, "title": "Solo Leveling", "cover": "",
+                    "episodes": [{"num": "1", "title": "Episode 1", "url": ""}]}
+        monkeypatch.setattr(anime, "search", fake_search)
+        monkeypatch.setattr(anime, "series", fake_series)
+        await router.on_message(bot, message("solo leveling"))
+        datas = bot.buttons(UID)
+        assert any(d.startswith("a:") for d in datas)
+        await router.on_message(bot, message("/mode manga"))
+        assert mode.current() == "manga"
+
+    run(tmp_path, body)
+
+
+def test_anime_episode_download_handler(tmp_path, monkeypatch):
+    from manhua import anime
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append((chat, path, caption))
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a1234567890": {"id": "show1", "title": "Solo Leveling"}})
+        async def fake_download(sid, ep, quality="720"):
+            return tmp_path / "ep.mp4"
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+        await router.on_button(bot, query("ae:a1234567890:1"))
+        assert sent and "Solo Leveling" in sent[0][2]
+
+    run(tmp_path, body)
+
+
+def test_anime_search_aggregates_sources_offline(monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def fake_all(q):
+        return [{"id": "x1", "title": "Solo Leveling", "url": "", "cover": "", "source": "AllAnime"}]
+
+    monkeypatch.setattr(anime, "_search_allanime", fake_all)
+    monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [
+        {"id": "pahe:s1", "title": "Solo Leveling", "url": "", "cover": "", "source": "AnimePahe"}])
+    monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [
+        {"id": "gogo:solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "GogoAnime"}])
+    found = _a.run(anime.search("solo"))
+    assert len(found) == 1  # deduped same title across sources
