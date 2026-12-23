@@ -2490,8 +2490,12 @@ def test_anime_search_aggregates_sources_offline(monkeypatch):
         {"id": "pahe:s1", "title": "Solo Leveling", "url": "", "cover": "", "source": "AnimePahe"}])
     monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [
         {"id": "gogo:solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "GogoAnime"}])
+    async def fake_wp(q):
+        return [{"id": "9anime:x", "title": "Solo Leveling", "url": "", "cover": "", "source": "9anime"}]
+    monkeypatch.setattr(anime, "_search_wp", fake_wp)
     found = _a.run(anime.search("solo"))
-    assert len(found) == 1  # deduped same title across sources
+    assert len(found) == 4  # same title kept per source so users can pick a working source
+    assert {f["source"] for f in found} == {"AllAnime", "AnimePahe", "GogoAnime", "9anime"}
 
 
 def test_anime_adult_sources_gated_and_parsed(monkeypatch):
@@ -2510,6 +2514,9 @@ def test_anime_adult_sources_gated_and_parsed(monkeypatch):
     monkeypatch.setattr(anime, "_search_allanime", fake_all)
     monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
     monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
+    async def no_wp(q):
+        return []
+    monkeypatch.setattr(anime, "_search_wp", no_wp)
     monkeypatch.setattr(anime, "_search_adult", fake_adult)
     assert len(_a.run(anime.search("solo", adult=False))) == 1
     assert called["adult"] == 0
@@ -2537,3 +2544,29 @@ def test_anime_adult_sources_gated_and_parsed(monkeypatch):
     # every adult tube entry has a unique prefix and base URL
     assert len({t[0] for t in anime.ADULT_TUBES}) == len(anime.ADULT_TUBES)
     assert all(t[2].startswith("https://") for t in anime.ADULT_TUBES)
+
+
+def test_anime_sources_list_and_wp_scraper(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    keys = [k for k, _, _ in anime.sources(adult=False)]
+    assert "allanime" in keys and "9anime" in keys and "hanime" not in keys
+    assert "hanime" in [k for k, _, _ in anime.sources(adult=True)]
+
+    class Reply:
+        status_code = 200
+        text = ("<div class='listupd'><div class='bs'><a href='/anime/solo/'>"
+                "<span class='tt'>Solo Leveling</span></a></div></div>")
+    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: Reply())
+    rows = anime._blocking_wp_search("9anime", "9anime", "https://9anime.org.lv", "solo")
+    assert rows and rows[0]["id"].startswith("9anime:") and rows[0]["title"] == "Solo Leveling"
+
+    class SeriesReply:
+        status_code = 200
+        text = ("<h1 class='entry-title'>Solo</h1>"
+                "<ul class='eplister'><li><a href='/solo-episode-2/'><span class='num'>2</span></a></li>"
+                "<li><a href='/solo-episode-1/'><span class='num'>1</span></a></li></ul>")
+    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: SeriesReply())
+    info = _a.run(anime.series("9anime:https://9anime.org.lv/anime/solo/"))
+    assert info and [e["num"] for e in info["episodes"]] == ["1", "2"]
