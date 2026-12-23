@@ -19,18 +19,24 @@ RUN apt-get update \
        wget2 wget curl axel unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Optional extra engines (best-effort: a failed download never breaks the build).
-# lux (Go) and N_m3u8DL-RE (.NET) — latest-release linux/amd64 assets from GitHub.
+# Optional extra engines (best-effort: a failed download never breaks the build,
+# but the build log says so). Latest-release linux/amd64 assets via the GitHub
+# API: lux ships Linux_x86_64.tar.gz; N_m3u8DL-RE ships linux-x64.tar.gz since
+# v0.6 (the old .zip pattern matched nothing and the engine silently vanished).
 RUN (url=$(curl -fsSL https://api.github.com/repos/iawia002/lux/releases/latest \
-        | grep -o '"browser_download_url": *"[^"]*linux_amd64[^"]*\.tar\.gz"' | head -n1 | cut -d'"' -f4); \
+        | grep -o '"browser_download_url": *"[^"]*Linux_x86_64[^"]*\.tar\.gz"' | head -n1 | cut -d'"' -f4); \
      if [ -n "$url" ]; then curl -fsSL "$url" -o /tmp/lux.tar.gz \
-        && tar -xzf /tmp/lux.tar.gz -C /usr/local/bin lux && chmod +x /usr/local/bin/lux; fi) || true; \
+        && tar -xzf /tmp/lux.tar.gz -C /usr/local/bin lux && chmod +x /usr/local/bin/lux \
+        && test -x /usr/local/bin/lux; fi) || echo "WARN: lux install failed, continuing without it"; \
     (url=$(curl -fsSL https://api.github.com/repos/nilaoda/N_m3u8DL-RE/releases/latest \
-        | grep -o '"browser_download_url": *"[^"]*linux-x64[^"]*\.zip"' | head -n1 | cut -d'"' -f4); \
-     if [ -n "$url" ]; then curl -fsSL "$url" -o /tmp/nm3u8.zip \
-        && unzip -o -q /tmp/nm3u8.zip -d /tmp/nm3u8 \
-        && find /tmp/nm3u8 -name 'N_m3u8DL-RE*' -type f -exec install -m755 {} /usr/local/bin/N_m3u8DL-RE \; ; fi) || true; \
-    rm -rf /tmp/lux.tar.gz /tmp/nm3u8.zip /tmp/nm3u8
+        | grep -o '"browser_download_url": *"[^"]*linux-x64[^"]*\.tar\.gz"' | head -n1 | cut -d'"' -f4); \
+     if [ -n "$url" ]; then curl -fsSL "$url" -o /tmp/nm3u8.tar.gz \
+        && mkdir -p /tmp/nm3u8 && tar -xzf /tmp/nm3u8.tar.gz -C /tmp/nm3u8 \
+        && bin=$(find /tmp/nm3u8 -name 'N_m3u8DL-RE' -type f | head -n1) \
+        && { [ -n "$bin" ] || bin=$(find /tmp/nm3u8 -name 'N_m3u8DL-RE*' -type f | head -n1); } \
+        && install -m755 "$bin" /usr/local/bin/N_m3u8DL-RE \
+        && test -x /usr/local/bin/N_m3u8DL-RE; fi) || echo "WARN: N_m3u8DL-RE install failed, continuing without it"; \
+    rm -rf /tmp/lux.tar.gz /tmp/nm3u8.tar.gz /tmp/nm3u8
 
 # Dependencies first, so code changes do not reinstall everything.
 COPY requirements.txt .

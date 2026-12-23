@@ -623,6 +623,8 @@ def run_nm3u8dl(url: str, folder: Path, quality: str, headers: dict[str, str], p
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
     cmd = [exe, url, "--save-dir", str(folder), "--save-name", "video", "--auto-select"]
+    for key, value in (headers or {}).items():  # -H "Name: value", repeatable
+        cmd += ["-H", f"{key}: {value}"]
     return _run_cli(cmd, out, "N_m3u8DL-RE", progress=progress)
 
 

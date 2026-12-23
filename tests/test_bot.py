@@ -5077,3 +5077,22 @@ def test_unsupported_url_error_is_said_plainly(tmp_path, monkeypatch):
         await mode_mod.set_mode("manga")
 
     run(tmp_path, body)
+
+
+def test_nm3u8dl_runner_passes_headers(tmp_path, monkeypatch):
+    from manhua import engines
+
+    seen = {}
+    monkeypatch.setattr(engines.shutil, "which", lambda name: "/usr/local/bin/N_m3u8DL-RE")
+
+    def fake_run(cmd, out, engine, progress=None, **kw):
+        seen["cmd"] = cmd
+        return out
+
+    monkeypatch.setattr(engines, "_run_cli", fake_run)
+    engines.run_nm3u8dl("https://cdn.example/v.m3u8", tmp_path, "best",
+                        {"Referer": "https://site.example/watch", "Cookie": "a=b"})
+    cmd = seen["cmd"]
+    assert "--save-dir" in cmd and "--save-name" in cmd and "--auto-select" in cmd
+    assert cmd[cmd.index("-H") + 1] == "Referer: https://site.example/watch"
+    assert "Cookie: a=b" in cmd
