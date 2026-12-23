@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 import config
 from .. import anime, anime_watch, db, mode, prefs, ui
@@ -374,8 +375,10 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading", mode="anime")
-async def anime_sources(bot, message, _):
+@button("animesources")
+async def anime_sources(bot, message, _=""):
     from .. import prefs
+    chat = getattr(message, "chat", None) or message.message.chat  # command message or button query
     choice = await prefs.load(message.from_user.id)
     adult = bool(choice.get("adult"))
     mine = {k for k in (choice.get("anime_sites") or []) if isinstance(k, str)}
@@ -395,7 +398,7 @@ async def anime_sources(bot, message, _):
         + ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines[:80])
     if len(lines) > 80:
         text += ui.foot(f"and {len(lines) - 80} more")
-    await ui.send(bot, message.chat.id, text, ui.kb(
+    await ui.send(bot, chat.id, text, ui.kb(
         [ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Search one site", "as", "🌐")],
         [ui.btn("🎛 My sources", "asmf:1:all"), ui.btn("Settings", "s:look", "⚙️")]))
 
@@ -837,6 +840,45 @@ async def pick_quality(bot, query, key, ep, quality=""):
     await _download_one(bot, query, key, str(ep), quality)
 
 
+async def download_direct_link(bot, message, url):
+    """A pasted .m3u8/.mp4 link in anime mode: download it with the engines
+    and send it back — no hunting for links on sites needed."""
+    uid = message.from_user.id
+    name = urlsplit(url).path.rsplit("/", 1)[-1] or "episode"
+    status = await ui.send(bot, uid, ui.head("🔗 Your link") + ui.note(
+        f"Downloading <b>{esc(cut(name, 60))}</b> with the download engines…"))
+    await ui.typing(bot, uid, "upload_video")
+    state: dict = {"p": None, "message": status, "finished": False}
+
+    def progress(payload: dict) -> None:
+        state["p"] = payload
+
+    watcher = asyncio.create_task(_live_progress(bot, uid, "Direct link", "—", "best", state))
+    try:
+        path = await anime.download_direct(url, progress=progress)
+        state["finished"] = True
+        watcher.cancel()
+        caption = f"🔗 <b>{esc(cut(name, 60))}</b>\nDownloaded from your link · 🏆 Original"
+        await anime.send_episode(bot, uid, path, caption)
+        try:
+            size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
+        except Exception:
+            size_text = "—"
+        anime.cleanup(path)
+        if status:
+            await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
+                ("File", esc(size_text)),
+                ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
+            ]), ui.kb([ui.btn("Home", "home", "🏠")]))
+    except Exception as exc:
+        state["finished"] = True
+        watcher.cancel()
+        log.info("anime direct link %s failed: %r", url, exc)
+        if status:
+            await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(str(exc)[:250])),
+                          ui.kb([ui.btn("Home", "home", "🏠")]))
+
+
 @button("ald")
 async def anime_direct_link(bot, query, key, ep):
     """Stream-link mode: resolve the episode and hand over copyable direct
@@ -1140,6 +1182,7 @@ async def download_all(bot, query, key, _ep, quality="720"):
 
 
 @command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following", mode="anime")
+@button("animesubs")
 async def anime_subs(bot, target, *_):
     uid = target.from_user.id
     rows = await anime_watch.user_tracks(uid)

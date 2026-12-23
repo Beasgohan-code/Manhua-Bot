@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import re
 import time
+from urllib.parse import urlsplit
 
 from wzgram.enums import ParseMode
 from wzgram.types import (
@@ -141,14 +142,23 @@ async def continue_reading(bot, target, *_):
     await open_manga(bot, target, mid)
 
 
+def _is_direct_media(url: str) -> bool:
+    """A pasted link straight to a media file/playlist (anime mode downloads it)."""
+    return urlsplit(url).path.lower().endswith((".m3u8", ".mp4", ".mkv", ".webm", ".mov"))
+
+
 async def on_text(bot, message, text: str) -> None:
     link = re.search(r"https?://\S+", text)
     if mode.current() == "anime" and not link:
         from . import anime as anime_h
         return await anime_h.run_search(bot, message, text[:120])
     if link:
+        url = link.group(0)
+        if mode.current() == "anime" and _is_direct_media(url):
+            from . import anime as anime_h
+            return await anime_h.download_direct_link(bot, message, url)
         from .downloads import open_link  # lives with the download handlers; avoids a cycle
-        return await open_link(bot, message, link.group(0))
+        return await open_link(bot, message, url)
     if len(text) < 2:
         return await ui.send(bot, message.chat.id, ui.note("That is too short to search for."))
     await run(bot, message, text[:120])
@@ -484,13 +494,16 @@ async def chapter_list(bot, target, mid, page="1", group="0"):
     place = max(1, min(int(page), pages))
     part = shown[(place - 1) * CHAPTERS:place * CHAPTERS]
     merge = (await prefs.load(uid))["merge"]
+    links_on = bool((await db.settings(uid)).get("manga_links"))
     wide = 4 if all(len(c.label) <= 8 for c in part) else 2
     text = ui.head(f"📖 {esc(cut(manga.title, 100))}") + ui.kv([
         ("Chapters", f"{len(shown)}, from {num(shown[-1].number)} to {num(shown[0].number)}"
          if shown[0].number is not None and shown[-1].number is not None else len(shown)),
         ("Group", esc(names[number - 1]) if number else None),
         ("Per file", f"{merge} chapter{'s' * (merge != 1)}"),
-    ]) + ui.note("Tap a chapter to get it, or take several at once with the buttons below.")
+    ]) + ui.note("🔗 Links mode is ON — tapping a chapter sends its page links instead of downloading."
+                 if links_on else
+                 "Tap a chapter to get it, or take several at once with the buttons below.")
     many = len(part) > 1
     await ui.show(bot, target, text, ui.kb(
         *ui.rows([ui.btn(c.label, f"d:{mid}:{c.key}") for c in part], wide),
@@ -499,9 +512,22 @@ async def chapter_list(bot, target, mid, page="1", group="0"):
          len(shown) > len(part) and ui.btn(f"All {len(shown)}", f"da:{mid}:{number}", "📚", "green")],
         [many and ui.btn("Choose numbers", f"dn:{mid}:{number}", "🔢"),
          many and ui.btn(f"Per file: {merge}", f"cm:{mid}:{place}:{number}", "🗂")],
+        [ui.btn(f"Page links: {'ON' if links_on else 'off'}", f"ml:{mid}:{place}:{number}", "🔗",
+                "green" if links_on else None)],
         [len(names) > 1 and ui.btn("Group: " + (cut(names[number - 1], 20) if number else "all"), f"g:{mid}:1", "👥"),
          ui.btn("Back", f"m:{mid}", "🔙")],
     ))
+
+
+@button("ml")
+async def toggle_links(bot, query, mid, page="1", group="0"):
+    """Links mode: tapping a chapter sends its page URLs instead of downloading."""
+    uid = query.from_user.id
+    on = not bool((await db.settings(uid)).get("manga_links"))
+    await db.set_setting(uid, "manga_links", on)
+    await ui.toast(query, "🔗 Page links ON — tap a chapter to get its links" if on
+                   else "Page links off — chapters download again", True)
+    await chapter_list(bot, query, mid, page, group)
 
 
 @button("cm")

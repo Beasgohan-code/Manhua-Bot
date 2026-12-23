@@ -4718,3 +4718,119 @@ def test_button_leading_emoji_becomes_premium_icon():
     # no emoji at all: untouched
     clean = ui.btn("E5", "x:5")
     assert clean.icon_custom_emoji_id is None and clean.text == "E5"
+
+
+
+# ------------------------------------------------------------------ dead buttons, manga links mode, anime paste-link
+
+
+def test_home_keyboard_buttons_are_all_registered():
+    from manhua.handlers import admin, anime, channels, downloads, posts, search, settings, start, system, tracks  # noqa: F401
+    from manhua.router import BUTTONS
+
+    for m in ("manga", "anime"):
+        kb = start.home_keyboard(m)
+        datas = [b.callback_data for row in kb.inline_keyboard for b in row if b.callback_data]
+        assert datas, m
+        for d in datas:
+            assert d.split(":")[0] in BUTTONS, (m, d)
+
+
+def test_anime_home_subs_and_sources_buttons_work(tmp_path):
+    from manhua import mode as mode_mod
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+        # these used to answer "This button is from an older version" — they
+        # were registered as commands only, never as buttons
+        await router.on_button(bot, query("animesubs"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits)
+        assert "Auto anime upload" in shown
+        await router.on_button(bot, query("animesources"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits)
+        assert "Anime sources" in shown
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)
+
+
+def test_manga_links_mode_sends_page_links(tmp_path, monkeypatch):
+    from manhua import anime_watch  # noqa: F401  (handlers import order sanity)
+    from manhua.handlers import downloads as downloads_h
+
+    manga, chapters = fake_site(monkeypatch)
+    sent_paths = []
+
+    async def fake_pages(m, chapter):
+        return [f"https://img.example/p{i}.jpg" for i in range(1, 4)], "https://img.example/"
+
+    monkeypatch.setattr(engine, "pages", fake_pages)
+
+    async def body():
+        bot = FakeBot()
+        real_send_document = bot.send_document
+
+        async def sending_document(chat_id=None, document=None, **kw):
+            sent_paths.append(str(document or ""))
+            return await real_send_document(chat_id, document, **kw)
+
+        bot.send_document = sending_document
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({manga.id: manga.dump()})
+        await db.set_setting(UID, "manga_links", True)
+        chapter = chapters[0]
+        await router.on_button(bot, query(f"d:{manga.id}:{chapter.key}"))
+        shown = bot.text_sent_to(UID)
+        assert "page links" in shown and "https://img.example/p1.jpg" in shown
+        assert any(d.startswith("dl1:") for d in bot.buttons(UID))  # download-anyway escape hatch
+        assert not jobs.waiting  # nothing was queued for download
+
+        # big chapters come as a .txt of links, cleaned up after sending
+        async def many_pages(m, chapter):
+            return [f"https://img.example/p{i}.jpg" for i in range(1, 31)], "https://img.example/"
+
+        monkeypatch.setattr(engine, "pages", many_pages)
+        # NOTE: downloads.py calls engine.pages at runtime, so the patch above applies
+        await router.on_button(bot, query(f"d:{manga.id}:{chapter.key}"))
+        assert bot.documents and "30 page links" in bot.documents[-1][2]
+        assert sent_paths and not any(__import__("pathlib").Path(p).exists() for p in sent_paths)
+
+        # the toggle turns the mode back off
+        await router.on_button(bot, query(f"ml:{manga.id}:1:0"))
+        assert not (await db.settings(UID)).get("manga_links")
+
+    run(tmp_path, body)
+
+
+def test_anime_paste_direct_link_downloads(tmp_path, monkeypatch):
+    from manhua import anime
+    from manhua import mode as mode_mod
+    from manhua.handlers.search import _is_direct_media
+
+    assert _is_direct_media("https://cdn.example/x/ep.m3u8?token=1")
+    assert _is_direct_media("https://cdn.example/x/ep.mp4")
+    assert not _is_direct_media("https://x.example/manga/chapter-1")
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append(caption)
+
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+
+        async def fake_direct(url, quality="best", progress=None):
+            assert url == "https://cdn.example/ep1.m3u8"
+            return tmp_path / "ep1.mp4"
+
+        monkeypatch.setattr(anime, "download_direct", fake_direct)
+        await router.on_message(bot, message("watch this https://cdn.example/ep1.m3u8 please"))
+        assert sent and "ep1.m3u8" in sent[0]
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import shutil
@@ -441,6 +442,14 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
     if page not in urls:
         urls.append(page)
     return urls
+
+
+async def download_direct(url: str, quality: str = "best", progress=None) -> Path:
+    """Download a pasted direct media link (.m3u8/.mp4/.mkv/.webm) with the
+    full engine ladder (native HLS, yt-dlp, ffmpeg, aria2, ...)."""
+    tag = hashlib.sha1((url or "").encode()).hexdigest()[:10]
+    folder = config.DATA_DIR / "anime" / f"link_{tag}"
+    return await asyncio.to_thread(_blocking_download, url, folder, quality, {}, progress)
 
 
 def has_ytdlp() -> bool:

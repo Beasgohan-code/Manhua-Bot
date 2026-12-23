@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -43,12 +44,57 @@ async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: in
 
 @button("d")
 async def get_one(bot, query, mid, key):
+    await _get_one(bot, query, mid, key)
+
+
+@button("dl1")
+async def get_one_file(bot, query, mid, key):
+    """Download the chapter even in links mode (the links message's escape hatch)."""
+    await _get_one(bot, query, mid, key, force_file=True)
+
+
+async def _get_one(bot, query, mid, key, force_file: bool = False) -> None:
     manga, chapters = await engine.details(await load(mid))
     chapter = next((c for c in chapters if c.key == key), None)
     if chapter is None:
         raise Gone("The site no longer lists this chapter.")
+    if not force_file and (await db.settings(query.from_user.id)).get("manga_links"):
+        await ui.toast(query, "🔗 Sending page links…")
+        await _send_page_links(bot, query.from_user.id, manga, chapter)
+        return
     await ui.toast(query, f"{chapter.label} is on its way")
     await queue_up(bot, query, manga, [chapter])
+
+
+async def _send_page_links(bot, uid: int, manga: Manga, chapter: Chapter) -> None:
+    """Links mode: hand over the chapter's page URLs instead of downloading —
+    tap to copy small chapters, or a .txt of links for big ones."""
+    urls, referer = await engine.pages(manga, chapter)
+    title = f"{manga.title} — {chapter.label}"
+    buttons = ui.kb(
+        [ui.btn("Download this chapter instead", f"dl1:{manga.id}:{chapter.key}", "📥", "green"),
+         ui.btn("Links mode: OFF", f"ml:{manga.id}:1:0", "🔗")])
+    ref_note = (ui.note(f"If the host blocks hotlinking, add this Referer header: <code>{esc(referer)}</code>")
+                if referer else "")
+    if len(urls) <= 25:
+        body = "\n".join(f"{i}. <code>{esc(u)}</code>" for i, u in enumerate(urls, 1))
+        await ui.send(bot, uid, ui.head(f"🔗 {esc(cut(title, 80))}")
+                      + ui.note(f"<b>{len(urls)}</b> page links — tap one to copy it. "
+                                "Open them with gallery-dl, aria2 or any downloader.")
+                      + body + ref_note, buttons)
+        return
+    folder = config.DATA_DIR / "links"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{manga.title} {chapter.label}")[:60] or "chapter"
+    path = folder / f"{name}.txt"
+    path.write_text("\n".join(urls), encoding="utf-8")
+    try:
+        await bot.send_document(uid, str(path), caption=(
+            f"🔗 <b>{esc(cut(title, 80))}</b>\n{len(urls)} page links, one per line — "
+            "open with gallery-dl, aria2 or any downloader."
+            + (f"\nReferer: {referer}" if referer else "")), reply_markup=buttons)
+    finally:
+        path.unlink(missing_ok=True)
 
 
 @button("dp")
