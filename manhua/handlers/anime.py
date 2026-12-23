@@ -52,6 +52,18 @@ def _duration_text(seconds: float) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
+def _link_error_text(message: str) -> str:
+    """Engine errors in human words: yt-dlp says 'ERROR: Unsupported URL: …'
+    for pages no extractor knows — say that plainly instead of quoting it."""
+    low = (message or "").lower()
+    if ("unsupported url" in low or "no suitable extractor" in low
+            or "there is no buffered stream" in low):
+        return ("That link isn't a video page the engines can read — no downloader "
+                "recognised it. Paste the episode page from an anime site, or a "
+                "direct .mp4/.m3u8 link, and I'll take it from there.")
+    return message
+
+
 def _progress_html(title: str, ep: str, quality: str, p: dict) -> str:
     pct = float(p.get("pct") or 0)
     done = p.get("done") or 0
@@ -895,7 +907,8 @@ async def download_direct_link(bot, message, url):
         watcher.cancel()
         log.info("anime direct link %s failed: %r", url, exc)
         if status:
-            await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(str(exc)[:250])),
+            await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(
+                              esc(_link_error_text(str(exc)[:250]))),
                           ui.kb([ui.btn("Home", "home", "🏠")]))
 
 
@@ -1058,6 +1071,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             if "no playable" in message:
                 message = ("No source could give me a downloadable stream for this episode. "
                            "The same anime usually works from another site — go back and try a different one.")
+            message = _link_error_text(message)
             other_key = "a" + digest(f"other:{data['id']}", 10)
             try:
                 await db.put_refs({other_key: {"id": data["id"], "title": title}})

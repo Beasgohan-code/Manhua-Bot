@@ -5048,3 +5048,32 @@ def test_announce_problem_explains_forbidden_channel():
     msg = botmod._announce_problem(forbidden)
     assert "UPDATE_CHANNEL=off" in msg and "admin" in msg
     assert botmod._announce_problem(Exception("FloodWait 30")) == "FloodWait 30"
+
+
+def test_unsupported_url_error_is_said_plainly(tmp_path, monkeypatch):
+    from manhua import anime
+    from manhua import mode as mode_mod
+    from manhua.handlers.anime import _link_error_text
+
+    assert "isn't a video page" in _link_error_text(
+        "ERROR: Unsupported URL: https://www.defendonlineprivacy.com/va/")
+    assert "isn't a video page" in _link_error_text(
+        "ERROR: no suitable extractor found for URL https://x.example/v")
+    assert _link_error_text("HTTP Error 403: Forbidden") == "HTTP Error 403: Forbidden"
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+
+        async def failing_direct(url, quality="best", progress=None):
+            raise RuntimeError(f"ERROR: Unsupported URL: {url}")
+
+        monkeypatch.setattr(anime, "download_direct", failing_direct)
+        bot = FakeBot()
+        await router.on_message(bot, message("https://www.defendonlineprivacy.com/va/"))
+        shown = "\n".join(str(e[2]) for e in bot.edits + bot.sent)
+        assert "isn't a video page" in shown          # said plainly…
+        assert "ERROR: Unsupported URL" not in shown  # …not quoted raw
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)
