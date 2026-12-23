@@ -2893,3 +2893,41 @@ def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
         assert "Anime" in page and "100 sources" in page and "Mode" in page
 
     run(tmp_path, body)
+
+
+def test_anime_search_is_bounded_and_returns_partial_results(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def slow(q):
+        await _a.sleep(5)
+        return [{"id": "slow", "title": "Slow", "url": "", "cover": "", "source": "Slow"}]
+
+    async def fast(q):
+        return [{"id": "fast", "title": "Fast", "url": "", "cover": "", "source": "Fast"}]
+
+    async def body():
+        monkeypatch.setattr(anime, "SEARCH_TIMEOUT", 0.2)
+        monkeypatch.setattr(anime, "_search_allanime", fast)
+        monkeypatch.setattr(anime, "_search_wp", slow)
+        monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
+        monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
+        found = await anime.search("solo")
+        assert [f["source"] for f in found] == ["Fast"]
+
+    run(tmp_path, body)
+
+
+def test_help_shows_anime_section_in_anime_mode(tmp_path, monkeypatch):
+    from manhua import mode
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode.set_mode("anime")
+        await router.on_message(bot, message("/help"))
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Anime mode" in shown and "/animesubs" in shown
+        await mode.set_mode("manga")
+
+    run(tmp_path, body)
