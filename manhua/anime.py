@@ -394,9 +394,12 @@ ADULT_TUBES = [
     ("hstream", "HStream.moe", "https://hstream.moe", ["/search?query={q}"]),
     ("mhmovie", "My Hentai Movie", "https://myhentaimovie.com", ["/search?keyword={q}"]),
     ("hocean", "Hentai Ocean", "https://hentaiocean.com", ["/explore?q={q}"]),
+    ("hgasm", "HentaiGasm", "https://hentaigasm.com", ["/?s={q}"]),
+    ("hmama", "HentaiMama", "https://hentaimama.io", ["/?s={q}"]),
+    ("hbros", "HentaiBros", "https://hentaibros.net", ["/?s={q}"]),
 ]
 TUBE_CARD_SELS = [".video-block", ".thumb-block", ".item", ".ml-item", "article", ".post", ".card",
-                  ".group.w-full", ".video-wrapper", ".video-thumb", ".grid > a"]
+                  ".group.w-full", ".video-wrapper", ".video-thumb", ".grid > a", ".video-card"]
 
 
 def _blocking_hanime_search(query: str) -> list[dict[str, Any]]:
