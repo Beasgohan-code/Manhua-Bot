@@ -12,7 +12,7 @@ from wzgram.enums import ChatType
 from wzgram.errors import FloodWait
 
 import config
-from manhua import app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
+from manhua import anime_watch, app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
 from manhua import restart as restarter
 from manhua.handlers import admin, anime, channels, posts, search, settings, start, system, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
@@ -95,6 +95,7 @@ async def _run(bot) -> None:
 
     restored = await jobs.start(bot)
     watch.start()
+    await anime_watch.start(bot)
     try:
         import keep_alive
 
@@ -154,6 +155,7 @@ async def _run(bot) -> None:
         pass
     await ownerlog.offline(bot, "shutdown")
     try:
+        await anime_watch.stop()
         await watch.stop()
         await jobs.stop()
         await files.close()
