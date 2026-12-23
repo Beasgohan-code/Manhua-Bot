@@ -22,14 +22,17 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   follows the mode (manga commands hide in anime mode and vice versa, refreshed live on
   switch and at startup); `/anime <title>` searches anime
   episodes and downloads them with a multi-engine layer (a built-in parallel native HLS
-  engine, yt-dlp, ffmpeg, stream-downloader, aria2, wget2, wget, curl, axel, streamlink… —
-  auto-detected, tried in order, `/animeengines` shows what's installed). The sent file is always MP4 or MKV with a generated thumbnail, and
-  the quality picker only offers qualities the episode actually has. Searches AllAnime,
+  engine, ffmpeg, stream-downloader, N_m3u8DL-RE, streamlink, aria2, wget2, wget, curl,
+  axel, http — then **yt-dlp as the last stage** (watch/embed pages go straight to yt-dlp,
+  since only it can read a page to find the stream). Everything is auto-detected;
+  `/animeengines` shows what's installed, in try-order). The sent file is always MP4 or MKV with a generated thumbnail, and
+  the quality picker only offers qualities the episode actually has, and shows
+  ⏱ duration + 💾 size when the probe knows them. Searches AllAnime,
   AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / 🏆 Original = the source's own
-  best stream, never re-encoded) plus a 🔗 direct-link mode that hands you copyable stream
+  best stream, never re-encoded) plus a ▶️ Watch / direct-link mode that hands you copyable stream
   URLs for VLC/MX Player, and "Download all" runs with bounded parallel workers. HiAnime runs
   on the native ani-cli v5 provider (mirror fleet, ZokoAnime XOR embed extraction), and locked
   MegaCloud/GogoPlay embed players are resolved by dedicated AES extractors. Verified

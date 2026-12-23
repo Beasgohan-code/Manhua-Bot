@@ -446,7 +446,7 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
 
 async def download_direct(url: str, quality: str = "best", progress=None) -> Path:
     """Download a pasted direct media link (.m3u8/.mp4/.mkv/.webm) with the
-    full engine ladder (native HLS, yt-dlp, ffmpeg, aria2, ...)."""
+    full engine ladder (native HLS, ffmpeg, aria2, …, yt-dlp last)."""
     tag = hashlib.sha1((url or "").encode()).hexdigest()[:10]
     folder = config.DATA_DIR / "anime" / f"link_{tag}"
     return await asyncio.to_thread(_blocking_download, url, folder, quality, {}, progress)
@@ -742,6 +742,12 @@ async def probe_meta(sid: str, ep: str) -> tuple[float | None, int | None]:
     """(duration_seconds, approx_size_bytes) for the episode card, when known."""
     _heights, duration, size = await _probe_episode(sid, ep)
     return duration, size
+
+
+def cached_meta(sid: str, ep: str) -> tuple[float | None, int | None]:
+    """(duration_seconds, approx_size_bytes) already known from an earlier
+    probe — no network. Cards read this so they never trigger a second fetch."""
+    return _meta_cache.get((sid, str(ep)), (None, None))
 
 
 def _headers_for(url: str, referer: str = "") -> dict[str, str]:

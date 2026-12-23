@@ -59,7 +59,7 @@ def _progress_html(title: str, ep: str, quality: str, p: dict) -> str:
     rows = [
         ("Episode", esc(str(ep))),
         ("Quality", esc(str(quality))),
-        ("Engine", esc(str(p.get("engine") or "yt-dlp"))),
+        ("Engine", (esc(str(p.get("engine"))) if p.get("engine") else None)),
         ("Progress", f"{ui.bar(pct, 12)} {pct:.0f}%"),
         ("Downloaded", f"{_size_text(done)} / {_size_text(total)}" if total else _size_text(done)),
         ("Speed", _speed_text(p.get("speed") or 0)),
@@ -832,13 +832,11 @@ async def pick_quality(bot, query, key, ep, quality=""):
             heights = await asyncio.wait_for(anime.probe_qualities(data["id"], str(ep)), timeout=12)
         except Exception:
             heights = []
-        ep_duration, ep_size = None, None
-        if heights:  # same probe run filled the meta cache — no extra network
-            try:
-                ep_duration, ep_size = await asyncio.wait_for(
-                    anime.probe_meta(data["id"], str(ep)), timeout=12)
-            except Exception:
-                ep_duration, ep_size = None, None
+        try:  # same probe run filled the meta cache — no extra network, and
+            # duration shows even when the heights list came back empty
+            ep_duration, ep_size = anime.cached_meta(data["id"], str(ep))
+        except Exception:
+            ep_duration, ep_size = None, None
         choices = _quality_choices(heights)
         detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "couldn't probe this source — full list"
         facts = [
@@ -882,13 +880,14 @@ async def download_direct_link(bot, message, url):
         caption = f"🔗 <b>{esc(cut(name, 60))}</b>\nDownloaded from your link · 🏆 Original"
         await anime.send_episode(bot, uid, path, caption)
         try:
-            size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
+            file_bytes = path.stat().st_size
         except Exception:
-            size_text = "—"
+            file_bytes = 0
         anime.cleanup(path)
         if status:
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
-                ("File", esc(size_text)),
+                ("Size", f"💾 {_size_text(file_bytes)}" if file_bytes else None),
+                ("Format", esc(path.suffix.upper().lstrip(".") or "—")),
                 ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
             ]), ui.kb([ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
@@ -995,9 +994,13 @@ async def _download_one(bot, query, key, ep, quality) -> None:
                                      ui.btn("Home", "home", "🏠")]))
             return
         try:
-            size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
+            file_bytes = path.stat().st_size
         except Exception:
-            size_text = "—"
+            file_bytes = 0
+        try:
+            known_duration, _known_size = anime.cached_meta(data["id"], str(ep))
+        except Exception:
+            known_duration = None
         try:  # remembered for the home page's "Continue" row
             await db.set_setting(uid, "anime_last", {"key": key, "title": title, "ep": str(ep)})
         except Exception:
@@ -1013,7 +1016,9 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
                 ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))),
                 ("Quality", esc(QUALITY_LABELS.get(quality, quality))),
-                ("File", esc(size_text)),
+                ("Duration", f"⏱ {_duration_text(known_duration)}" if known_duration else None),
+                ("Size", f"💾 {_size_text(file_bytes)}" if file_bytes else None),
+                ("Format", esc(path.suffix.upper().lstrip(".") or "—")),
                 ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
             ]), ui.kb(*rows))
     except Exception as exc:
@@ -1166,7 +1171,7 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
                     ("Current", f"{ui.bar(float(p.get('pct') or 0), 10)} {float(p.get('pct') or 0):.0f}%"),
                     ("Speed", _speed_text(p.get("speed") or 0)),
                     ("ETA", _eta_text(p.get("eta") or 0)),
-                    ("Engine", esc(str(p.get("engine") or "yt-dlp"))),
+                    ("Engine", (esc(str(p.get("engine"))) if p.get("engine") else None)),
                 ]))
             except Exception:
                 pass

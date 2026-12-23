@@ -979,9 +979,19 @@ def available() -> list[tuple[str, str]]:
     return [(key, label) for key, label, _runner, _media in ENGINES if installed(key)]
 
 
+# /animeengines shows engines in the order downloads actually try them:
+# fast engines first, yt-dlp as the last stage for direct media, and the
+# page-only engines (you-get/lux/gallery-dl) at the end.
+_STATUS_ORDER = ["native-hls", "ffmpeg", "stream-downloader", "N_m3u8DL-RE",
+                 "streamlink", "aria2", "wget2", "wget", "curl", "axel", "http",
+                 "yt-dlp", "you-get", "lux", "gallery-dl"]
+
+
 def status_rows() -> list[tuple[str, str]]:
+    rank = {key: i for i, key in enumerate(_STATUS_ORDER)}
     rows = []
-    for key, label, _runner, _media in ENGINES:
+    for key, label, _runner, _media in sorted(
+            ENGINES, key=lambda e: rank.get(e[0], len(_STATUS_ORDER))):
         if installed(key):
             rows.append((label, "✅ installed"))
         elif key == "stream-downloader":

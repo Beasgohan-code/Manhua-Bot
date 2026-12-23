@@ -3592,10 +3592,7 @@ def test_quality_choices_and_picker_shows_only_available(tmp_path, monkeypatch):
 
         monkeypatch.setattr(anime_mod, "probe_qualities", fake_probe)
 
-        async def fake_meta(sid, ep):
-            return 913.0, 293601280
-
-        monkeypatch.setattr(anime_mod, "probe_meta", fake_meta)
+        monkeypatch.setattr(anime_mod, "cached_meta", lambda sid, ep: (913.0, 293601280))
         bot = FakeBot()
         await router.on_button(bot, query("ae:tkey:5"))
         datas = [b.callback_data for e in bot.edits + bot.sent for m in [e[-1]] if m
@@ -3614,6 +3611,8 @@ def test_quality_choices_and_picker_shows_only_available(tmp_path, monkeypatch):
         datas2 = [b.callback_data for e in bot2.edits + bot2.sent for m in [e[-1]] if m
                   for row in m.inline_keyboard for b in row if b.callback_data]
         assert "ae:tkey:5:1080" in datas2  # probe failed: standard list as fallback
+        shown2 = "\n".join(str(e[2]) for e in bot2.edits + bot2.sent)
+        assert "15:13" in shown2  # duration still shown even with no heights probed
 
     run(tmp_path, body)
 
@@ -4936,3 +4935,13 @@ def test_episode_download_skips_ad_clips_and_tries_next(tmp_path, monkeypatch):
         assert "ad/preview" in str(exc)
     else:
         raise AssertionError("short-only candidates must not be accepted as an episode")
+
+
+def test_status_rows_follow_download_try_order():
+    from manhua import engines
+
+    labels = [label for label, _ in engines.status_rows()]
+    assert labels[0].startswith("Native HLS")
+    assert labels.index("FFmpeg") < labels.index("aria2c") < labels.index("HTTP (Python)")
+    assert labels.index("yt-dlp") > labels.index("HTTP (Python)")  # last stage for direct media
+    assert labels.index("yt-dlp") < labels.index("you-get")  # page-only engines listed after
