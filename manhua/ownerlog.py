@@ -50,6 +50,11 @@ async def report(bot, title: str) -> str:
     except Exception as exc:
         rows.append(("🗄 Database", f"❌ {exc}"))
     rows.append(("🌐 Sites", f"{len(engine.SITES)} sites · {engine.engine_count()} engines"))
+    try:
+        down = [s for s in engine.SITES if engine.health.is_down(s)]
+        rows.append(("🩺 Sources", f"✅ {len(engine.SITES) - len(down)} healthy · 🔴 {len(down)} down"))
+    except Exception:
+        pass
     fails = getattr(engine.health, "fails", {}) or {}
     if fails:
         rows.append(("⚠️ Site failures", f"{len(fails)}: {', '.join(sorted(fails)[:6])}"))
