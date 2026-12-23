@@ -2440,7 +2440,7 @@ def test_owner_mode_switch_and_anime_search(tmp_path, monkeypatch):
         assert mode.current() == "anime"
         assert "Anime downloader" in (bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID))
 
-        async def fake_search(query, adult=False, progress=None):
+        async def fake_search(query, adult=False, progress=None, on_found=None):
             if progress:
                 await progress(1, 1)
             return [{"id": "show1", "title": "Solo Leveling", "url": "https://allmanga.to/anime/show1",
@@ -2574,7 +2574,7 @@ def test_anime_search_respects_adult_gate(monkeypatch):
 
     calls = {"adult": 0}
 
-    async def fake_sites(query, adult=False, progress=None, deadline=12.0):
+    async def fake_sites(query, adult=False, progress=None, deadline=12.0, on_found=None):
         if adult:
             calls["adult"] += 1
             return [{"id": "hcity:x", "title": "Adult Title", "url": "", "cover": "", "source": "HentaiCity"}]
@@ -2809,7 +2809,7 @@ def test_anime_search_is_bounded_and_returns_partial_results(tmp_path, monkeypat
     async def body():
         from manhua import anime_sites
         monkeypatch.setattr(anime, "SEARCH_TIMEOUT", 0.2)
-        async def slow_all(q, adult=False, progress=None, deadline=12.0):
+        async def slow_all(q, adult=False, progress=None, deadline=12.0, on_found=None):
             await _a.sleep(5)
             return [{"id": "slow", "title": "Slow", "url": "", "cover": "", "source": "Slow"}]
         async def fast_extra(q):
@@ -2899,7 +2899,7 @@ def test_anime_search_reports_live_progress(tmp_path, monkeypatch):
     async def body():
         seen = []
 
-        async def fake_search_all(query, adult=False, progress=None, deadline=12.0):
+        async def fake_search_all(query, adult=False, progress=None, deadline=12.0, on_found=None):
             if progress:
                 res = progress(1, 3)
                 if hasattr(res, "__await__"):
@@ -2939,7 +2939,7 @@ def test_anime_download_falls_back_to_another_site(tmp_path, monkeypatch):
                 raise RuntimeError("no stream")
             return tmp_path / "ep1.mp4"
 
-        async def fake_search(query, adult=False, progress=None):
+        async def fake_search(query, adult=False, progress=None, on_found=None):
             return [{"id": "good:https://good/x", "title": "Overflow", "url": "", "cover": "", "source": "Good"}]
 
         monkeypatch.setattr(anime, "series", fake_series)
@@ -2956,7 +2956,7 @@ def test_anime_search_ranks_exact_title_first():
     import asyncio as _a
     from manhua import anime, anime_sites
 
-    async def fake_search_all(query, adult=False, progress=None, deadline=12.0):
+    async def fake_search_all(query, adult=False, progress=None, deadline=12.0, on_found=None):
         return [
             {"id": "a:1", "title": "Overflowing Love", "url": "", "cover": "", "source": "A"},
             {"id": "b:2", "title": "Overflow", "url": "", "cover": "", "source": "B"},
@@ -3008,7 +3008,7 @@ def test_fallback_episode_skips_sites_without_real_streams(tmp_path, monkeypatch
     from manhua import anime
 
     async def body():
-        async def fake_search(query, adult=False, progress=None):
+        async def fake_search(query, adult=False, progress=None, on_found=None):
             if query == "Overflow":
                 return [{"id": "aheaven:https://ah/x", "title": "Overflow", "url": "", "cover": "", "source": "AnimeHeaven"}]
             return [{"id": "junk:https://junk/x", "title": "Overflow (Uncensored)", "url": "", "cover": "", "source": "Junk"}]
@@ -3100,5 +3100,32 @@ def test_anime_engines_command(tmp_path):
         shown = bot.text_sent_to(UID)
         assert "Anime download engines" in shown and "HTTP fallback" in shown
         assert any(d == "anime" for d in bot.buttons(UID))
+
+    run(tmp_path, body)
+
+
+def test_anime_search_streams_partial_results_and_never_discards_them(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_sites
+
+    async def body():
+        found_cb = []
+
+        async def fake_search_all(query, adult=False, progress=None, deadline=10.0, on_found=None):
+            if progress:
+                await progress(2, 10)
+            if on_found:
+                await on_found([{"id": "9anime:x", "title": "One Piece", "url": "", "cover": "", "source": "9anime"}], 1)
+            return [{"id": "9anime:x", "title": "One Piece", "url": "", "cover": "", "source": "9anime"}]
+
+        async def slow_extra(query):
+            await _a.sleep(30)
+            return []
+
+        monkeypatch.setattr(anime_sites, "search_all", fake_search_all)
+        monkeypatch.setattr(anime, "_extra_search", slow_extra)
+        got = await anime.search("One piece", on_found=lambda items, n: found_cb.extend(items))
+        assert got and got[0]["title"] == "One Piece"  # partial results kept even if a source is slow
+        assert found_cb and found_cb[0]["title"] == "One Piece"
 
     run(tmp_path, body)
