@@ -2975,3 +2975,15 @@ def test_anime_search_ranks_exact_title_first():
     finally:
         anime_sites.search_all = orig
         anime._extra_search = orig_extra
+
+
+def test_rich_edit_remembers_unsupported_block(monkeypatch):
+    import richgram.rich_ui as ru
+
+    ru._RICH_EDIT_BLOCKED_UNTIL = 0.0
+    assert ru._rich_edit_blocked() is False
+    ru._block_rich_edit(Exception("[400 RICH_MESSAGE_BLOCK_UNSUPPORTED]"))
+    assert ru._rich_edit_blocked() is True
+    ru._block_rich_edit(Exception("other error"))
+    assert ru._rich_edit_blocked() is True  # unrelated errors do not change the state
+    ru._RICH_EDIT_BLOCKED_UNTIL = 0.0
