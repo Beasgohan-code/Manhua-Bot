@@ -2802,3 +2802,66 @@ def test_anime_adult_toggle_and_recent_history(tmp_path, monkeypatch):
         assert (await db.settings(UID)).get("recent_anime") == []
 
     run(tmp_path, body)
+
+
+def test_anime_default_quality_saved_and_used(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append((chat, caption))
+
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a4444444444": {"id": "show1", "title": "Solo", "source": "AllAnime"}})
+        chosen = []
+
+        async def fake_download(sid, ep, quality="720"):
+            chosen.append(quality)
+            return tmp_path / "ep.mp4"
+
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+        # set default to 1080 and download immediately
+        await router.on_button(bot, query("adqs:a4444444444:1:1080"))
+        assert (await prefs.load(UID))["anime_quality"] == "1080"
+        assert chosen == ["1080"]
+        # next tap without quality uses saved default, no picker
+        await router.on_button(bot, query("ae:a4444444444:2"))
+        assert chosen == ["1080", "1080"]
+        # clear default
+        await router.on_button(bot, query("adqs:a4444444444:1:clear"))
+        assert (await prefs.load(UID)).get("anime_quality") is None
+
+    run(tmp_path, body)
+
+
+def test_animecheck_command(tmp_path, monkeypatch):
+    from manhua import anime
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Owner", "owner")
+        await db.set_user(UID, admin=True)
+        import config
+        monkeypatch.setattr(config, "OWNERS", [UID])
+
+        async def fake_all(q):
+            return [{"id": "x", "title": "Solo", "source": "AllAnime"}]
+
+        monkeypatch.setattr(anime, "_search_allanime", fake_all)
+        monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
+        monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
+        monkeypatch.setattr(anime, "_blocking_hanime_search", lambda q: [])
+        monkeypatch.setattr(anime, "_blocking_wp_search", lambda *a: [])
+        monkeypatch.setattr(anime, "_blocking_tube_search", lambda *a: [])
+        await router.on_message(bot, message("/animecheck"))
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Anime source check" in shown and "Working" in shown
+
+    run(tmp_path, body)
