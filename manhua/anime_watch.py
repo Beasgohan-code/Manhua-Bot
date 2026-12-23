@@ -123,6 +123,7 @@ async def check(rows: list[dict] | None = None) -> int:
                     if ok and news and news != row["chat"]:
                         await _send(bot_ref, news, path, info.get("title") or row.get("title") or sid,
                                     num, row.get("quality") or "720")
+                    anime.cleanup(path)
                     if ok:
                         row["last"] = _num(num) or last
                         row["error"] = ""
@@ -144,6 +145,10 @@ async def start(client) -> None:
     """Start the background auto-upload checker."""
     global bot_ref, _loop
     bot_ref = client
+    try:
+        anime.cleanup_old()
+    except Exception:
+        pass
     if _loop is None or _loop.done():
         _loop = asyncio.create_task(_run())
 
