@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .. import anime, anime_watch, db, mode, ui
+from .. import anime, anime_watch, db, mode, prefs, ui
 from ..router import OWNER, Gone, button, command
 from ..text import cut, digest, esc
 
 log = logging.getLogger("anime.handler")
 EPS_PER_PAGE = 24
 QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "✨ Best")]
+QUALITY_LABELS = dict(QUALITIES)
 BATCH_WORKERS = 2  # episodes downloaded at once for "all episodes"
 
 
@@ -54,6 +55,12 @@ async def run_search(bot, target, query: str) -> None:
     except Exception as exc:
         log.debug("anime search failed: %r", exc)
         found = []
+    if found:
+        try:
+            recent = [q for q in (await db.settings(uid)).get("recent_anime", []) if q.lower() != query.lower()]
+            await db.set_setting(uid, "recent_anime", [query[:120], *recent][:8])
+        except Exception:
+            pass
     if not found:
         text = ui.head("🎬 Anime search") + ui.note(
             f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name.")
@@ -72,7 +79,12 @@ async def run_search(bot, target, query: str) -> None:
     text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(
         f"Found <b>{len(found)}</b> anime" + (" (18+ sources included)" if adult else "") + ". Tap one to see episodes.")
     if status:
-        await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2), [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
+        await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2),
+            [ui.btn("Search again", "anime", "🔍"),
+             ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
+                    "red" if adult else None)],
+            [ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Sources", "animesources", "🌐"),
+             ui.btn("Home", "home", "🏠")]))
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
@@ -308,3 +320,46 @@ async def anime_news(bot, message, arg):
     ref = config.chat_ref(arg)
     await anime_watch.set_news(str(ref) if ref else None)
     await ui.send(bot, message.chat.id, ui.note(f"📢 New anime episodes will also be posted to <code>{ref}</code>."))
+
+
+@button("a18")
+async def toggle_adult(bot, query, *_):
+    uid = query.from_user.id
+    choice = await prefs.load(uid)
+    value = not bool(choice.get("adult"))
+    await db.set_setting(uid, "adult", value)
+    await ui.toast(query, "18+ sources ON" if value else "18+ sources OFF", True)
+    await ui.send(bot, uid, ui.head("🎬 Anime search") + ui.note(
+        "18+ sources are now ON. Send an anime title." if value else
+        "18+ sources are now OFF. Send an anime title."))
+
+
+@button("arecent")
+async def recent_anime(bot, target, *_):
+    uid = target.from_user.id
+    queries = list((await db.settings(uid)).get("recent_anime", []))[:8]
+    if not queries:
+        return await ui.show(bot, target, ui.head("🕘 Recent anime") + ui.note(
+            "Nothing yet. Search for an anime and it will show up here."),
+            ui.kb([ui.btn("Anime search", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+    buttons = [ui.btn(cut(q, 45), f"arq:{i}") for i, q in enumerate(queries)]
+    await ui.show(bot, target, ui.head("🕘 Recent anime") + ui.note("Tap one to search it again."),
+        ui.kb(*ui.rows(buttons, 2), [ui.btn("Clear", "arqc", "🗑", "red"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("arq")
+async def replay_anime(bot, query, index):
+    uid = query.from_user.id
+    queries = list((await db.settings(uid)).get("recent_anime", []))
+    try:
+        wanted = queries[int(index)]
+    except (IndexError, ValueError):
+        raise Gone("That search is no longer in your history.") from None
+    await run_search(bot, query, wanted)
+
+
+@button("arqc")
+async def clear_recent_anime(bot, query, *_):
+    await db.set_setting(query.from_user.id, "recent_anime", [])
+    await ui.toast(query, "History cleared", True)
+    await recent_anime(bot, query)
