@@ -100,6 +100,51 @@ async def anime_sources(bot, message, _):
                                                       ui.btn("Settings", "s:look", "⚙️")]))
 
 
+@command("animecheck", about="Check which anime sources answer right now", level=OWNER, section="Owner")
+async def anime_check(bot, message, _):
+    import time as _t
+    from ..router import ADMIN
+    rows = anime.sources(adult=True)
+    status = await ui.send(bot, message.chat.id, ui.note("🔎 Checking anime sources…"))
+    started = _t.monotonic()
+    ok, bad = [], []
+    async def one(key, name, is_adult):
+        try:
+            if key == "allanime":
+                res = await anime._search_allanime("solo")
+            elif key == "animepahe":
+                res = await asyncio.to_thread(anime._blocking_pahe_search, "solo")
+            elif key == "gogoanime":
+                res = await asyncio.to_thread(anime._blocking_gogo_search, "solo")
+            elif key == "hanime":
+                res = await asyncio.to_thread(anime._blocking_hanime_search, "test")
+            else:
+                wp = next((x for x in anime.WP_ANIME if x[0] == key), None)
+                tube = next((x for x in anime.ADULT_TUBES if x[0] == key), None)
+                if wp:
+                    res = await asyncio.to_thread(anime._blocking_wp_search, wp[0], wp[1], wp[2], "solo")
+                elif tube:
+                    res = await asyncio.to_thread(anime._blocking_tube_search, tube[0], tube[1], tube[2], tube[3], "test")
+                else:
+                    res = []
+            (ok if res else bad).append((name, is_adult))
+        except Exception:
+            bad.append((name, is_adult))
+    await asyncio.gather(*(one(k, n, a) for k, n, a in rows))
+    text = ui.head("🎬 Anime source check") + ui.kv([
+        ("Working", f"✅ {len(ok)} of {len(rows)}"),
+        ("Not answering", f"🔴 {len(bad)}"),
+        ("Took", f"{_t.monotonic() - started:.0f}s"),
+    ])
+    if ok:
+        text += ui.note("✅ " + ", ".join(esc(n) for n, _ in ok[:40]))
+    if bad:
+        text += ui.details(f"🔴 Not answering ({len(bad)})",
+                           ", ".join(esc(n) for n, _ in bad[:60]))
+    if status:
+        await ui.edit(bot, status, text, ui.kb([ui.btn("Sources", "animesources", "🌐"), ui.btn("Home", "home", "🏠")]))
+
+
 @command("anime", "an", about="Search anime and download episodes", section="Reading")
 async def anime_command(bot, message, query):
     if not (query or "").strip():
@@ -162,11 +207,43 @@ async def pick_quality(bot, query, key, ep, quality=""):
     if not data:
         raise Gone("This anime result is too old. Search again.")
     if not quality:
+        saved = (await prefs.load(query.from_user.id)).get("anime_quality")
+        if saved in QUALITY_LABELS:
+            return await _download_one(bot, query, key, str(ep), saved)
         return await ui.show(bot, query, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.kv([
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
-        ]) + ui.note("Pick a download quality:"), _quality_kb(key, str(ep)))
+        ]) + ui.note("Pick a download quality (or set a default below):"),
+            ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in QUALITIES], 2),
+                  [ui.btn("Set default quality", f"adq:{key}:{ep}", "⚙️")],
+                  [ui.btn("Back", f"a:{key}:1", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
+
+
+@button("adq")
+async def default_quality_picker(bot, query, key, ep):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    current = (await prefs.load(query.from_user.id)).get("anime_quality")
+    await ui.show(bot, query, ui.head("⚙️ Default anime quality") + ui.note(
+        "Pick a quality to save as your default. Episodes download straight away with it."),
+        ui.kb(*ui.rows([ui.btn(("✅ " if q == current else "") + label, f"adqs:{key}:{ep}:{q}")
+                        for q, label in QUALITIES], 2),
+              [ui.btn("Clear default", f"adqs:{key}:{ep}:clear", "🗑", "red")],
+              [ui.btn("Back", f"ae:{key}:{ep}", "🔙")]))
+
+
+@button("adqs")
+async def default_quality_save(bot, query, key, ep, quality):
+    uid = query.from_user.id
+    if quality == "clear":
+        await db.set_setting(uid, "anime_quality", None)
+        await ui.toast(query, "Default quality cleared", True)
+    elif quality in QUALITY_LABELS:
+        await db.set_setting(uid, "anime_quality", quality)
+        await ui.toast(query, f"Default quality: {quality}p", True)
+    await _download_one(bot, query, key, str(ep), quality if quality in QUALITY_LABELS else "720")
 
 
 async def _download_one(bot, query, key, ep, quality) -> None:
