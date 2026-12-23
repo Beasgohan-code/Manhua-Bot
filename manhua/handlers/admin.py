@@ -292,6 +292,31 @@ async def sites_page(bot, target, *_):
     await ui.show(bot, target, text, ui.kb(*buttons, [ui.btn("Back", "s:look", "🔙")]))
 
 
+@command("source", "checksite", about="Check one source's health: /source <name or key>", section="Reading")
+async def source_check(bot, message, name):
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return await ui.send(bot, message.chat.id, ui.note(
+            "Send a source name or key: <code>/source asura</code>."))
+    site = next((s for s in SITES.values()
+                 if s.key.lower() == wanted or s.name.lower() == wanted), None) \
+        or next((s for s in SITES.values() if wanted in s.name.lower() or wanted in s.key.lower()), None)
+    if site is None:
+        return await ui.send(bot, message.chat.id, ui.note(f"No source matches <b>{esc(name)}</b>."))
+    status = await ui.send(bot, message.chat.id, ui.note(f"🔎 Checking <b>{esc(site.name)}</b>…"))
+    key, ok, detail, seconds = await engine.check_site(site.key)
+    text = ui.head(f"📡 {esc(site.name)}") + ui.kv([
+        ("Status", "✅ Working" if ok else "🔴 Not answering"),
+        ("Detail", esc(detail)),
+        ("Took", f"{seconds:.1f}s"),
+        ("Sites", f"{len(SITES)} total"),
+    ])
+    if status is None:
+        await ui.send(bot, message.chat.id, text)
+    else:
+        await ui.edit(bot, status, text)
+
+
 @button("sitecheck", level=ADMIN)
 async def sites_check(bot, query, *_):
     live = ui.Live(bot, query.from_user.id)
