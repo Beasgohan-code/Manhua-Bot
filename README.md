@@ -31,7 +31,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
-  is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / 🏆 Original = the source's own
+  is enabled in settings. Paste an episode link from any known anime site and it opens the episode list directly; any other page or direct media link goes straight to the download engines. Every episode has a quality picker (480p / 720p / 1080p / 🏆 Original = the source's own
   best stream, never re-encoded) plus a ▶️ Watch / direct-link mode that hands you copyable stream
   URLs for VLC/MX Player, and "Download all" runs with bounded parallel workers. HiAnime runs
   on the native ani-cli v5 provider (mirror fleet, ZokoAnime XOR embed extraction), and locked

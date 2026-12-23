@@ -916,6 +916,14 @@ async def open_anime_link(bot, message, url: str) -> None:
             await db.put_refs({key: {"id": info["id"], "title": info.get("title") or "Anime",
                                      "source": site.name if site else "Anime"}})
             return await open_series(bot, message, key, "1")
+    try:
+        from .. import engine as manga_engine
+        if await manga_engine.from_url(url) is not None:
+            return await ui.send(bot, message.chat.id, ui.head("📚 That's a manga link") + ui.note(
+                "That link belongs to a manga site, and the bot reads manga in <b>manga mode</b>. "
+                "Switch with /mode manga and paste it again — I'll open the chapter list."))
+    except Exception:
+        pass
     return await download_direct_link(bot, message, url)
 
 

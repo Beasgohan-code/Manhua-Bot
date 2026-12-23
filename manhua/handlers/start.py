@@ -106,7 +106,7 @@ async def home(bot, target, *_):
         ]
         stats = [("Mode", mode.label()), ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
                  ("Auto upload", auto), ("Uptime", duration(db.now() - STARTED))]
-        prompt = "Send an anime title to begin, or tap Anime search."
+        prompt = "Send an anime title to begin, paste an episode link, or tap Anime search."
     else:
         features = [
             ("🔍 <b>Search</b>", f"send any title — I check <b>{len(engine.SITES)} sites</b> at once"),
@@ -168,8 +168,13 @@ async def help_page(bot, target, *_):
             continue  # the other mode's commands stay hidden
         if await allowed(uid, entry.level):
             sections.setdefault(entry.section, []).append((f"/{name}", esc(entry.about)))
-    text = ui.head("❓ Help") + ui.note(
-        "Send a title to search, or paste the link of a manga or chapter. Everything else is on buttons.")
+    if mode.current() == "anime":
+        intro = ("Send an anime title to search, or paste an episode link from any anime site. "
+                 "Everything else is on buttons.")
+    else:
+        intro = ("Send a title to search, or paste the link of a manga or chapter. "
+                 "Everything else is on buttons.")
+    text = ui.head("❓ Help") + ui.note(intro)
     for index, (title, rows) in enumerate(ordered_sections(sections)):
         icon = SECTION_ICONS.get(title, "")
         label = f"{icon} <b>{esc(title)}</b>" if icon else f"<b>{esc(title)}</b>"
@@ -177,6 +182,7 @@ async def help_page(bot, target, *_):
     if mode.current() == "anime":
         from .. import anime as anime_mod
         text += ui.details("🎬 Anime mode", ui.table(None, [
+            ("🔗 Paste a link", "episode links open the series right away"),
             ("/anime <title>", "Search anime and download episodes"),
             ("/animesubs", "Anime with auto upload on"),
             ("/animesources", "Every anime and 18+ source"),

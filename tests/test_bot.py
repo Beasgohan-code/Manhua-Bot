@@ -4967,6 +4967,9 @@ def test_anime_site_link_paste_routing(tmp_path, monkeypatch):
     async def no_manga(url):
         return None
 
+    async def _coro():
+        return None
+
     monkeypatch.setattr(manga_engine, "from_url", no_manga)
 
     async def body():
@@ -4997,6 +5000,32 @@ def test_anime_site_link_paste_routing(tmp_path, monkeypatch):
         bot2 = FakeBot()
         await router.on_message(bot2, message("https://watchhentai.net/hentai/some-video/"))
         assert "Some Video" in bot2.text_sent_to(UID)
+
+        # manga mode: a direct video file link gets the video hint, not "Unknown site"
+        await mode_mod.set_mode("manga")
+        bot_vid = FakeBot()
+        await router.on_message(bot_vid, message("https://cdn.example/ep1.mp4"))
+        shown_vid = bot_vid.text_sent_to(UID)
+        assert "video" in shown_vid and "/mode anime" in shown_vid
+        assert "Unknown site" not in shown_vid
+
+        # anime mode: a manga-site link gets the manga hint and no download attempt
+        async def fake_manga_from_url(url):
+            return object()
+
+        monkeypatch.setattr(manga_engine, "from_url", fake_manga_from_url)
+        seen_before = []
+        monkeypatch.setattr(anime_h, "download_direct_link",
+                            lambda b, m, u: seen_before.append(u) or _coro())
+        await mode_mod.set_mode("anime")
+        bot_m = FakeBot()
+        await router.on_message(bot_m, message("https://mangasite.example/title/chapter-1"))
+        shown_m = bot_m.text_sent_to(UID)
+        assert "manga mode" in shown_m and "/mode manga" in shown_m
+        assert not seen_before  # never handed to the video engines
+
+        # back to "no manga" for the unknown-page fallback below
+        monkeypatch.setattr(manga_engine, "from_url", no_manga)
 
         # anime mode: an unknown page link falls back to the engine download
         seen_urls = []

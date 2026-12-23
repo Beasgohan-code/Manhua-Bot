@@ -13,7 +13,7 @@ from ..engine import Chapter, Manga, SourceError
 from ..router import Gone, ask, button, command
 from ..text import cut, duration, esc, num_range, parse_picks
 from . import start
-from .search import CHAPTERS, _manga_page, _select, chapter_list, load, siblings
+from .search import CHAPTERS, _is_direct_media, _manga_page, _select, chapter_list, load, siblings
 
 
 # ------------------------------------------------------------------ downloading
@@ -161,6 +161,11 @@ async def open_link(bot, message, url: str) -> None:
                 f"<b>{esc(site.name)}</b> is an anime/video site, and the bot reads those in "
                 "<b>anime mode</b>. Switch with /mode anime and paste the link again — I'll open "
                 "the episode list for you. (In manga mode I can only read manga sites.)"))
+        if _is_direct_media(url):
+            return await ui.send(bot, message.chat.id, ui.head("🎬 That's a video link") + ui.note(
+                "That link points straight to a video file, and the bot downloads videos in "
+                "<b>anime mode</b>. Switch with /mode anime and paste it again — I'll download it "
+                "with the multi-engine downloader."))
         return await ui.send(bot, message.chat.id, ui.head("🔗 Unknown site") + ui.note(
             f"I cannot read <b>{esc(urlsplit(url).hostname or url)}</b>. "
             "Send me the title instead and I look on the sites I know."))
