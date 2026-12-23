@@ -180,12 +180,37 @@ STYLES = {
 }
 
 
+def _leading_emoji(text: str) -> tuple[str, str] | None:
+    """(emoji, rest) when a button label starts with a premium-mappable emoji.
+
+    Button labels never went through the message-text premium swap, so an
+    emoji baked into the label (``btn("🔥 Download")``) stayed plain while
+    the ``icon=`` form rendered premium. Promoting the leading emoji to the
+    button icon makes both spellings render the same premium glyph."""
+    if not emoji.on or emoji.pattern is None:
+        return None
+    m = emoji.pattern.match(text)
+    if not m:
+        return None
+    char = m.group(0)
+    if emoji.id(char) is None:
+        return None
+    rest = text[m.end():].lstrip()
+    return (char, rest) if rest else None
+
+
 def btn(text: str, data: str | None = None, icon: str = "", color: str | None = None,
         url: str | None = None, copy_text: str | None = None) -> InlineKeyboardButton:
-    """A button. ``icon`` is an emoji, shown as a premium icon where that is possible."""
+    """A button. ``icon`` is an emoji, shown as a premium icon where that is possible;
+    a leading emoji in ``text`` is promoted to the icon the same way."""
     custom = emoji.id(icon) if icon else None
     if icon and not custom:
         text = f"{icon} {text}".strip()
+    if not custom and not icon and text:
+        lead = _leading_emoji(text)
+        if lead:
+            lead_char, text = lead
+            custom = emoji.id(lead_char)
     if data and len(data.encode()) > 64:
         raise ValueError(f"button data is too long: {data}")
     return InlineKeyboardButton(

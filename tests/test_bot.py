@@ -4079,7 +4079,8 @@ def test_anime_last_site_and_picker_markers(tmp_path, monkeypatch):
         assert "1 in your sources" in shown
         labels = _button_labels(bot, "ass:")
         assert any("⭐" in text and "9anime" not in text for text in labels)  # nosub starred
-        assert any(text.startswith("✅ 📌") or text.startswith("🔴 📌") for text in labels)
+        # the health dot is now the button's premium icon, so the 📌 pin leads the label
+        assert any(text.startswith("📌") for text in labels)
 
     run(tmp_path, body)
 
@@ -4695,3 +4696,25 @@ def test_animesubs_lists_followed_anime(tmp_path):
         assert "animesubs" not in shown  # (sanity: no stray markup)
 
     run(tmp_path, body)
+
+
+def test_button_leading_emoji_becomes_premium_icon():
+    from manhua import ui
+
+    plain = ui.btn("Download now", "x:1", "🔥")
+    promoted = ui.btn("🔥 Download now", "x:1")
+    # an emoji baked into the label renders exactly like the icon= form now
+    assert promoted.icon_custom_emoji_id == plain.icon_custom_emoji_id
+    assert promoted.text == "Download now"
+    # an emoji with no premium id (🟡 is not in the stock pack) stays as plain text
+    shaky = ui.btn("🟡 Shaky source", "x:2")
+    assert shaky.icon_custom_emoji_id is None and shaky.text.startswith("🟡")
+    # emoji-only labels are kept intact (a button still needs its text)
+    only = ui.btn("🔥", "x:3")
+    assert only.icon_custom_emoji_id is None and only.text == "🔥"
+    # an explicit icon param is never double-processed with the label
+    both = ui.btn("🔥 Download", "x:4", "⬇️")
+    assert both.text.startswith("🔥") and both.icon_custom_emoji_id == ui.emoji.id("⬇️")
+    # no emoji at all: untouched
+    clean = ui.btn("E5", "x:5")
+    assert clean.icon_custom_emoji_id is None and clean.text == "E5"
