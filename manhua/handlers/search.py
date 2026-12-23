@@ -17,7 +17,7 @@ from wzgram.types import (
 
 import config
 
-from .. import db, engine, jobs, prefs, ui, watch
+from .. import db, engine, jobs, mode, prefs, ui, watch
 from ..engine import SITES, Chapter, Manga, SourceError
 from ..router import PLAIN, Gone, ask, button, command
 from ..text import cut, digest, esc, num
@@ -34,6 +34,9 @@ _live: dict[int, ui.Live] = {}
 # ------------------------------------------------------------------ searching
 @command("search", "s", "manga", about="Find a manga on every site at once", section="Reading", everywhere=True)
 async def search_command(bot, message, query):
+    if mode.current() == "anime" and not ui.is_group(message):
+        from . import anime as anime_h
+        return await anime_h.run_search(bot, message, query) if query else await anime_h.anime_button(bot, message)
     if ui.is_group(message):
         if not query:
             return await start.in_private(bot, message, "Send me a title in our private chat.", "start")
@@ -139,6 +142,9 @@ async def continue_reading(bot, target, *_):
 
 async def on_text(bot, message, text: str) -> None:
     link = re.search(r"https?://\S+", text)
+    if mode.current() == "anime" and not link:
+        from . import anime as anime_h
+        return await anime_h.run_search(bot, message, text[:120])
     if link:
         from .downloads import open_link  # lives with the download handlers; avoids a cycle
         return await open_link(bot, message, link.group(0))
