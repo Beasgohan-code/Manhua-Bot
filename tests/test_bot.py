@@ -1906,6 +1906,11 @@ def test_cgroup_limit_parsing_and_worker_clamp():
     assert config.clamp_workers(1024, 3, 8) == (3, 6)
     assert config.clamp_workers(4096, 3, 8) == (3, 8)
     assert config.clamp_workers(256, 3, 8) == (1, 2)
+    assert config.clamp_search(256, 32) == 8
+    assert config.clamp_search(512, 32) == 16
+    assert config.clamp_search(4096, 32) == 32
+    assert config.clamp_scrape_threads(512, 64) == 20
+    assert config.clamp_scrape_threads(4096, 64) == 64
     assert config.MEMORY_LIMIT >= 256  # detected from cgroup, else the 512 default
 
 
@@ -1951,6 +1956,47 @@ def test_page_gate_is_shared_and_bounded():
 
     assert files._download_gate() is files._download_gate()
     assert files._download_gate()._value == config.PAGE_WORKERS
+
+
+def test_search_all_caps_concurrent_sites(tmp_path, monkeypatch):
+    import config
+
+    from manhua import engine
+
+    async def body():
+        active = 0
+        peak = 0
+
+        async def fake_search(key, query, wait=14):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return []
+
+        monkeypatch.setattr(config, "SEARCH_WORKERS", 3)
+        monkeypatch.setattr(engine, "search", fake_search)
+        seen = [key async for key in engine.search_all("solo", list(engine.SITES))]
+        assert len(seen) == len(engine.SITES)
+        assert peak <= 3
+
+    run(tmp_path, body)
+
+
+def test_health_reports_316_sites_and_329_engines(tmp_path, monkeypatch):
+    import config
+
+    from manhua import ownerlog
+
+    async def body():
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        page = await ownerlog.report(bot, "💚 Bot health")
+        assert f"{len(engine.SITES)} sites" in page and "316 sites" in page
+        assert "329 engines" in page
+
+    run(tmp_path, body)
 
 
 def test_premium_emoji_catalog_is_complete_and_valid():
