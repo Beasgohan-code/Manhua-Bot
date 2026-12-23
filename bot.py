@@ -95,6 +95,10 @@ async def _run(bot) -> None:
 
     restored = await jobs.start(bot)
     watch.start()
+    try:
+        await anime.load_health()
+    except Exception:
+        log.debug("anime health load failed", exc_info=True)
     await anime_watch.start(bot)
     try:
         import keep_alive
