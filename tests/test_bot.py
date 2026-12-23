@@ -2774,3 +2774,31 @@ def test_home_page_is_mode_aware_for_anime(tmp_path, monkeypatch):
         assert "sites</b> at once" in text
 
     run(tmp_path, body)
+
+
+def test_anime_adult_toggle_and_recent_history(tmp_path, monkeypatch):
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        assert (await prefs.load(UID))["adult"] is False
+        await router.on_button(bot, query("a18"))
+        assert (await prefs.load(UID))["adult"] is True
+        await router.on_button(bot, query("a18"))
+        assert (await prefs.load(UID))["adult"] is False
+
+        called = []
+
+        async def fake_run(bot_, target, q, sites=None):
+            called.append(q)
+        monkeypatch.setattr(anime_h, "run_search", fake_run)
+        await db.set_setting(UID, "recent_anime", ["solo leveling", "one piece"])
+        await router.on_button(bot, query("arecent"))
+        assert any(d == "arq:0" for d in bot.buttons(UID))
+        await router.on_button(bot, query("arq:1"))
+        assert called == ["one piece"]
+        await router.on_button(bot, query("arqc"))
+        assert (await db.settings(UID)).get("recent_anime") == []
+
+    run(tmp_path, body)
