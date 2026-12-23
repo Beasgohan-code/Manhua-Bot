@@ -57,7 +57,7 @@ def sign(row: dict) -> str:
 
 
 # ------------------------------------------------------------------ the list
-@command("list", "subs", "subscribes", about="Manga you follow, /list name to filter", section="Following")
+@command("list", "subs", "subscribes", about="Manga you follow, /list name to filter", section="Following", mode="manga")
 async def list_command(bot, message, text):
     key = ""
     if text:
@@ -195,7 +195,7 @@ async def check_all(bot, target, *_):
 
 
 # ------------------------------------------------------------------ commands with an ID
-@command("check", about="Look for new chapters now, /check ID for one manga", section="Following")
+@command("check", about="Look for new chapters now, /check ID for one manga", section="Following", mode="manga")
 async def check_command(bot, message, text):
     if not text:
         return await check_all(bot, message)
@@ -204,17 +204,17 @@ async def check_command(bot, message, text):
     await track_page(bot, message, row["id"], result(found))
 
 
-@command("info", about="Open a followed manga by its ID", section="Following")
+@command("info", about="Open a followed manga by its ID", section="Following", mode="manga")
 async def info_command(bot, message, text):
     await (track_page(bot, message, text) if text else list_page(bot, message))
 
 
-@command("del", "unfollow", "unsubs", about="Stop following a manga, with its ID", section="Following")
+@command("del", "unfollow", "unsubs", about="Stop following a manga, with its ID", section="Following", mode="manga")
 async def delete_command(bot, message, text):
     await (delete(bot, message, text) if text else list_page(bot, message))
 
 
-@command("stop", about="Stop downloads, /stop ID for one followed manga", section="Following")
+@command("stop", about="Stop downloads, /stop ID for one followed manga", section="Following", mode="manga")
 async def stop_command(bot, message, text):
     uid = message.from_user.id
     tasks = jobs.of_user(uid)

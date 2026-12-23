@@ -465,6 +465,18 @@ class Live:
             self.draft = None
 
 
+async def typing(bot, chat: int, action: str = "typing") -> None:
+    """Best-effort chat action (typing/uploading…) so long operations feel alive.
+    Silent no-op on clients without send_chat_action or when Telegram refuses."""
+    fn = getattr(bot, "send_chat_action", None)
+    if fn is None:
+        return
+    try:
+        await fn(chat, action)
+    except Exception:
+        pass
+
+
 async def toast(query: CallbackQuery, text: str = "", alert: bool = False) -> None:
     """Answer a button press. Old presses cannot be answered any more, which is fine."""
     try:

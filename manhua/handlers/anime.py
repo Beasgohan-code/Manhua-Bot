@@ -16,7 +16,7 @@ log = logging.getLogger("anime.handler")
 EPS_PER_PAGE = 36
 RESULTS_PER_PAGE = 10   # grouped anime titles per results page (like manga search)
 GROUP_PER_PAGE = 12     # sources per page on a title's group page
-QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "✨ Best")]
+QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "🏆 Original")]
 QUALITY_LABELS = dict(QUALITIES)
 BATCH_WORKERS = 2  # episodes downloaded at once for "all episodes"
 
@@ -76,6 +76,14 @@ async def _live_progress(bot, chat: int, title: str, ep: str, quality: str, stat
 
 
 
+async def _republish_commands(bot) -> None:
+    try:
+        from . import admin as admin_h
+        await admin_h.publish_commands(bot)
+    except Exception:
+        pass
+
+
 @command("mode", about="Owner: switch between manga and anime downloader", level=OWNER, section="Owner")
 @button("mode", level=OWNER)
 async def mode_command(bot, target, value=""):
@@ -86,6 +94,8 @@ async def mode_command(bot, target, value=""):
         except ValueError:
             return await ui.toast(target, "Use /mode manga or /mode anime", True) if hasattr(target, "data") \
                 else await ui.send(bot, target.chat.id, ui.note("Use <code>/mode manga</code> or <code>/mode anime</code>."))
+        # the command menu follows the mode: refresh it for everyone right away
+        asyncio.create_task(_republish_commands(bot))
         if hasattr(target, "data"):
             await ui.toast(target, f"Mode: {value}", True)
     text = ui.head("🔀 Bot mode") + ui.kv([
@@ -231,6 +241,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
     query = (query or "").strip()
     if len(query) < 2:
         return await ui.send(bot, uid, ui.note("Send a longer anime title to search for."))
+    await ui.typing(bot, uid)
     from .. import prefs
     choice = await prefs.load(uid)
     adult = bool(choice.get("adult"))
@@ -362,7 +373,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
     await live.finish(text, markup, picture=picture)
 
 
-@command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
+@command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading", mode="anime")
 async def anime_sources(bot, message, _):
     from .. import prefs
     choice = await prefs.load(message.from_user.id)
@@ -389,7 +400,7 @@ async def anime_sources(bot, message, _):
         [ui.btn("🎛 My sources", "asmf:1:all"), ui.btn("Settings", "s:look", "⚙️")]))
 
 
-@command("animecheck", about="Check which anime sources answer right now", level=OWNER, section="Owner")
+@command("animecheck", about="Check which anime sources answer right now", level=OWNER, section="Owner", mode="anime")
 async def anime_check(bot, message, _):
     import time as _t
     from .. import anime_sites
@@ -421,7 +432,7 @@ async def anime_check(bot, message, _):
         await ui.edit(bot, status, text, ui.kb([ui.btn("Sources", "animesources", "🌐"), ui.btn("Home", "home", "🏠")]))
 
 
-@command("animeengines", about="Which anime download engines are installed", section="Reading")
+@command("animeengines", about="Which anime download engines are installed", section="Reading", mode="anime")
 async def anime_engines(bot, message, _):
     from .. import engines as engine_registry
     rows = engine_registry.status_rows()
@@ -436,7 +447,7 @@ async def anime_engines(bot, message, _):
                                                       ui.btn("Home", "home", "🏠")]))
 
 
-@command("animesite", "site", about="Search one anime/hanime site: /animesite <site> <title>", section="Reading")
+@command("animesite", "site", about="Search one anime/hanime site: /animesite <site> <title>", section="Reading", mode="anime")
 async def anime_site_command(bot, message, args):
     from .. import anime_sites
     parts = (args or "").strip().split(None, 1)
@@ -620,7 +631,7 @@ async def anime_last_site_prompt(bot, target, *_):
     await _prompt_site_title(bot, target, site)
 
 
-@command("anime", "an", about="Search anime and download episodes", section="Reading")
+@command("anime", "an", about="Search anime and download episodes", section="Reading", mode="anime")
 async def anime_command(bot, message, query):
     text = (query or "").strip()
     scope = ""
@@ -792,7 +803,7 @@ def _quality_choices(heights) -> list[tuple[str, str]]:
     if not clean:
         return list(QUALITIES)
     choices = [(str(h), label(h)) for h in sorted(clean)[:7]]
-    choices.append(("best", "✨ Best available"))
+    choices.append(("best", "🏆 Original · best available"))
     return choices
 
 
@@ -820,9 +831,36 @@ async def pick_quality(bot, query, key, ep, quality=""):
         return await ui.show(bot, query, text,
             ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in choices], 2),
                   [ui.btn("⚙️ Set default quality", f"adq:{key}:{ep}")],
+                  [ui.btn("🔗 Direct link (VLC/MX Player)", f"ald:{key}:{ep}", "🔗")],
                   [ui.btn("⬇️ Download all episodes", f"aq:{key}", "📥", "green")],
                   [ui.btn("Back", f"a:{key}:1", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
+
+
+@button("ald")
+async def anime_direct_link(bot, query, key, ep):
+    """Stream-link mode: resolve the episode and hand over copyable direct
+    URLs to watch in VLC / MX Player / mpv instead of downloading here."""
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    await ui.toast(query, "🔗 Resolving direct link…")
+    try:
+        urls = await asyncio.wait_for(anime.episode_sources(data["id"], str(ep)), timeout=45)
+    except Exception:
+        urls = []
+    urls = [u for u in (urls or []) if u][:3]
+    if not urls:
+        raise Gone("No direct link found for this episode — try downloading instead.")
+    links = "\n".join(f"<code>{esc(u)}</code>" for u in urls)
+    if len(urls) > 1:
+        links += ui.note("First link is the best playable source; the rest are fallbacks.")
+    text = ui.head(f"🔗 Direct links — {esc(cut(data['title'], 70))}") + ui.kv([
+        ("Episode", esc(str(ep))),
+    ]) + ui.note("Tap a link to copy it, then open it in VLC, MX Player or mpv:") + links
+    await ui.show(bot, query, text,
+                  ui.kb([ui.btn("⬇️ Download instead", f"ae:{key}:{ep}"), ui.btn("Back", f"a:{key}:1", "🔙")],
+                        [ui.btn("Home", "home", "🏠")]))
 
 
 @button("adq")
@@ -859,6 +897,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
     title = data.get("title") or "Anime"
     status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(title, 80))}") + ui.note(
         f"Preparing episode <b>{esc(str(ep))}</b> ({esc(quality)})…"))
+    await ui.typing(bot, uid, "upload_video")
     state: dict = {"p": None, "message": status, "finished": False}
 
     def progress(payload: dict) -> None:
@@ -896,13 +935,24 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
         except Exception:
             size_text = "—"
+        try:  # remembered for the home page's "Continue" row
+            await db.set_setting(uid, "anime_last", {"key": key, "title": title, "ep": str(ep)})
+        except Exception:
+            pass
         anime.cleanup(path)
         if status:
+            rows = []
+            ep_text = str(ep).strip()
+            if ep_text.isdigit():
+                rows.append([ui.btn(f"▶️ Next episode {int(ep_text) + 1}",
+                                    f"ae:{key}:{int(ep_text) + 1}", "⏭")])
+            rows.append([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")])
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
-                ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))), ("Quality", esc(quality)),
+                ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))),
+                ("Quality", esc(QUALITY_LABELS.get(quality, quality))),
                 ("File", esc(size_text)),
                 ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
-            ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+            ]), ui.kb(*rows))
     except Exception as exc:
         state["finished"] = True
         watcher.cancel()
@@ -1077,7 +1127,7 @@ async def download_all(bot, query, key, _ep, quality="720"):
     await _download_many(bot, query, key, data, [str(e["num"]) for e in episodes], quality)
 
 
-@command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following")
+@command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following", mode="anime")
 async def anime_subs(bot, target, *_):
     uid = target.from_user.id
     rows = await anime_watch.user_tracks(uid)
@@ -1127,7 +1177,7 @@ async def auto_upload_stop(bot, query, track_id):
     await anime_subs(bot, query)
 
 
-@command("animenews", about="Admin: channel for auto anime uploads", level=OWNER, section="Owner")
+@command("animenews", about="Admin: channel for auto anime uploads", level=OWNER, section="Owner", mode="anime")
 async def anime_news(bot, message, arg):
     arg = (arg or "").strip()
     if not arg:

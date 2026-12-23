@@ -562,7 +562,7 @@ def run_aria2(url: str, folder: Path, quality: str, headers: dict[str, str], pro
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "-c", "--timeout=30", "--connect-timeout=10",
+    cmd = [exe, "-x", "16", "-s", "16", "-k", "1M", "-c", "--timeout=30", "--connect-timeout=10",
            "--retry-wait=5", "--console-log-level=warn",
            "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out.name, "-d", str(folder),
            *_header_args(headers), url]

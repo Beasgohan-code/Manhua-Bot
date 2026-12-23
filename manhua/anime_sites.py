@@ -15,6 +15,7 @@ import base64
 import html as _htmlmod
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -24,6 +25,8 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
+
+from . import anime_extractors
 
 log = logging.getLogger("anime.sites")
 
@@ -1353,7 +1356,11 @@ def _generic_sources(ep_url: str) -> list[str]:
     if not r or r.status_code != 200:
         return [ep_url]
     found = _streams_from_html(r.text, ep_url)
-    return found or [ep_url]
+    if not found:
+        return [ep_url]
+    # embed-only results (megacloud/gogoplay players) get resolved to the real
+    # stream through the dedicated extractors; direct media passes through
+    return anime_extractors.deepen(found, ep_url)
 
 
 def _generic_site(key: str, name: str, base: str, search_path: str = "/?s=",
@@ -1364,6 +1371,185 @@ def _generic_site(key: str, name: str, base: str, search_path: str = "/?s=",
         series=lambda url, b=base, k=key: _generic_series(b, k, url),
         sources=lambda ep, h="": _generic_sources(ep),
     )
+
+
+# ---------------------------------------------------------- HiAnime (native API)
+# Ported from ani-cli v5's HiAnime scrape (via AnimeDL): the mirror fleet all
+# runs the same app — search page -> /api/theme/episode/list/<id> ->
+# /api/theme/episode/servers -> base64 server hash -> ZokoAnime embed ->
+# window.__P XOR blob ("otaku-embed-v1") -> master m3u8. Cloudflare is
+# bypassed with a curl_cffi Chrome TLS fingerprint when available.
+_HIANIME_BASES = [b for b in (
+    os.environ.get("HIANIME_BASE") or None,   # custom mirror wins
+    "https://hianime.at", "https://hianime.bz", "https://hianime.nz",
+    "https://hianime.pe", "https://hianime.do", "https://hianime.sx",
+    "https://hianime.to", "https://aniwatchtv.to",
+) if b]
+_HIANIME_XOR_KEY = b"otaku-embed-v1"
+_hianime_local = threading.local()
+_hianime_ep_cache: dict[str, list[dict[str, Any]]] = {}
+
+
+def _hianime_curl():
+    session = getattr(_hianime_local, "curl", None)
+    if session is None:
+        try:
+            from curl_cffi import requests as _curl_requests
+            session = _curl_requests.Session()
+        except Exception:
+            session = False
+        _hianime_local.curl = session
+    return session or None
+
+
+def _hianime_get(url: str, headers: dict | None = None) -> str:
+    hdrs = {**BASE_HEADERS, **(headers or {})}
+    curl = _hianime_curl()
+    if curl is not None:
+        for attempt in (1, 2):
+            try:
+                resp = curl.get(url, headers=hdrs, impersonate="chrome124", timeout=(6, 15))
+            except Exception:
+                if attempt == 2:
+                    return ""
+                continue
+            if resp.status_code == 200:
+                return resp.text
+            if attempt == 2:
+                return ""
+        return ""
+    r = _get(url, headers=headers)
+    return r.text if r and r.status_code == 200 else ""
+
+
+def _hianime_fetch(path: str) -> str:
+    """GET a mirror-relative path, walking the fleet until one answers."""
+    for base in _HIANIME_BASES:
+        text = _hianime_get(base + path)
+        if text:
+            return text
+    return ""
+
+
+def _hianime_episodes(slug: str) -> list[dict[str, Any]]:
+    cached = _hianime_ep_cache.get(slug)
+    if cached is not None:
+        return cached
+    numeric_id = slug.rsplit("-", 1)[-1]
+    page = _hianime_fetch(f"/api/theme/episode/list/{numeric_id}").replace("\\", "")
+    eps: list[dict[str, Any]] = []
+    for chunk in page.split("ep-item")[1:]:
+        m_num = re.search(r'data-number="([^"]*)"', chunk)
+        m_id = re.search(r'data-id="([0-9]+)"', chunk)
+        if m_num and m_id:
+            num = m_num.group(1)
+            eps.append({"num": num, "title": f"Episode {num}",
+                        "url": f"{_HIANIME_BASES[0]}/watch/{slug}?ep={num}",
+                        "hash": m_id.group(1)})
+    try:
+        eps.sort(key=lambda e: float(e["num"]))
+    except (TypeError, ValueError):
+        pass
+    _hianime_ep_cache[slug] = eps
+    return eps
+
+
+def _hianime_search(query: str) -> list[dict[str, Any]]:
+    page = _hianime_fetch("/search?keyword=" + quote_plus(query))
+    if not page or "Just a moment" in page:
+        return []
+    page = page.split('id="main-sidebar"')[0].replace("\n", " ")
+    out: list[dict[str, Any]] = []
+    for chunk in page.split('<div class="film-detail">')[1:]:
+        m = re.search(r'<h3 class="film-name">\s*<a href="[^"]*/([^"/]+)"\s+title="([^"]+)"', chunk)
+        if not m:
+            continue
+        slug = m.group(1).split("?")[0]
+        m_img = re.search(r'<img[^>]+(?:data-src|src)="([^"]+)"', chunk)
+        out.append({"id": f"hianime:{slug}", "title": _htmlmod.unescape(m.group(2)),
+                    "url": f"{_HIANIME_BASES[0]}/watch/{slug}",
+                    "cover": m_img.group(1) if m_img else "", "source": "HiAnime"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _hianime_series(raw: str) -> dict[str, Any] | None:
+    slug = (raw or "").strip()
+    m = re.search(r"/watch/([^/?]+)", slug)
+    if m:
+        slug = m.group(1)
+    eps = _hianime_episodes(slug)
+    if not eps:
+        return None
+    title = " ".join(slug.rsplit("-", 1)[0].replace("-", " ").split()).title() or slug
+    return {"id": f"hianime:{slug}", "title": title, "cover": "", "episodes": eps}
+
+
+def _hianime_deobfuscate(blob: str) -> str:
+    """ani-cli v5 deobfuscate_blob: base64 -> repeating-key XOR."""
+    raw = base64.b64decode(blob)
+    return bytes(b ^ _HIANIME_XOR_KEY[i % len(_HIANIME_XOR_KEY)]
+                 for i, b in enumerate(raw)).decode("utf-8", "replace")
+
+
+def _hianime_sources(ep_url: str, hash_: str = "") -> list[str]:
+    m_slug = re.search(r"/watch/([^/?]+)", ep_url or "")
+    m_ep = re.search(r"[?&]ep=([^&]+)", ep_url or "")
+    if not m_slug:
+        return []
+    slug = m_slug.group(1)
+    ep_num = m_ep.group(1) if m_ep else ""
+    ep_data_id = str(hash_ or "")
+    if not ep_data_id and ep_num:
+        for ep in _hianime_episodes(slug):
+            if str(ep.get("num")) == ep_num:
+                ep_data_id = str(ep.get("hash") or "")
+                break
+    if not ep_data_id:
+        return []
+    servers = _hianime_fetch(
+        f"/api/theme/episode/servers?episodeId={ep_data_id}").replace('\\"', '"')
+    data_hash = ""
+    for wanted_type in ("sub", "dub"):
+        for line in servers.split("server-item"):
+            if f'data-type="{wanted_type}"' in line and 'data-server-name="ZokoAnime"' in line:
+                m = re.search(r'data-hash="([^"]+)"', line)
+                if m:
+                    data_hash = m.group(1)
+                    break
+        if data_hash:
+            break
+    if not data_hash:
+        m = re.search(r'data-hash="([^"]+)"', servers)
+        data_hash = m.group(1) if m else ""
+    streams: list[str] = []
+    embed = ""
+    if data_hash:
+        try:
+            embed = base64.b64decode(data_hash).decode("utf-8", "ignore")
+        except Exception:
+            embed = ""
+    if embed.startswith("http"):
+        page = _hianime_get(embed)
+        m_blob = re.search(r'window\.__P="([^"]*)"', page)
+        if m_blob:
+            try:
+                payload = _hianime_deobfuscate(m_blob.group(1))
+            except Exception:
+                payload = ""
+            m_master = re.search(r'"src":"([^"]*\.m3u8[^"]*)"', payload)
+            if m_master:
+                streams.append(m_master.group(1).replace("\\/", "/"))
+        if not streams:
+            streams.extend(anime_extractors.resolve_embed(embed, _HIANIME_BASES[0] + "/"))
+    if not streams:
+        fallback = anime_extractors.megaplay_stream(ep_data_id, "sub")
+        if fallback:
+            streams.append(fallback)
+    if not streams and embed:
+        streams.append(embed)
+    return streams
 
 
 # ------------------------------------------------------------------ extra hentai adapters
@@ -1641,7 +1827,8 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("voiranime", "VoirAnime", "https://voiranime.to", "/?s={q}", r"/anime/"),
     _generic_site("gogoanime3", "GogoAnime3", "https://gogoanime3.co", "/?s={q}", r"/anime/|/category/"),
     _generic_site("gogomeuk", "Gogoanime.me.uk", "https://gogoanime.me.uk", "/?s={q}", r"/anime/|/watch/"),
-    _generic_site("hianime", "HiAnime", "https://hianime.to", "/?s={q}", r"/anime/|/watch/"),
+    Site(key="hianime", name="HiAnime", prefix="hianime",
+         search=_hianime_search, series=_hianime_series, sources=_hianime_sources),
     _generic_site("aniwave", "AniWave", "https://aniwave.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("aniwavenl", "AniWave.nl", "https://aniwave.nl", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("kaido", "Kaido", "https://kaido.to", "/?s={q}", r"/anime/|/watch/"),

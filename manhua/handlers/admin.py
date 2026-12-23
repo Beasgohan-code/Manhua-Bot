@@ -23,7 +23,7 @@ from wzgram.types import (
 
 import config
 
-from .. import db, engine, jobs, ownerlog, prefs, ui, watch
+from .. import db, engine, jobs, mode, ownerlog, prefs, ui, watch
 from .. import restart as restarter
 from ..engine import SITES
 from ..router import ADMIN, MENU, OWNER, Gone, ask, button, command
@@ -268,7 +268,7 @@ async def db_cleared(bot, query, what):
 
 
 # ------------------------------------------------------------------ sites
-@command("sites", "site_status", about="Which sites answer right now", section="Reading")
+@command("sites", "site_status", about="Which sites answer right now", section="Reading", mode="manga")
 @button("sites")
 async def sites_page(bot, target, *_):
     down = db.get("down") or {}
@@ -292,7 +292,7 @@ async def sites_page(bot, target, *_):
     await ui.show(bot, target, text, ui.kb(*buttons, [ui.btn("Back", "s:look", "🔙")]))
 
 
-@command("source", "checksite", about="Check one source's health: /source <name or key>", section="Reading")
+@command("source", "checksite", about="Check one source's health: /source <name or key>", section="Reading", mode="manga")
 async def source_check(bot, message, name):
     wanted = (name or "").strip().lower()
     if not wanted:
@@ -536,19 +536,27 @@ async def set_commands(bot, message, _):
 
 
 # Well-known aliases are worth a place in Telegram's menu next to their main command.
-EXTRA_COMMANDS = {"subs": "Manga you follow", "clean_tasks": "Stop all your downloads",
-                  "test_dl": "Download a chapter by its link", "dl": "Download a chapter by its link"}
+# Values are (about, mode): a non-empty mode hides the alias in the other mode.
+EXTRA_COMMANDS = {"subs": ("Manga you follow", "manga"), "clean_tasks": ("Stop all your downloads", ""),
+                  "test_dl": ("Download a chapter by its link", "manga"),
+                  "dl": ("Download a chapter by its link", "manga")}
 
 
 async def publish_commands(bot) -> None:
-    """The commands Telegram shows, splitting admin and owner ones by who may press them."""
+    """The commands Telegram shows, splitting admin and owner ones by who may press them.
+
+    Commands tagged for the other bot mode (manga/anime) are hidden, so the
+    menu only ever shows what the current mode can do."""
+    current = mode.current()
     everyone, admins = [], []
     for name, entry in MENU:
+        if entry.mode and entry.mode != current:
+            continue
         item = BotCommand(name, cut(entry.about, 100))
         (admins if entry.level else everyone).append(item)
     shown = {item.command for item in everyone + admins}
-    for name, about in EXTRA_COMMANDS.items():
-        if name not in shown:
+    for name, (about, emode) in EXTRA_COMMANDS.items():
+        if name not in shown and not (emode and emode != current):
             everyone.append(BotCommand(name, about))
     sending = [bot.set_bot_commands(everyone, scope=BotCommandScopeDefault()),
                bot.set_bot_commands(everyone, scope=BotCommandScopeAllPrivateChats())]

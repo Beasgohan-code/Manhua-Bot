@@ -18,7 +18,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   and sent again instantly. A queue with premium priority keeps long downloads fair, and a
   job survives a restart.
 - **Anime mode:** the owner can switch the whole bot between the manga downloader and
-  the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
+  the anime downloader with `/mode manga` / `/mode anime` — the Telegram command menu
+  follows the mode (manga commands hide in anime mode and vice versa, refreshed live on
+  switch and at startup); `/anime <title>` searches anime
   episodes and downloads them with a multi-engine layer (a built-in parallel native HLS
   engine, yt-dlp, ffmpeg, stream-downloader, aria2, wget2, wget, curl, axel, streamlink… —
   auto-detected, tried in order, `/animeengines` shows what's installed). The sent file is always MP4 or MKV with a generated thumbnail, and
@@ -26,8 +28,11 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
-  is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
-  and "Download all" runs with bounded parallel workers. Verified
+  is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / 🏆 Original = the source's own
+  best stream, never re-encoded) plus a 🔗 direct-link mode that hands you copyable stream
+  URLs for VLC/MX Player, and "Download all" runs with bounded parallel workers. HiAnime runs
+  on the native ani-cli v5 provider (mirror fleet, ZokoAnime XOR embed extraction), and locked
+  MegaCloud/GogoPlay embed players are resolved by dedicated AES extractors. Verified
   per-site scrapers cover
   **127 real anime/hentai sites (129 sources with AllAnime + AnimePahe)**, DNS-audited so
   only answering domains are registered — each configured

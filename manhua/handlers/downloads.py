@@ -99,7 +99,7 @@ async def get_numbers(bot, query, mid, group):
 
 
 # ------------------------------------------------------------------ links
-@command("test_dl", "dl", about="Download a chapter by its link", section="Reading")
+@command("test_dl", "dl", about="Download a chapter by its link", section="Reading", mode="manga")
 async def by_link(bot, message, link):
     if not link.startswith("http"):
         return await ui.send(bot, message.chat.id, ui.note("Send the link with it: <code>/dl https://…</code>"))

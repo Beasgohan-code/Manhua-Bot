@@ -4382,3 +4382,217 @@ def test_anime_other_sites_button_searches_same_title(tmp_path, monkeypatch):
         assert "Naruto" in shown
 
     run(tmp_path, body)
+
+
+
+# ------------------------------------------------------------------ extractors, HiAnime provider, mode menus
+
+
+def _fake_reply(text="", payload=None, content=None):
+    class Reply:
+        def __init__(self):
+            self.text = text
+            self._payload = payload
+            self.content = content if content is not None else text.encode()
+            self.status_code = 200
+
+        def json(self):
+            if self._payload is not None:
+                return self._payload
+            import json as _json
+            return _json.loads(self.text)
+
+    return Reply()
+
+
+def test_megacloud_extractor_plain_and_encrypted(monkeypatch):
+    import base64
+    import json as _json
+
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    from manhua import anime_extractors as ex
+
+    key = "K" * 32
+    plain = _json.dumps([{"file": "https://cdn.example/master.m3u8"}]).encode()
+    pad = 16 - len(plain) % 16
+    enc = Cipher(algorithms.AES(key.encode()), modes.ECB()).encryptor()
+    blob = base64.b64encode(enc.update(plain + bytes([pad]) * pad) + enc.finalize()).decode()
+
+    def fake_get(url, headers=None, timeout=15):
+        if "getSources" in url and "_k=tok1234567890" in url:
+            return _fake_reply(payload={"sources": blob})
+        if "autoPlay=0" in url:
+            return _fake_reply('<meta name="_gg_fb" content="tok1234567890">')
+        return None
+
+    monkeypatch.setattr(ex, "_get", fake_get)
+    monkeypatch.setattr(ex, "_decryption_key", lambda: key)
+    out = ex.megacloud_stream("https://megacloud.tv/embed-2/v2/e-1/abc123XYZ?k=1")
+    assert out == "https://cdn.example/master.m3u8"
+
+    def fake_get_plain(url, headers=None, timeout=15):
+        if "getSources" in url:
+            return _fake_reply(payload={"sources": [{"file": "https://cdn.example/plain.m3u8"}]})
+        return fake_get(url, headers, timeout)
+
+    monkeypatch.setattr(ex, "_get", fake_get_plain)
+    assert ex.megacloud_stream("https://megacloud.tv/embed-2/v2/e-1/abc123XYZ?k=1") == \
+        "https://cdn.example/plain.m3u8"
+    # unknown embed hosts are never touched over the network
+    assert ex.resolve_embed("https://unknown.example/player/1") == []
+    # deepen replaces dead-end embeds with resolved streams, direct media untouched
+    assert ex.deepen(["https://cdn.example/direct.m3u8"]) == ["https://cdn.example/direct.m3u8"]
+    deep = ex.deepen(["https://megacloud.tv/embed-2/v2/e-1/abc123XYZ?k=1"])
+    assert deep[0] == "https://cdn.example/plain.m3u8"
+
+
+def test_gogoplay_extractor(monkeypatch):
+    import base64
+    import json as _json
+
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    from manhua import anime_extractors as ex
+
+    enc_key, iv, dec_key = b"1111111111111111", b"2222222222222222", b"3333333333333333"
+
+    def cbc_encrypt(data: bytes, key: bytes) -> bytes:
+        pad = 16 - len(data) % 16
+        data = data + bytes([pad]) * pad
+        e = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return e.update(data) + e.finalize()
+
+    data_value = base64.b64encode(cbc_encrypt(b"7f3a=token", enc_key)).decode()
+    page = (f"container-{'1' * 16} videocontent-{'2' * 16} videocontent-{'3' * 16} "
+            f'<div data-value="{data_value}"></div>').encode()
+    payload = {"source": [{"file": "https://cdn.example/ep-360.m3u8", "label": "360P"},
+                          {"file": "https://cdn.example/ep-720.m3u8", "label": "720P"}]}
+    ajax_data = base64.b64encode(cbc_encrypt(_json.dumps(payload).encode(), dec_key)).decode()
+
+    def fake_get(url, headers=None, timeout=15):
+        if "encrypt-ajax" in url:
+            return _fake_reply(payload={"data": ajax_data})
+        return _fake_reply(content=page)
+
+    monkeypatch.setattr(ex, "_get", fake_get)
+    out = ex.gogoplay_streams("https://gogoplay.example/stream?id=79871")
+    assert out == ["https://cdn.example/ep-720.m3u8", "https://cdn.example/ep-360.m3u8"]
+
+
+def test_hianime_native_provider(monkeypatch):
+    import base64
+
+    from manhua import anime_sites
+
+    anime_sites._hianime_ep_cache.clear()
+    payload = '{"src":"https:\\/\\/cdn.example\\/master.m3u8","subtitles":[]}'
+    blob = base64.b64encode(
+        bytes(b ^ b"otaku-embed-v1"[i % 14] for i, b in enumerate(payload.encode()))).decode()
+    embed_url = "https://zoko.example/e/xyz"
+    data_hash = base64.b64encode(embed_url.encode()).decode()
+    episodes_html = ('<a class="ep-item" data-number="1" data-id="11101">1</a>'
+                     '<a class="ep-item" data-number="2" data-id="11102">2</a>')
+    servers_html = (f'<div class="server-item" data-type="sub" data-server-name="ZokoAnime" '
+                    f'data-hash="{data_hash}"></div>')
+    search_html = ('<div class="film-detail"><h3 class="film-name">'
+                   '<a href="/watch/solo-leveling-383?ep=1" title="Solo Leveling">x</a></h3>'
+                   '<img data-src="https://img.example/sl.jpg"></div>')
+
+    def fake_get(url, headers=None):
+        if "/search?" in url:
+            return search_html
+        if "/api/theme/episode/list/" in url:
+            return episodes_html
+        if "/api/theme/episode/servers" in url:
+            return servers_html
+        if url == embed_url:
+            return f'<script>window.__P="{blob}"</script>'
+        return ""
+
+    monkeypatch.setattr(anime_sites, "_hianime_get", fake_get)
+    found = anime_sites._hianime_search("solo leveling")
+    assert found and found[0]["id"] == "hianime:solo-leveling-383"
+    assert found[0]["cover"] == "https://img.example/sl.jpg"
+    info = anime_sites._hianime_series("solo-leveling-383")
+    assert info and [e["num"] for e in info["episodes"]] == ["1", "2"]
+    srcs = anime_sites._hianime_sources(info["episodes"][0]["url"], info["episodes"][0]["hash"])
+    assert srcs == ["https://cdn.example/master.m3u8"]
+    anime_sites._hianime_ep_cache.clear()
+
+
+def test_mode_hides_other_mode_commands(tmp_path):
+    from manhua import mode as mode_mod
+    from manhua.handlers import admin as admin_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("manga")
+        await admin_h.publish_commands(bot)
+        manga_names = {c.command for cmds, _scope in bot.commands for c in cmds}
+        assert "search" in manga_names and "list" in manga_names and "subs" in manga_names
+        assert "anime" not in manga_names and "animesubs" not in manga_names
+        assert "start" in manga_names and "help" in manga_names and "clean_tasks" in manga_names
+
+        bot.commands.clear()
+        await mode_mod.set_mode("anime")
+        await admin_h.publish_commands(bot)
+        anime_names = {c.command for cmds, _scope in bot.commands for c in cmds}
+        assert "anime" in anime_names and "animesubs" in anime_names and "animeengines" in anime_names
+        assert "search" not in anime_names and "list" not in anime_names
+        assert "subs" not in anime_names and "test_dl" not in anime_names
+        assert "start" in anime_names and "help" in anime_names and "clean_tasks" in anime_names
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)
+
+
+def test_anime_next_episode_direct_link_and_continue(tmp_path, monkeypatch):
+    from manhua import anime
+    from manhua import mode as mode_mod
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append(caption)
+
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a9999999999": {"id": "show77", "title": "Frieren"}})
+
+        async def no_probe(sid, ep):
+            return []
+
+        monkeypatch.setattr(anime, "probe_qualities", no_probe)
+        await router.on_button(bot, query("ae:a9999999999:3"))
+        assert "ald:a9999999999:3" in bot.buttons(UID)  # direct-link button in the picker
+
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
+            return tmp_path / "ep.mp4"
+
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+        await router.on_button(bot, query("ae:a9999999999:3:720"))
+        assert any("Frieren" in c for c in sent)
+        assert "ae:a9999999999:4" in bot.buttons(UID)  # one-tap next episode on the success card
+        saved = (await db.settings(UID)).get("anime_last") or {}
+        assert saved.get("key") == "a9999999999" and saved.get("ep") == "3"
+
+        async def fake_sources(sid, ep):
+            return ["https://cdn.example/frieren-3.m3u8"]
+
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        bot2 = FakeBot()
+        await router.on_button(bot2, query("ald:a9999999999:3"))
+        shown = bot2.text_sent_to(UID) + "\n".join(e[2] for e in bot2.edits)
+        assert "https://cdn.example/frieren-3.m3u8" in shown
+
+        await mode_mod.set_mode("anime")
+        bot3 = FakeBot()
+        await router.on_button(bot3, query("home"))
+        assert "a:a9999999999:1" in bot3.buttons(UID)  # Continue row on the anime home page
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)

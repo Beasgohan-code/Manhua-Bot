@@ -33,7 +33,7 @@ _live: dict[int, ui.Live] = {}
 
 
 # ------------------------------------------------------------------ searching
-@command("search", "s", "manga", about="Find a manga on every site at once", section="Reading", everywhere=True)
+@command("search", "s", "manga", about="Find a manga on every site at once", section="Reading", everywhere=True, mode="manga")
 async def search_command(bot, message, query):
     if mode.current() == "anime" and not ui.is_group(message):
         from . import anime as anime_h
@@ -107,7 +107,7 @@ async def clear_recent(bot, query, *_):
 
 
 @button("lucky")
-@command("random", "lucky", about="Find a random title", section="Reading")
+@command("random", "lucky", about="Find a random title", section="Reading", mode="manga")
 async def surprise_me(bot, query, *_):
     words = ["solo", "love", "magic", "hero", "dragon", "reborn", "villain", "academy"]
     if hasattr(query, "answer"):
@@ -124,7 +124,7 @@ async def _remember_view(uid: int, mid: str) -> None:
         pass
 
 
-@command("continue", "resume", about="Open the manga you viewed last", section="Reading")
+@command("continue", "resume", about="Open the manga you viewed last", section="Reading", mode="manga")
 @button("continue")
 async def continue_reading(bot, target, *_):
     uid = target.from_user.id

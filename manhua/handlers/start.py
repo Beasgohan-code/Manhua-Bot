@@ -133,6 +133,15 @@ async def home(bot, target, *_):
             rows.insert(1, [ui.btn(f"Continue: {cut(manga.title, 32)}", f"m:{manga.id}", "▶️", "green")])
         except Exception:
             pass  # a broken saved series must never break the start page
+    if current == "anime":
+        try:  # the anime episode downloaded most recently, one tap back in
+            last = (await db.settings(uid)).get("anime_last") or {}
+            if last.get("key") and await db.ref(last["key"]):
+                rows.insert(1, [ui.btn(
+                    f"Continue: {cut(last.get('title') or 'Anime', 30)} · E{last.get('ep', '')}",
+                    f"a:{last['key']}:1", "▶️", "green")])
+        except Exception:
+            pass
     picture = config.START_PIC if ui.usable_picture(config.START_PIC) else None
     await ui.show(bot, target, text, ui.kb(*rows), picture)
 
@@ -153,7 +162,10 @@ async def joined(bot, query, *_):
 async def help_page(bot, target, *_):
     uid = target.from_user.id
     sections = {}
+    current_mode = mode.current()
     for name, entry in MENU:
+        if entry.mode and entry.mode != current_mode:
+            continue  # the other mode's commands stay hidden
         if await allowed(uid, entry.level):
             sections.setdefault(entry.section, []).append((f"/{name}", esc(entry.about)))
     text = ui.head("❓ Help") + ui.note(
@@ -168,7 +180,7 @@ async def help_page(bot, target, *_):
             ("/anime <title>", "Search anime and download episodes"),
             ("/animesubs", "Anime with auto upload on"),
             ("/animesources", "Every anime and 18+ source"),
-            ("/random", "Surprise me with a title"),
+            ("/animesite <site> <title>", "Search one anime site only"),
         ]), True)
     if await prefs.is_admin(uid):
         text += ui.foot("Admin commands are only shown to admins.")

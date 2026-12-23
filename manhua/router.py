@@ -31,6 +31,7 @@ class Entry:
     section: str = ""
     everywhere: bool = False  # also in groups
     free: bool = False  # works before joining the channels
+    mode: str = ""  # "" = shown in both modes, else "manga"/"anime" (hidden in the other mode's menus)
 
 
 COMMANDS: dict[str, Entry] = {}
@@ -41,11 +42,11 @@ WAITING: dict[int, tuple[Callable, float, str]] = {}
 
 
 def command(*names: str, about: str = "", level: int = USER, section: str = "", everywhere: bool = False,
-            free: bool = False):
+            free: bool = False, mode: str = ""):
     """``@command("search", "s")``: the function gets (bot, message, argument text)."""
 
     def add(call):
-        entry = Entry(call, level, about, section, everywhere, free)
+        entry = Entry(call, level, about, section, everywhere, free, mode)
         for name in names:
             COMMANDS[name] = entry
         if about:
