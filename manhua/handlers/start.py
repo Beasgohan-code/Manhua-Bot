@@ -9,7 +9,7 @@ from wzgram.errors import RPCError
 import config
 from richgram import rich_reply
 
-from .. import db, engine, jobs, prefs, ui
+from .. import db, engine, jobs, mode, prefs, ui
 from ..router import MENU, allowed, button, command
 from ..text import cut, duration, esc
 
@@ -95,6 +95,7 @@ async def home(bot, target, *_):
         ])
         + ui.note("Just send a title to begin.")
         + ui.kv([
+            ("Mode", mode.label()),
             ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
             ("Following", len(tracks)),
             ("Waiting now", len(jobs.of_user(uid))),
