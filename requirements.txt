@@ -28,3 +28,7 @@ sqlmodel
 # System numbers on the admin page (optional at runtime, kept here for /stats).
 psutil
 cryptography  # AES-GCM chapter pages (sources/scrapers/mangahub.py)
+
+# Anime mode downloads
+# yt-dlp handles HLS/embed streams for the anime downloader.
+yt-dlp
