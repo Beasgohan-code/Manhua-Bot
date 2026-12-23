@@ -334,27 +334,219 @@ def _direct_download(url: str, folder: Path, headers: dict[str, str], quality: s
     return path
 
 
-def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str]) -> Path:
+def _fmt_speed(bps: float) -> str:
+    if not bps or bps <= 0:
+        return "—"
+    return f"{bps / 1048576:.1f} MB/s" if bps >= 1048576 else f"{bps / 1024:.0f} KB/s"
+
+
+def _fmt_eta(seconds: float) -> str:
+    if not seconds or seconds <= 0:
+        return "—"
+    seconds = int(seconds)
+    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _report(progress, **payload) -> None:
+    if not progress:
+        return
+    try:
+        progress(payload)
+    except Exception:
+        pass
+
+
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _blocking_aria2(url: str, folder: Path, headers: dict[str, str], out_name: str,
+                    progress=None, timeout: int = 1200) -> Path | None:
+    """Download with aria2c and report live speed/percent by polling the file size."""
+    exe = shutil.which("aria2c")
+    if not exe:
+        return None
+    import subprocess
+    import threading
+    import time as _time
+
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / out_name
+    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn",
+           "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out_name, "-d", str(folder)]
+    for key, value in (headers or {}).items():
+        cmd.append(f"--header={key}: {value}")
+    cmd.append(url)
+    total = [0]
+    try:
+        # Content-Length first so the bar has a total
+        head = requests.head(url, headers=headers or {}, timeout=10, allow_redirects=True)
+        total[0] = int(head.headers.get("Content-Length") or 0)
+    except Exception:
+        pass
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as exc:
+        log.debug("aria2c spawn failed: %r", exc)
+        return None
+    stop = threading.Event()
+    start = _time.monotonic()
+
+    def watch() -> None:
+        last_size, last_t = _size_of(out), _time.monotonic()
+        while not stop.wait(1.0):
+            size, now = _size_of(out), _time.monotonic()
+            dt = max(0.001, now - last_t)
+            speed = max(0.0, (size - last_size) / dt)
+            last_size, last_t = size, now
+            pct = (size / total[0] * 100) if total[0] else 0.0
+            eta = ((total[0] - size) / speed) if total[0] and speed > 0 else 0
+            _report(progress, engine="aria2", done=size, total=total[0], pct=pct, speed=speed, eta=eta)
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        code = proc.wait(timeout=timeout)
+    except Exception:
+        proc.kill()
+        code = -1
+    finally:
+        stop.set()
+    if code == 0 and out.exists() and out.stat().st_size > 1024:
+        _report(progress, engine="aria2", done=out.stat().st_size, total=total[0] or out.stat().st_size,
+                pct=100.0, speed=0, eta=0)
+        return out
+    return None
+
+
+def _blocking_ffmpeg(url: str, folder: Path, headers: dict[str, str], out_name: str,
+                     progress=None, timeout: int = 1800) -> Path | None:
+    """Download an HLS/m3u8 stream with ffmpeg, reporting live progress."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return None
+    import subprocess
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / out_name
+    cmd = [exe, "-y", "-loglevel", "error", "-stats", "-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(out)]
+    if headers:
+        cmd[cmd.index("-i"):cmd.index("-i")] = ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except Exception:
+        return None
+    import threading
+    stop = threading.Event()
+    total = [0]
+
+    def watch() -> None:
+        last_size, last_t = _size_of(out), __import__("time").monotonic()
+        while not stop.wait(1.0):
+            size, now = _size_of(out), __import__("time").monotonic()
+            dt = max(0.001, now - last_t)
+            speed = max(0.0, (size - last_size) / dt)
+            last_size, last_t = size, now
+            _report(progress, engine="ffmpeg", done=size, total=total[0], pct=0.0, speed=speed, eta=0)
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        proc.wait(timeout=timeout)
+    except Exception:
+        proc.kill()
+    finally:
+        stop.set()
+    if out.exists() and out.stat().st_size > 1024:
+        _report(progress, engine="ffmpeg", done=out.stat().st_size, total=out.stat().st_size, pct=100.0, speed=0, eta=0)
+        return out
+    return None
+
+
+def _blocking_http(url: str, folder: Path, headers: dict[str, str], out_name: str,
+                   progress=None, timeout: int = 900) -> Path | None:
+    """Plain streaming HTTP download with requests (last-resort engine)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / out_name
+    try:
+        with requests.get(url, headers=headers or {}, stream=True, timeout=30) as reply:
+            if reply.status_code != 200:
+                return None
+            total = int(reply.headers.get("Content-Length") or 0)
+            done = 0
+            import time as _time
+            start = _time.monotonic()
+            with open(out, "wb") as fh:
+                for chunk in reply.iter_content(chunk_size=256 * 1024):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    elapsed = max(0.001, _time.monotonic() - start)
+                    speed = done / elapsed
+                    pct = (done / total * 100) if total else 0.0
+                    eta = ((total - done) / speed) if total and speed > 0 else 0
+                    _report(progress, engine="http", done=done, total=total, pct=pct, speed=speed, eta=eta)
+        if out.exists() and out.stat().st_size > 1024:
+            return out
+    except Exception as exc:
+        log.debug("http download failed: %r", exc)
+    return None
+
+
+def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
+    """Try every engine in order: yt-dlp (aria2 inside), aria2c, ffmpeg (HLS), plain HTTP."""
     import yt_dlp
 
     folder.mkdir(parents=True, exist_ok=True)
     last: Exception | None = None
+    low = url.lower()
+
+    # Engine 1: yt-dlp (uses aria2c + ffmpeg when available)
     try:
-        with yt_dlp.YoutubeDL(_ytdlp_opts(url, folder, quality, headers)) as ydl:
+        opts = _ytdlp_opts(url, folder, quality, headers)
+
+        def hook(data: dict) -> None:
+            if data.get("status") == "downloading":
+                done = data.get("downloaded_bytes") or 0
+                total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+                speed = data.get("speed") or 0
+                eta = data.get("eta") or 0
+                pct = (done / total * 100) if total else 0.0
+                _report(progress, engine="yt-dlp", done=done, total=total, pct=pct, speed=speed, eta=eta)
+
+        opts["progress_hooks"] = [hook]
+        with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
             if info and info.get("entries"):
                 info = info["entries"][0]
             path = Path(ydl.prepare_filename(info or {}))
         if path.exists() and path.stat().st_size > 1024:
+            _report(progress, engine="yt-dlp", done=path.stat().st_size, total=path.stat().st_size, pct=100.0, speed=0, eta=0)
             return path
     except Exception as exc:
         last = exc
         log.debug("yt-dlp failed for %s: %r", url, exc)
-    # fallback: direct aria2c download for plain mp4 links
-    if ".mp4" in url.lower() or ".m3u8" not in url.lower():
-        direct = _direct_download(url, folder, headers, quality)
-        if direct:
-            return direct
+
+    # Engine 2: direct aria2c for plain media links
+    if any(x in low for x in (".mp4", ".webm", ".mkv", ".mov", ".avi")) and ".m3u8" not in low:
+        path = _blocking_aria2(url, folder, headers, "video.mp4", progress)
+        if path:
+            return path
+
+    # Engine 3: ffmpeg for HLS streams
+    if ".m3u8" in low:
+        path = _blocking_ffmpeg(url, folder, headers, "video.mp4", progress)
+        if path:
+            return path
+
+    # Engine 4: plain streaming HTTP
+    path = _blocking_http(url, folder, headers, "video.mp4", progress)
+    if path:
+        return path
+
     candidates = [p for p in folder.glob("*") if p.is_file()
                   and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8")]
     if candidates:
@@ -362,12 +554,46 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
     raise RuntimeError(str(last) if last else "download produced no file")
 
 
-async def _download_from(sid: str, ep: str, folder: Path, quality: str) -> Path:
+def _blocking_probe(url: str, headers: dict[str, str]) -> list[int]:
+    """Available video heights for a source URL (via yt-dlp metadata)."""
+    try:
+        import yt_dlp
+    except Exception:
+        return []
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True,
+                               "http_headers": headers or {}, "nocheckcertificate": True,
+                               "geo_bypass": True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if info and info.get("entries"):
+            info = info["entries"][0]
+        heights = {int(f["height"]) for f in (info or {}).get("formats") or []
+                   if f.get("height") and f.get("vcodec") != "none"}
+        return sorted(heights, reverse=True)
+    except Exception as exc:
+        log.debug("probe failed for %s: %r", url, exc)
+        return []
+
+
+async def probe_qualities(sid: str, ep: str) -> list[int]:
+    """Detect which video heights this episode actually offers."""
+    try:
+        sources = await episode_sources(sid, ep)
+    except Exception:
+        return []
+    for url in sources[:3]:
+        heights = await asyncio.to_thread(_blocking_probe, url, HEADERS)
+        if heights:
+            return heights
+    return []
+
+
+async def _download_from(sid: str, ep: str, folder: Path, quality: str, progress=None) -> Path:
     sources = await episode_sources(sid, ep)
     last: Exception | None = None
     for url in sources:
         try:
-            return await asyncio.to_thread(_blocking_download, url, folder, quality, HEADERS)
+            return await asyncio.to_thread(_blocking_download, url, folder, quality, HEADERS, progress)
         except Exception as exc:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
@@ -455,14 +681,15 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
     return None
 
 
-async def download_episode(sid: str, ep: str, quality: str = "720", title: str = "") -> Path:
-    """Download one episode. If the chosen site has no playable stream, try other sites."""
+async def download_episode(sid: str, ep: str, quality: str = "720", title: str = "",
+                           progress=None) -> Path:
+    """Download one episode with every engine; fall back to other sites when needed."""
     if not has_ytdlp():
         raise RuntimeError("yt-dlp is not installed on the server yet")
     folder = config.DATA_DIR / "anime" / re.sub(r"[^A-Za-z0-9_.-]", "_", f"{sid}_{ep}")
     last: Exception | None = None
     try:
-        return await _download_from(sid, ep, folder, quality)
+        return await _download_from(sid, ep, folder, quality, progress)
     except Exception as exc:
         last = exc
     # cross-source fallback: same title + episode on another working site
@@ -475,7 +702,7 @@ async def download_episode(sid: str, ep: str, quality: str = "720", title: str =
     if other:
         log.info("anime fallback: %s ep %s failed on %s, trying %s", title, ep, sid, other)
         try:
-            return await _download_from(other, ep, folder, quality)
+            return await _download_from(other, ep, folder, quality, progress)
         except Exception as exc:
             last = exc
     raise RuntimeError(str(last) if last else "no playable source found")
