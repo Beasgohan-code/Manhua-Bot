@@ -10,10 +10,65 @@ from ..router import OWNER, Gone, button, command
 from ..text import cut, digest, esc
 
 log = logging.getLogger("anime.handler")
-EPS_PER_PAGE = 24
+EPS_PER_PAGE = 36
 QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "✨ Best")]
 QUALITY_LABELS = dict(QUALITIES)
 BATCH_WORKERS = 2  # episodes downloaded at once for "all episodes"
+
+
+def _speed_text(bps: float) -> str:
+    if not bps or bps <= 0:
+        return "—"
+    return f"{bps / 1048576:.1f} MB/s" if bps >= 1048576 else f"{bps / 1024:.0f} KB/s"
+
+
+def _eta_text(seconds: float) -> str:
+    if not seconds or seconds <= 0:
+        return "—"
+    seconds = int(seconds)
+    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _size_text(size: float) -> str:
+    size = float(size or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return "—"
+
+
+def _progress_html(title: str, ep: str, quality: str, p: dict) -> str:
+    pct = float(p.get("pct") or 0)
+    done = p.get("done") or 0
+    total = p.get("total") or 0
+    rows = [
+        ("Episode", esc(str(ep))),
+        ("Quality", esc(str(quality))),
+        ("Engine", esc(str(p.get("engine") or "yt-dlp"))),
+        ("Progress", f"{ui.bar(pct, 12)} {pct:.0f}%"),
+        ("Downloaded", f"{_size_text(done)} / {_size_text(total)}" if total else _size_text(done)),
+        ("Speed", _speed_text(p.get("speed") or 0)),
+        ("ETA", _eta_text(p.get("eta") or 0)),
+    ]
+    return ui.head(f"📥 {esc(cut(title, 70))}") + ui.kv(rows)
+
+
+async def _live_progress(bot, chat: int, title: str, ep: str, quality: str, state: dict):
+    """Edit the status message every ~2s while the download runs (runs until cancelled)."""
+    while True:
+        await asyncio.sleep(2)
+        if state.get("finished"):
+            return
+        p = state.get("p")
+        if not p:
+            continue
+        if state.get("message") is not None:
+            try:
+                await ui.edit(bot, state["message"], _progress_html(title, ep, quality, p))
+            except Exception:
+                pass
+
 
 
 @command("mode", about="Owner: switch between manga and anime downloader", level=OWNER, section="Owner")
@@ -156,6 +211,22 @@ async def anime_check(bot, message, _):
         await ui.edit(bot, status, text, ui.kb([ui.btn("Sources", "animesources", "🌐"), ui.btn("Home", "home", "🏠")]))
 
 
+@command("animeengines", about="Which anime download engines are installed", section="Reading")
+async def anime_engines(bot, message, _):
+    import shutil
+    from .. import anime as anime_mod
+    rows = [
+        ("yt-dlp", "✅ installed" if anime_mod.has_ytdlp() else "❌ missing"),
+        ("aria2c", "✅ installed" if shutil.which("aria2c") else "❌ missing"),
+        ("ffmpeg", "✅ installed" if shutil.which("ffmpeg") else "❌ missing"),
+        ("HTTP fallback", "✅ always available"),
+    ]
+    text = ui.head("⚙️ Anime download engines") + ui.note(
+        "Each download tries every engine in order until one succeeds.") + ui.kv(rows)
+    await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
+                                                      ui.btn("Home", "home", "🏠")]))
+
+
 @command("anime", "an", about="Search anime and download episodes", section="Reading")
 async def anime_command(bot, message, query):
     if not (query or "").strip():
@@ -196,13 +267,14 @@ async def open_series(bot, query, key, page="1"):
     text = ui.head(f"🎬 {esc(cut(info['title'], 90))}") + ui.kv([
         ("Episodes", len(episodes)),
         ("Source", esc(source)),
-        ("Download", "video via yt-dlp"),
+        ("Download", "multi-engine: yt-dlp · aria2 · ffmpeg"),
     ]) + ui.note("Tap an episode to download and send it here.")
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
         [ui.btn(f"Download all ({len(episodes)})", f"aq:{key}", "📥", "green"),
-         ui.btn("Auto upload: on" if following else "Auto upload", f"af:{key}", "🔔",
+         ui.btn("Range", f"ar:{key}", "🔢")],
+        [ui.btn("Auto upload: on" if following else "Auto upload", f"af:{key}", "🔔",
                 "green" if following else None)],
         [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
 
@@ -221,11 +293,21 @@ async def pick_quality(bot, query, key, ep, quality=""):
         saved = (await prefs.load(query.from_user.id)).get("anime_quality")
         if saved in QUALITY_LABELS:
             return await _download_one(bot, query, key, str(ep), saved)
+        heights = await anime.probe_qualities(data["id"], str(ep))
+        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "detecting on download"
+        choices = [(str(h), f"🔥 {h}p") for h in heights if h in (360, 480, 720, 1080, 1440, 2160)]
+        choices.append(("best", "✨ Best available"))
+        seen_q, unique = set(), []
+        for q, label in choices:
+            if q not in seen_q:
+                seen_q.add(q)
+                unique.append((q, label))
         return await ui.show(bot, query, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.kv([
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
+            ("Available", esc(detected)),
         ]) + ui.note("Pick a download quality (or set a default below):"),
-            ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in QUALITIES], 2),
+            ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in unique], 2),
                   [ui.btn("Set default quality", f"adq:{key}:{ep}", "⚙️")],
                   [ui.btn("Back", f"a:{key}:1", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
@@ -262,12 +344,21 @@ async def _download_one(bot, query, key, ep, quality) -> None:
     if not data:
         raise Gone("This anime result is too old. Search again.")
     uid = query.from_user.id
-    status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.note(
-        f"Downloading episode <b>{esc(str(ep))}</b> ({esc(quality)})… this can take a minute."))
+    title = data.get("title") or "Anime"
+    status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(title, 80))}") + ui.note(
+        f"Preparing episode <b>{esc(str(ep))}</b> ({esc(quality)})…"))
+    state: dict = {"p": None, "message": status, "finished": False}
+
+    def progress(payload: dict) -> None:
+        state["p"] = payload
+
+    watcher = asyncio.create_task(_live_progress(bot, uid, title, str(ep), quality, state))
     try:
         path = await anime.download_episode(data["id"], str(ep), quality=quality,
-                                             title=data.get("title", ""))
-        caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
+                                             title=title, progress=progress)
+        state["finished"] = True
+        watcher.cancel()
+        caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
         sender = getattr(bot, "send_video", None)
         if sender is not None:
             await sender(uid, str(path), caption=caption, supports_streaming=True)
@@ -275,9 +366,13 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             await bot.send_document(uid, str(path), caption=caption)
         anime.cleanup(path)
         if status:
-            await ui.edit(bot, status, ui.note(f"✅ Episode {esc(str(ep))} sent above."),
-                          ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+            await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
+                ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))), ("Quality", esc(quality)),
+                ("Engine", esc(str((state.get("p") or {}).get("engine") or "yt-dlp"))),
+            ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
+        state["finished"] = True
+        watcher.cancel()
         log.info("anime episode %s %s failed: %r", data.get("id"), ep, exc)
         if status:
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(str(exc)[:250])),
@@ -298,6 +393,109 @@ async def pick_batch_quality(bot, query, key):
     ]) + ui.note("Pick a quality for every episode:"), _quality_kb(key, "all", prefix="aa"))
 
 
+@button("ar")
+async def download_range(bot, query, key):
+    """Ask for an episode range like 1-12, 15 and download those."""
+    from ..router import ask
+    from ..text import parse_picks
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+
+    async def answer(bot, message):
+        picks = parse_picks(message.text or "")
+        if not picks:
+            await ui.send(bot, message.chat.id, ui.note(
+                "Send episode numbers like <code>1-12, 15</code>."))
+            return False
+        info = await anime.series(data["id"])
+        episodes = (info or {}).get("episodes") or []
+        chosen = []
+        for ep in episodes:
+            try:
+                n = float(str(ep.get("num")).replace("Episode", "").strip())
+            except (TypeError, ValueError):
+                continue
+            if any(a <= n <= b for a, b in picks):
+                chosen.append(ep)
+        if not chosen:
+            await ui.send(bot, message.chat.id, ui.note("No episodes in that range."))
+            return False
+        await db.put_refs({f"rng{key}": {"id": data["id"], "title": data["title"],
+                                          "episodes": [str(e["num"]) for e in chosen]}})
+        quality = (await prefs.load(message.from_user.id)).get("anime_quality") or "720"
+        await _download_many(bot, message, key, data, [str(e["num"]) for e in chosen], quality)
+
+    await ask(bot, query, ui.head("🔢 Episode range") + ui.note(
+        "Send episode numbers or ranges, e.g. <code>1-12, 15</code>:"), answer, f"a:{key}:1")
+
+
+async def _download_many(bot, target, key, data, episode_nums: list[str], quality: str) -> None:
+    """Download several episodes with live Rich progress (bar, speed, ETA)."""
+    uid = target.from_user.id
+    title = data.get("title") or "Anime"
+    status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(title, 70))}") + ui.note(
+        f"Queued <b>{len(episode_nums)}</b> episodes ({esc(quality)}) with {BATCH_WORKERS} workers…"))
+    sem = asyncio.Semaphore(BATCH_WORKERS)
+    done = 0
+    failed = 0
+    current: dict = {}
+
+    async def one(ep: str) -> None:
+        nonlocal done, failed
+        async with sem:
+            current[ep] = {"p": None}
+
+            def progress(payload: dict) -> None:
+                current[ep]["p"] = payload
+
+            try:
+                path = await anime.download_episode(data["id"], ep, quality=quality, title=title,
+                                                     progress=progress)
+                caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(ep)} · {esc(quality)}"
+                sender = getattr(bot, "send_video", None)
+                if sender is not None:
+                    await sender(uid, str(path), caption=caption, supports_streaming=True)
+                else:
+                    await bot.send_document(uid, str(path), caption=caption)
+                anime.cleanup(path)
+                done += 1
+            except Exception as exc:
+                log.info("anime batch %s %s failed: %r", data.get("id"), ep, exc)
+                failed += 1
+            current.pop(ep, None)
+
+    async def board() -> None:
+        while True:
+            await asyncio.sleep(2)
+            p = next((v["p"] for v in current.values() if v.get("p")), None)
+            if not p:
+                continue
+            try:
+                await ui.edit(bot, status, ui.head(f"📥 {esc(cut(title, 70))}") + ui.kv([
+                    ("Progress", f"{done + failed} / {len(episode_nums)} episodes"),
+                    ("Sent", str(done)), ("Failed", str(failed) if failed else None),
+                    ("Quality", esc(quality)),
+                    ("Current", f"{ui.bar(float(p.get('pct') or 0), 10)} {float(p.get('pct') or 0):.0f}%"),
+                    ("Speed", _speed_text(p.get("speed") or 0)),
+                    ("ETA", _eta_text(p.get("eta") or 0)),
+                    ("Engine", esc(str(p.get("engine") or "yt-dlp"))),
+                ]))
+            except Exception:
+                pass
+
+    watcher = asyncio.create_task(board())
+    try:
+        await asyncio.gather(*(one(ep) for ep in episode_nums))
+    finally:
+        watcher.cancel()
+    if status:
+        await ui.edit(bot, status, ui.head("✅ Download finished") + ui.kv([
+            ("Title", esc(cut(title, 70))), ("Sent", done),
+            ("Failed", failed or None), ("Quality", esc(quality)),
+        ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+
+
 @button("aa")
 async def download_all(bot, query, key, _ep, quality="720"):
     data = await db.ref(key)
@@ -307,45 +505,7 @@ async def download_all(bot, query, key, _ep, quality="720"):
     episodes = (info or {}).get("episodes") or []
     if not episodes:
         raise Gone("No episodes found for this anime.")
-    uid = query.from_user.id
-    status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(data['title'], 70))}") + ui.note(
-        f"Downloading <b>{len(episodes)}</b> episodes ({esc(quality)}) with {BATCH_WORKERS} workers…"))
-    sem = asyncio.Semaphore(BATCH_WORKERS)
-    done = 0
-    failed = 0
-
-    async def one(ep: dict) -> None:
-        nonlocal done, failed
-        async with sem:
-            try:
-                path = await anime.download_episode(data["id"], str(ep["num"]), quality=quality,
-                                                     title=data.get("title", ""))
-                caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep['num']))} · {esc(quality)}"
-                sender = getattr(bot, "send_video", None)
-                if sender is not None:
-                    await sender(uid, str(path), caption=caption, supports_streaming=True)
-                else:
-                    await bot.send_document(uid, str(path), caption=caption)
-                anime.cleanup(path)
-                done += 1
-            except Exception as exc:
-                log.info("anime batch %s %s failed: %r", data.get("id"), ep.get("num"), exc)
-                failed += 1
-            if status:
-                try:
-                    await ui.edit(bot, status, ui.head(f"📥 {esc(cut(data['title'], 70))}") + ui.kv([
-                        ("Progress", f"{done + failed} / {len(episodes)}"),
-                        ("Sent", done), ("Failed", failed or None), ("Quality", esc(quality)),
-                    ]) + ui.note(f"Working on {done + failed} of {len(episodes)}…"))
-                except Exception:
-                    pass
-
-    await asyncio.gather(*(one(ep) for ep in episodes))
-    if status:
-        await ui.edit(bot, status, ui.head("✅ Download finished") + ui.kv([
-            ("Title", esc(cut(data["title"], 70))), ("Sent", done),
-            ("Failed", failed or None), ("Quality", esc(quality)),
-        ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+    await _download_many(bot, query, key, data, [str(e["num"]) for e in episodes], quality)
 
 
 @command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following")
