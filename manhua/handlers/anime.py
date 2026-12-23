@@ -77,7 +77,8 @@ async def run_search(bot, target, query: str) -> None:
             pass
     if not found:
         text = ui.head("🎬 Anime search") + ui.note(
-            f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name.")
+            f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name, "
+            "or toggle 18+ if it is an adult title.")
         if status:
             await ui.edit(bot, status, text, ui.kb([ui.btn("Try again", "anime", "🔄"), ui.btn("Home", "home", "🏠")]))
         return
@@ -264,7 +265,8 @@ async def _download_one(bot, query, key, ep, quality) -> None:
     status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.note(
         f"Downloading episode <b>{esc(str(ep))}</b> ({esc(quality)})… this can take a minute."))
     try:
-        path = await anime.download_episode(data["id"], str(ep), quality=quality)
+        path = await anime.download_episode(data["id"], str(ep), quality=quality,
+                                             title=data.get("title", ""))
         caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
         sender = getattr(bot, "send_video", None)
         if sender is not None:
@@ -316,7 +318,8 @@ async def download_all(bot, query, key, _ep, quality="720"):
         nonlocal done, failed
         async with sem:
             try:
-                path = await anime.download_episode(data["id"], str(ep["num"]), quality=quality)
+                path = await anime.download_episode(data["id"], str(ep["num"]), quality=quality,
+                                                     title=data.get("title", ""))
                 caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep['num']))} · {esc(quality)}"
                 sender = getattr(bot, "send_video", None)
                 if sender is not None:
