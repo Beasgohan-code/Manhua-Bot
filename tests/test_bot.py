@@ -2470,10 +2470,17 @@ def test_anime_episode_download_handler(tmp_path, monkeypatch):
         await db.seen(UID, "Test", "testuser")
         await db.put_refs({"a1234567890": {"id": "show1", "title": "Solo Leveling"}})
         async def fake_download(sid, ep, quality="720"):
+            sent.append(("quality", quality, ""))
             return tmp_path / "ep.mp4"
         monkeypatch.setattr(anime, "download_episode", fake_download)
+        # first tap opens the quality picker, no download yet
         await router.on_button(bot, query("ae:a1234567890:1"))
-        assert sent and "Solo Leveling" in sent[0][2]
+        assert not any(x[0] == UID for x in sent)
+        assert any(d.startswith("ae:a1234567890:1:") for d in bot.buttons(UID))
+        # choosing a quality downloads and sends
+        await router.on_button(bot, query("ae:a1234567890:1:1080"))
+        assert any(x[0] == UID and "Solo Leveling" in x[2] for x in sent)
+        assert any(x[0] == "quality" and x[1] == "1080" for x in sent)
 
     run(tmp_path, body)
 
@@ -2570,3 +2577,50 @@ def test_anime_sources_list_and_wp_scraper(tmp_path, monkeypatch):
     monkeypatch.setattr(anime.requests, "get", lambda *a, **k: SeriesReply())
     info = _a.run(anime.series("9anime:https://9anime.org.lv/anime/solo/"))
     assert info and [e["num"] for e in info["episodes"]] == ["1", "2"]
+
+
+def test_anime_batch_download_uses_bounded_workers(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append((chat, caption))
+
+        bot.send_video = fake_video
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a2222222222": {"id": "show1", "title": "Solo", "source": "AllAnime"}})
+
+        active = 0
+        peak = 0
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Solo", "episodes": [
+                {"num": str(i), "title": f"E{i}", "url": ""} for i in range(1, 5)]}
+
+        async def fake_download(sid, ep, quality="720"):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await _a.sleep(0.01)
+            active -= 1
+            return tmp_path / f"ep{ep}.mp4"
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+        from manhua.handlers import anime as anime_h
+        await router.on_button(bot, query("aa:a2222222222:all:720"))
+        assert len(sent) == 4
+        assert 1 <= peak <= anime_h.BATCH_WORKERS
+
+    run(tmp_path, body)
+
+
+def test_anime_adult_tube_list_includes_new_sources():
+    from manhua import anime
+    keys = {sf for sf, _, _, _ in anime.ADULT_TUBES}
+    assert {"hcity", "whentai", "hstream", "mhmovie", "hocean", "hgasm", "hmama", "hbros"} <= keys
+    assert "hanime" in [k for k, _, _ in anime.sources(adult=True)]
