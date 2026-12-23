@@ -9,8 +9,8 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 
 ## Features
 
-- **Search** every site at once with live results (and how long it took), or one site at a
-  time; English and Spanish sites, 18+ behind a setting — or inline: type
+- **Search** every site at once with live results (and how long it took), recent-search
+  history, a 🎲 Surprise me button, or one site at a time; English and Spanish sites, 18+ behind a setting — or inline: type
   `@yourbot <title>` in any chat and tap a result to open it here. Every manga page has a Share button. Paste a manga or chapter link to open it
   directly. Pictures can also be given as an image link or base64, not only as an upload.
 - **Download** one chapter, a page, a number range or everything — merged how you like
