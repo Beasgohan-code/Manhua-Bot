@@ -5149,3 +5149,83 @@ def test_text_watermark_stamps_pages(tmp_path):
     with Image.open(pages[0].path) as done:
         bright = sum(1 for px in done.convert("RGB").getdata() if sum(px) > 300)
     assert bright > 20
+
+
+def test_animesalt_provider_flow(monkeypatch):
+    """AnimeSalt (extracted from AniwatchTvdl): filter search -> watch page
+    wrapper id -> ajax episode list -> server list (sub preferred) ->
+    embed -> deepen to a direct stream."""
+    import json as _json
+
+    from manhua import anime_sites
+
+    pages = {
+        "/filter?": '<a class="dynamic-name" title="Salt Show" href="/watch/salt-show/ep-1">Salt Show</a>',
+        "/watch/salt-show": '<html><head><meta property="og:image" content="https://img.example/c.jpg">'
+                            '</head><body><h1>Salt Show</h1><div id="wrapper" data-id="991"></div></body></html>',
+    }
+    ajax_map = {
+        "/ajax/episode/list/991": {"html": '<a class="item ep-item" data-id="E1" data-number="1" title="Ep One">1</a>'
+                                          '<a class="item ep-item" data-id="E2" data-number="2" title="Full">2</a>'},
+        "/ajax/server/list?servers=E1": {"html": '<div class="item server-item" data-type="dub" data-id="D1"><a>Dub</a></div>'
+                                                '<div class="item server-item" data-type="sub" data-id="S1"><a>Sub</a></div>'},
+        "/ajax/server?get=S1": {"link": "https://megaplay.example/embed/S1"},
+    }
+
+    def fake_get(url, ajax=False):
+        for key, body in (ajax_map.items() if ajax else pages.items()):
+            if key in url:
+                return _json.dumps(body) if ajax else body
+        return ""
+
+    monkeypatch.setattr(anime_sites, "_salt_get", fake_get)
+    monkeypatch.setattr(anime_sites.anime_extractors, "deepen",
+                        lambda found, referer="": ["https://cdn.example/z/master.m3u8"])
+
+    found = anime_sites._salt_search("salt show")
+    assert found and found[0]["id"] == "animesalt:https://animesalt.to/watch/salt-show"
+    assert anime_sites.sid_for_url("https://animesalt.to/watch/salt-show/ep-3").startswith("animesalt:")
+
+    info = anime_sites._salt_series(found[0]["id"].split(":", 1)[1])
+    assert info["title"] == "Salt Show" and info["cover"] == "https://img.example/c.jpg"
+    assert [e["num"] for e in info["episodes"]] == ["1", "2"]
+    assert info["episodes"][0]["url"] == "ep:E1"
+
+    assert anime_sites._salt_sources("ep:E1") == ["https://cdn.example/z/master.m3u8"]
+
+
+def test_proxy_url_parsing():
+    import config
+
+    assert config._proxy_url("https://user:pass@h.example:8080") == "https://user:pass@h.example:8080"
+    assert config._proxy_url("user:pass@h.example:8080") == "http://user:pass@h.example:8080"
+    assert config._proxy_url("h.example:8080:user:pass") == "http://user:pass@h.example:8080"
+    assert config._proxy_url("h.example:8080") == "http://h.example:8080"
+    assert config._proxy_url("nope") is None
+    assert config._proxy_url("") is None
+    picked = config.proxy_url()
+    assert picked is None or picked in config.PROXIES
+
+
+def test_autodel_deletes_sent_episode_after_timer(tmp_path, monkeypatch):
+    import asyncio as _a
+
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        bot = FakeBot()
+        sent = type("M", (), {"id": 4242})()
+        await db.set_setting(UID, "autodel", 1)
+        await anime_h._schedule_autodel(bot, UID, sent, UID)  # private chat: scheduled
+        await _a.sleep(1.3)
+        assert (UID, [4242]) in bot.deleted
+
+        # groups are never touched, and with the timer off nothing is scheduled
+        await anime_h._schedule_autodel(bot, -100123, sent, UID)
+        await db.set_setting(UID, "autodel", 0)
+        await anime_h._schedule_autodel(bot, UID, sent, UID)
+        await _a.sleep(0.05)
+        assert bot.deleted == [(UID, [4242])]
+
+    run(tmp_path, body)

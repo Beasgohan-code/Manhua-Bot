@@ -479,6 +479,9 @@ def _ytdlp_opts(url: str, folder: Path, quality: str, headers: dict[str, str]) -
         "http_headers": headers or {}, "geo_bypass": True, "nocheckcertificate": True,
         "hls_prefer_native": True,
     }
+    proxy = config.proxy_url()
+    if proxy:
+        opts["proxy"] = proxy
     if shutil.which("ffmpeg"):
         opts["merge_output_format"] = "mp4"
     else:
@@ -1084,22 +1087,22 @@ def _flood_wait(exc: Exception) -> float | None:
     return float(m.group(1)) if m else None
 
 
-async def send_episode(bot, chat, path, caption) -> None:
+async def send_episode(bot, chat, path, caption) -> Any:
     """Send a downloaded episode as a streaming video with a generated thumbnail.
 
     Transient upload failures (network resets, expired file references) get
     one retry after a short pause; FloodWait errors get Telegram's own wait
     (up to two) instead of wasting that retry; a TypeError means the client
     has no thumbnail support, so retry once without it. The last error
-    propagates.
+    propagates. Returns the sent message (for callers that may delete it
+    later, see the autodel privacy timer).
     """
     from . import engines as engine_registry
 
     thumb = await asyncio.to_thread(engine_registry.extract_thumbnail, Path(path))
     sender = getattr(bot, "send_video", None)
     if sender is None:
-        await bot.send_document(chat, str(path), caption=caption)
-        return
+        return await bot.send_document(chat, str(path), caption=caption)
     kwargs: dict[str, Any] = {"caption": caption, "supports_streaming": True}
     if thumb:
         kwargs["thumb"] = str(thumb)
@@ -1109,12 +1112,10 @@ async def send_episode(bot, chat, path, caption) -> None:
     while True:
         attempts += 1
         try:
-            await sender(chat, str(path), **kwargs)
-            return
+            return await sender(chat, str(path), **kwargs)
         except TypeError:
             kwargs.pop("thumb", None)  # older clients without thumbnail support
-            await sender(chat, str(path), **kwargs)
-            return
+            return await sender(chat, str(path), **kwargs)
         except Exception as exc:
             last_exc = exc
             wait = _flood_wait(exc)

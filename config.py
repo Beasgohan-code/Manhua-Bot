@@ -1,6 +1,7 @@
 """Everything the bot reads from the environment (or from a .env file)."""
 
 import os
+import random
 import re
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,37 @@ def _fsub_pair(part: str) -> tuple[str | None, Any]:
 FSUB = [pair for pair in (_fsub_pair(p) for p in _text("FSUB_CHANNELS", "FORCE_SUB_CHANNEL").replace(",", " ").split())
         if pair[1]]
 FSUB_TEXT = _text("FORCE_SUB_TEXT")  # the owner can word the join page
+
+
+def _proxy_url(part: str) -> str | None:
+    """One proxy in any common spelling -> a URL, or None.
+
+    Accepts full URLs, ``user:pass@host:port``, ``host:port:user:pass``
+    and plain ``host:port``."""
+    part = (part or "").strip()
+    if not part:
+        return None
+    if "://" in part:
+        return part
+    if "@" in part:
+        return "http://" + part
+    fields = part.split(":")
+    if len(fields) == 4:
+        host, port, user, password = fields
+        return f"http://{user}:{password}@{host}:{port}"
+    if len(fields) == 2:
+        return "http://" + part
+    return None
+
+
+# Outbound proxies for sites that block this host's IP: PROXIES env,
+# space/comma separated, any spelling above. One is picked at random per
+# session/download so a dead proxy never sticks forever.
+PROXIES = [url for url in (_proxy_url(p) for p in _text("PROXIES", "PROXY_URL", "PROXY").replace(",", " ").split()) if url]
+
+
+def proxy_url() -> str | None:
+    return random.choice(PROXIES) if PROXIES else None
 PRIVATE = _flag("PRIVATE_MODE", "IS_PRIVATE")
 # Wording for two special pages; the operator can replace either through the environment.
 BYPASS_TXT = _text("BYPASS_TXT", default=(

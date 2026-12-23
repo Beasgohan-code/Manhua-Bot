@@ -890,7 +890,8 @@ async def download_direct_link(bot, message, url):
         state["finished"] = True
         watcher.cancel()
         caption = f"🔗 <b>{esc(cut(name, 60))}</b>\nDownloaded from your link · 🏆 Original"
-        await anime.send_episode(bot, uid, path, caption)
+        sent = await anime.send_episode(bot, uid, path, caption)
+        await _schedule_autodel(bot, uid, sent, uid)
         try:
             file_bytes = path.stat().st_size
         except Exception:
@@ -938,6 +939,55 @@ async def open_anime_link(bot, message, url: str) -> None:
     except Exception:
         pass
     return await download_direct_link(bot, message, url)
+
+
+async def _schedule_autodel(bot, chat, sent, uid) -> None:
+    """Privacy timer (AniwatchTvdl's /autodel): delete the episode file we
+    just sent into this private chat once the user's timer runs out."""
+    if sent is None or chat != uid:
+        return
+    try:
+        secs = int((await prefs.load(uid)).get("autodel") or 0)
+    except Exception:
+        return
+    mid = getattr(sent, "id", None)
+    if not secs or not mid:
+        return
+
+    async def _later() -> None:
+        try:
+            await asyncio.sleep(secs)
+            await bot.delete_messages(chat, [mid])
+        except Exception:
+            pass
+
+    asyncio.create_task(_later())
+
+
+@command("autodel", about="Auto-delete sent episodes in this chat after N seconds: /autodel 300",
+         section="Reading", mode="anime")
+async def autodel_cmd(bot, message, secs=""):
+    uid = message.from_user.id
+    value = (secs or "").strip().lower()
+    current = int((await prefs.load(uid)).get("autodel") or 0)
+    if not value:
+        state = f"currently {current} seconds" if current else "currently off"
+        return await ui.send(bot, message.chat.id, ui.note(
+            f"🗑 Auto-delete is {state}. Use <code>/autodel 300</code> (10 seconds to 24 hours) "
+            "or <code>/autodel off</code>."))
+    if value in ("off", "0", "no"):
+        await db.set_setting(uid, "autodel", 0)
+        return await ui.send(bot, message.chat.id, ui.note("🗑 Auto-delete off — sent episodes stay in this chat."))
+    try:
+        total = int(value)
+    except ValueError:
+        total = 0
+    if not (10 <= total <= 86400):
+        return await ui.send(bot, message.chat.id, ui.note(
+            "⚠️ Send seconds between 10 and 86400, like <code>/autodel 300</code>, or <code>/autodel off</code>."))
+    await db.set_setting(uid, "autodel", total)
+    return await ui.send(bot, message.chat.id, ui.note(
+        f"🗑 Done — episode files I send you here will vanish after {total} seconds."))
 
 
 @button("ald")
@@ -1014,7 +1064,8 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         watcher.cancel()
         caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(QUALITY_LABELS.get(quality, quality))}"
         try:
-            await anime.send_episode(bot, uid, path, caption)
+            sent = await anime.send_episode(bot, uid, path, caption)
+            await _schedule_autodel(bot, uid, sent, uid)
         except Exception as send_exc:
             # downloaded fine, but the upload died — keep the file and offer a
             # one-tap resend instead of forcing a whole new download
@@ -1103,7 +1154,8 @@ async def anime_resend_upload(bot, query, upload_key):
     if not ref or path is None or not path.exists():
         raise Gone("That downloaded file has expired — download the episode again.")
     try:
-        await anime.send_episode(bot, query.from_user.id, path, ref.get("caption") or "🎬")
+        sent = await anime.send_episode(bot, query.from_user.id, path, ref.get("caption") or "🎬")
+        await _schedule_autodel(bot, query.from_user.id, sent, query.from_user.id)
     except Exception as exc:
         log.info("anime resend failed: %r", exc)
         raise Gone("Upload failed again — tap Resend once more in a minute.") from None
@@ -1189,7 +1241,8 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
                 path = await anime.download_episode(data["id"], ep, quality=quality, title=title,
                                                      progress=progress)
                 caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(ep)} · {esc(quality_label)}"
-                await anime.send_episode(bot, uid, path, caption)
+                sent = await anime.send_episode(bot, uid, path, caption)
+                await _schedule_autodel(bot, uid, sent, uid)
                 anime.cleanup(path)
                 done += 1
             except Exception as exc:

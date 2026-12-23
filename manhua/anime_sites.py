@@ -26,6 +26,7 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+import config
 from . import anime_extractors
 
 log = logging.getLogger("anime.sites")
@@ -48,6 +49,9 @@ def _session() -> requests.Session:
     session = getattr(_local, "session", None)
     if session is None:
         session = requests.Session()
+        proxy = config.proxy_url()
+        if proxy:
+            session.proxies = {"http": proxy, "https": proxy}
         _local.session = session
     return session
 
@@ -1735,6 +1739,106 @@ def _oppai_series(url: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------ registry
+# ---------------------------------------------------------- AnimeSalt (HiAnime-family app)
+# Pipeline ported from observed endpoints (AniwatchTvdl's scraper):
+# /filter?keyword= -> watch page #wrapper[data-id] ->
+# /ajax/episode/list/{id} -> /ajax/server/list?servers={ep} ->
+# /ajax/server?get={link} -> embed -> megaplay resolve via deepen.
+_SALT_BASE = "https://animesalt.to"
+_SALT_WRAPPER_RE = re.compile(r'id="wrapper"[^>]*data-id="([^"]+)"')
+_SALT_SLUG_RE = re.compile(r"/watch/([^/?#]+)")
+
+
+def _salt_get(url: str, ajax: bool = False) -> str:
+    return _hianime_get(url, headers={"x-requested-with": "XMLHttpRequest"} if ajax else None)
+
+
+def _salt_series_url(value: str) -> str:
+    match = _SALT_SLUG_RE.search(value or "")
+    slug = match.group(1) if match else (value or "").split("?")[0].rstrip("/").split("/")[-1]
+    return f"{_SALT_BASE}/watch/{slug}"
+
+
+def _salt_search(query: str) -> list[dict[str, Any]]:
+    html = _salt_get(f"{_SALT_BASE}/filter?keyword={quote_plus(query)}")
+    if not html:
+        return []
+    out, seen = [], set()
+    for a in _soup(html).select("a.dynamic-name"):
+        href = a.get("href") or ""
+        if "/watch/" not in href:
+            continue
+        series = _salt_series_url(urljoin(_SALT_BASE + "/", href))
+        if series in seen:
+            continue
+        seen.add(series)
+        out.append({"id": f"animesalt:{series}", "title": _clean(a.get("title") or a.get_text()),
+                    "url": series, "cover": "", "source": "AnimeSalt"})
+        if len(out) >= 24:
+            break
+    return out
+
+
+def _salt_series(raw: str) -> dict[str, Any] | None:
+    url = _salt_series_url(raw)
+    html = _salt_get(url)
+    if not html:
+        return None
+    match = _SALT_WRAPPER_RE.search(html)
+    if not match:
+        return None
+    soup = _soup(html)
+    node = soup.select_one("h1, .anime-title, .title")
+    title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    og = soup.select_one('meta[property="og:image"]')
+    cover = og.get("content", "") if og else ""
+    try:
+        data = json.loads(_salt_get(f"{_SALT_BASE}/ajax/episode/list/{quote_plus(match.group(1))}", ajax=True) or "{}")
+    except Exception:
+        return None
+    episodes = []
+    for a in _soup(data.get("html") or data.get("result") or "").select("a.ep-item"):
+        if not a.get("data-id"):
+            continue
+        try:
+            num = int(a.get("data-number") or 0)
+        except ValueError:
+            num = 0
+        label = _clean(a.get("title") or "")
+        episodes.append({"num": str(num), "title": label or f"Episode {num}", "url": f"ep:{a['data-id']}"})
+    episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
+    return {"id": f"animesalt:{url}", "title": title, "cover": cover, "episodes": episodes}
+
+
+def _salt_sources(ep_url: str, hash_: str = "") -> list[str]:
+    if not (ep_url or "").startswith("ep:"):
+        return [ep_url] if ep_url else []
+    try:
+        listing = json.loads(_salt_get(f"{_SALT_BASE}/ajax/server/list?servers={quote_plus(ep_url[3:])}", ajax=True) or "{}")
+    except Exception:
+        return []
+    servers = _soup(listing.get("html") or listing.get("result") or "").select("div.server-item")
+    link_id = ""
+    for srv in servers:  # subbed servers first (dub only when that is all there is)
+        if (srv.get("data-type") or "sub").lower() == "sub" and srv.get("data-id"):
+            link_id = srv["data-id"]
+            break
+    if not link_id and servers:
+        link_id = servers[0].get("data-id") or ""
+    if not link_id:
+        return []
+    try:
+        data = json.loads(_salt_get(f"{_SALT_BASE}/ajax/server?get={quote_plus(link_id)}", ajax=True) or "{}")
+    except Exception:
+        return []
+    embed = data.get("link") or ""
+    if not embed and isinstance(data.get("result"), dict):
+        embed = data["result"].get("url") or ""
+    if not embed:
+        return []
+    return anime_extractors.deepen([embed], _SALT_BASE + "/")
+
+
 def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
     def _src(ep_url: str, hash_: str = "") -> list[str]:
         if key == "aheaven":
@@ -1858,6 +1962,9 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("animesuge", "AnimeSuge", "https://animesuge.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animesugecz", "AnimeSuge.cz", "https://animesuge.cz", "/filter?keyword={q}", r"/anime/|/watch/"),
     _generic_site("anikototv", "Anikoto.tv", "https://anikototv.bz", "/filter?keyword={q}", r"/anime/|/watch/"),
+    Site(key="animesalt", name="AnimeSalt", prefix="animesalt", adult=False,
+         domains=("animesalt.to",), search=_salt_search, series=_salt_series,
+         sources=lambda ep, h="": _salt_sources(ep, h)),
     _generic_site("animekai", "AnimeKai", "https://animekai.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animeowl", "AnimeOwl", "https://animeowl.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animixplay", "AniMixPlay", "https://animixplay.to", "/?s={q}", r"/anime/|/watch/"),
@@ -2019,7 +2126,7 @@ async def search_site(key: str, query: str) -> list[dict[str, Any]]:
 
 
 PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "animex",
-            "anidream", "animetake", "aniv", "anikototv", "animesugecz", "hianimero", "hanime"]
+            "anidream", "animetake", "aniv", "anikototv", "animesalt", "animesugecz", "hianimero", "hanime"]
 
 
 async def search_all(query: str, adult: bool = False, progress=None,

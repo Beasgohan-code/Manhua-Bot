@@ -28,6 +28,7 @@ DEFAULTS: dict[str, Any] = {
     "mark_text": "",       # text watermark stamped on every page (drawn over the logo mark)
     "mark_pos": "bottom-right",  # MARK_POS below
     "mark_opacity": 50,    # percent, for the text watermark
+    "autodel": 0,          # seconds after which sent episode files vanish from this chat (0 = keep)
     # searching and following
     "langs": ["en"],
     "adult": False,
