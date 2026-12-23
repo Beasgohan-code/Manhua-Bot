@@ -3033,47 +3033,32 @@ def test_fallback_episode_skips_sites_without_real_streams(tmp_path, monkeypatch
 
 
 def test_anime_multi_engine_fallback_and_progress(tmp_path, monkeypatch):
-    from manhua import anime
+    import asyncio as _a
+    from manhua import anime, engines
 
     async def body():
-        import asyncio as _a
-        calls = []
         events = []
 
-        def fake_ytdlp(url, folder, quality, headers, progress=None):
-            calls.append(("yt-dlp", url))
+        def fake_ytdlp(url, folder, quality, headers, progress=None, opts=None):
             if progress:
                 progress({"engine": "yt-dlp", "done": 5, "total": 10, "pct": 50, "speed": 2048, "eta": 2})
             raise RuntimeError("yt-dlp failed")
 
-        def fake_aria2(url, folder, headers, out_name, progress=None, timeout=1200):
-            calls.append(("aria2", url))
+        def fake_aria2(url, folder, quality, headers, progress=None):
             if progress:
                 progress({"engine": "aria2", "done": 10, "total": 10, "pct": 100, "speed": 0, "eta": 0})
-            out = folder / out_name
+            out = folder / "video.mp4"
             folder.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(b"x" * 2048)
+            out.write_bytes(b"x" * 4096)
             return out
 
+        monkeypatch.setattr(engines, "installed", lambda key: key in ("yt-dlp", "aria2", "http"))
+        monkeypatch.setattr(engines, "run_ytdlp", fake_ytdlp)
+        monkeypatch.setattr(engines, "run_aria2", fake_aria2)
         monkeypatch.setattr(anime, "_ytdlp_opts", lambda *a, **k: {})
-        # patch yt_dlp import path used inside _blocking_download
-        import types, sys
-        fake_mod = types.ModuleType("yt_dlp")
-
-        class YDL:
-            def __init__(self, opts): self.opts = opts
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def extract_info(self, url, download=True):
-                raise RuntimeError("yt-dlp failed")
-
-        fake_mod.YoutubeDL = YDL
-        monkeypatch.setitem(sys.modules, "yt_dlp", fake_mod)
-        monkeypatch.setattr(anime, "_blocking_aria2", fake_aria2)
         path = await _a.to_thread(anime._blocking_download, "https://cdn.x/v.mp4", tmp_path, "best",
                                   {}, lambda p: events.append(p))
-        assert path.exists() and calls[0][0] == "aria2"
-        assert events and events[-1]["pct"] == 100.0
+        assert path.exists() and events and events[-1]["pct"] == 100.0
 
     run(tmp_path, body)
 
@@ -3098,7 +3083,7 @@ def test_anime_engines_command(tmp_path):
         await db.seen(UID, "Test", "testuser")
         await router.on_message(bot, message("/animeengines"))
         shown = bot.text_sent_to(UID)
-        assert "Anime download engines" in shown and "HTTP fallback" in shown
+        assert "Anime download engines" in shown and "HTTP (Python)" in shown
         assert any(d == "anime" for d in bot.buttons(UID))
 
     run(tmp_path, body)
@@ -3131,3 +3116,52 @@ def test_anime_search_streams_partial_results_and_never_discards_them(tmp_path, 
         assert found_cb and found_cb[0]["title"] == "One Piece"
 
     run(tmp_path, body)
+
+
+def test_engine_registry_lists_and_runs_http_fallback(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import engines
+
+    keys = [k for k, _ in engines.available()]
+    assert "http" in keys
+    rows = dict(engines.status_rows())
+    assert "HTTP (Python)" in rows and rows["HTTP (Python)"].startswith("✅")
+    assert "yt-dlp" in rows and "aria2c" in rows and "FFmpeg" in rows and "Wget2" in rows
+
+    class Reply:
+        status_code = 200
+        headers = {"Content-Length": "2048"}
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def iter_content(self, chunk_size=1):
+            yield b"x" * 2048
+
+    import requests
+    monkeypatch.setattr(requests, "get", lambda *a, **k: Reply())
+    events = []
+    out = engines.run_http("https://x.test/v.mp4", tmp_path, "720", {}, lambda p: events.append(p))
+    assert out and out.exists() and events and events[-1]["engine"] == "http"
+
+
+def test_blocking_download_tries_engines_in_order(tmp_path, monkeypatch):
+    from manhua import anime, engines
+
+    calls = []
+
+    def fake_ytdlp(url, folder, quality, headers, progress=None, opts=None):
+        calls.append("yt-dlp")
+        raise RuntimeError("yt-dlp failed")
+
+    def fake_aria2(url, folder, quality, headers, progress=None):
+        calls.append("aria2")
+        out = folder / "video.mp4"
+        folder.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x" * 4096)
+        return out
+
+    monkeypatch.setattr(engines, "run_ytdlp", fake_ytdlp)
+    monkeypatch.setattr(engines, "run_aria2", fake_aria2)
+    monkeypatch.setattr(engines, "installed", lambda key: key in ("yt-dlp", "aria2", "http"))
+    monkeypatch.setattr(anime, "_ytdlp_opts", lambda *a, **k: {})
+    out = anime._blocking_download("https://cdn.x/v.mp4", tmp_path, "best", {})
+    assert out.exists() and calls[:2] == ["yt-dlp", "aria2"]
