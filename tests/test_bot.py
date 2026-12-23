@@ -1902,7 +1902,7 @@ def test_cgroup_limit_parsing_and_worker_clamp():
     assert config.parse_limit_mb("9223372036854775807") is None  # cgroup v1 "unlimited" sentinel
     assert config.parse_limit_mb("") is None
     assert config.parse_limit_mb("junk") is None
-    assert config.clamp_workers(512, 3, 8) == (2, 4)
+    assert config.clamp_workers(512, 3, 8) == (2, 2)
     assert config.clamp_workers(1024, 3, 8) == (3, 6)
     assert config.clamp_workers(4096, 3, 8) == (3, 8)
     assert config.clamp_workers(256, 3, 8) == (1, 2)
@@ -2229,5 +2229,83 @@ def test_base_scraper_treats_non_json_as_no_answer(tmp_path):
         scraper.session = scraper.scraper = FakeSession()
         assert await scraper.get("https://x.example/api", rjson=True) is None
         assert await scraper.get("https://x.example/page") == "<html>challenge</html>"
+
+    run(tmp_path, body)
+
+
+def test_crash_loop_guard_pauses_repeatedly_crashing_job(tmp_path, monkeypatch):
+    import config
+    from manhua import jobs
+
+    async def body():
+        import asyncio as _a
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        jobs.bot = bot
+        manga = engine.Manga("asura", "W:asurascans", "Solo", "https://x/1", None, {})
+        ch = engine.Chapter("Chapter 1", "https://x/1/1")
+        task_id = await db.add_task(user_id=UID, chat_id=UID, track_id=0, ident="n1", prio=0,
+                                    payload={"manga": manga.dump(), "chapters": [ch.dump()], "backups": [],
+                                             "batch": {"id": "b1", "title": "Solo", "total": 1, "note": None}})
+        await db.put("active_job", {"id": task_id, "uid": UID, "title": "Solo"})
+        monkeypatch.setattr(config, "STARTUP_GRACE_SECONDS", 0)
+        monkeypatch.setattr(jobs, "_worker", lambda: _a.sleep(60))
+        monkeypatch.setattr(jobs, "_board", lambda: _a.sleep(60))
+        for _ in range(config.JOB_CRASH_LIMIT - 1):
+            await db.put("active_job", {"id": task_id, "uid": UID, "title": "Solo"})
+            jobs.waiting.clear()
+            await jobs.start(bot)
+            await jobs.stop()
+        await db.put("active_job", {"id": task_id, "uid": UID, "title": "Solo"})
+        jobs.waiting.clear()
+        restored = await jobs.start(bot)
+        assert restored == 0
+        assert not any(r["id"] == task_id for r in await db.all_tasks())
+        assert "Download paused" in bot.text_sent_to(UID)
+        await jobs.stop()
+
+    run(tmp_path, body)
+
+
+def test_health_source_summary_and_source_command(tmp_path, monkeypatch):
+    from manhua import ownerlog
+    from manhua.handlers import admin
+
+    async def body():
+        import config
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        page = await ownerlog.report(bot, "💚 Bot health")
+        assert "Sources" in page and "healthy" in page and "316 sites" in page
+
+        async def fake_check(key):
+            return key, True, "3 results", 0.2
+        monkeypatch.setattr(engine, "check_site", fake_check)
+        await router.on_message(bot, message("/source asura"))
+        shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Asura Scans" in shown and "Working" in shown
+
+    run(tmp_path, body)
+
+
+def test_recent_search_history_and_replay(tmp_path, monkeypatch):
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.set_setting(UID, "recent", ["solo leveling", "one piece"])
+        await search_h.recent_searches(bot, query("recent"))
+        datas = bot.buttons(UID)
+        assert "rq:0" in datas and "rqc" in datas
+        called = []
+
+        async def fake_run(bot_, target, q, sites=None):
+            called.append(q)
+        monkeypatch.setattr(search_h, "run", fake_run)
+        await search_h.replay_search(bot, query("rq:1"), "1")
+        assert called == ["one piece"]
+        await search_h.clear_recent(bot, query("rqc"))
+        assert (await db.settings(UID)).get("recent") == []
 
     run(tmp_path, body)
