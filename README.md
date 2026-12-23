@@ -23,7 +23,10 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
-  and "Download all" runs with bounded parallel workers.
+  and "Download all" runs with bounded parallel workers. Up to 100 anime/18+ sources are
+  configured; `/animesources` lists them. **Auto anime upload**: tap Auto upload on any
+  anime and new episodes are downloaded and posted automatically; `/animesubs` manages
+  subscriptions, and `/animenews @channel` also copies new episodes to a channel.
   `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
