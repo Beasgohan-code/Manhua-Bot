@@ -2440,7 +2440,9 @@ def test_owner_mode_switch_and_anime_search(tmp_path, monkeypatch):
         assert mode.current() == "anime"
         assert "Anime downloader" in (bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID))
 
-        async def fake_search(query, adult=False):
+        async def fake_search(query, adult=False, progress=None):
+            if progress:
+                await progress(1, 1)
             return [{"id": "show1", "title": "Solo Leveling", "url": "https://allmanga.to/anime/show1",
                      "cover": "", "source": "AllAnime"}]
         async def fake_series(sid):
@@ -2572,7 +2574,7 @@ def test_anime_search_respects_adult_gate(monkeypatch):
 
     calls = {"adult": 0}
 
-    async def fake_sites(query, adult=False):
+    async def fake_sites(query, adult=False, progress=None):
         if adult:
             calls["adult"] += 1
             return [{"id": "hcity:x", "title": "Adult Title", "url": "", "cover": "", "source": "HentaiCity"}]
@@ -2807,7 +2809,7 @@ def test_anime_search_is_bounded_and_returns_partial_results(tmp_path, monkeypat
     async def body():
         from manhua import anime_sites
         monkeypatch.setattr(anime, "SEARCH_TIMEOUT", 0.2)
-        async def slow_all(q, adult=False):
+        async def slow_all(q, adult=False, progress=None):
             await _a.sleep(5)
             return [{"id": "slow", "title": "Slow", "url": "", "cover": "", "source": "Slow"}]
         async def fast_extra(q):
@@ -2857,3 +2859,62 @@ def test_generic_anime_adapter_offline(monkeypatch):
     info = anime_sites._generic_series("https://example.test", "ex", "https://example.test/anime/solo-leveling/")
     assert [e["num"] for e in info["episodes"]] == ["1", "2"]
     assert anime_sites._generic_sources("https://example.test/watch/solo-leveling/episode-1") == ["https://cdn.x/ep1.mp4"]
+
+
+def test_anime_source_health_cooldown_skips_failed_sites(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        calls = []
+
+        def fake_search(self, q):
+            calls.append(self.key)
+            return [] if self.key == "9anime" else [{"id": f"{self.key}:x", "title": "Hit", "url": "", "cover": "", "source": self.name}]
+
+        for site in anime_sites.SITES.values():
+            monkeypatch.setattr(site, "search", lambda q, k=site.key: fake_search(anime_sites.SITES[k], q))
+        for _ in range(2):
+            await anime_sites.search_all("x", adult=False)
+        assert anime_sites.is_down("9anime") is True
+        assert anime_sites.is_down("nosub") is False
+        calls.clear()
+        await anime_sites.search_all("x", adult=False)
+        assert "9anime" not in calls  # skipped during cooldown
+        healthy, down = anime_sites.health_summary()
+        assert down >= 1 and healthy == len(anime_sites.SITES) - down
+        # cooldown expiry brings it back
+        anime_sites._down_at["9anime"] = 0
+        assert anime_sites.is_down("9anime") is False
+
+    run(tmp_path, body)
+
+
+def test_anime_search_reports_live_progress(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_sites
+
+    async def body():
+        seen = []
+
+        async def fake_search_all(query, adult=False, progress=None):
+            if progress:
+                res = progress(1, 3)
+                if hasattr(res, "__await__"):
+                    await res
+                res = progress(3, 3)
+                if hasattr(res, "__await__"):
+                    await res
+            return [{"id": "9anime:x", "title": "Solo", "url": "", "cover": "", "source": "9anime"}]
+
+        async def no_extra(query):
+            return []
+
+        monkeypatch.setattr(anime_sites, "search_all", fake_search_all)
+        monkeypatch.setattr(anime, "_extra_search", no_extra)
+        found = await anime.search("solo", progress=lambda d, t: seen.append((d, t)))
+        assert seen == [(1, 3), (3, 3)] and found
+
+    run(tmp_path, body)
