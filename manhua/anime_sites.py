@@ -1469,7 +1469,9 @@ async def search_site(key: str, query: str) -> list[dict[str, Any]]:
         mark_bad(key)
     out, seen = [], set()
     for item in rows or []:
-        k = (item["title"].lower(), item.get("source", ""))
+        if not isinstance(item, dict) or not item.get("title"):
+            continue
+        k = (str(item["title"]).lower(), item.get("source", ""))
         if k in seen:
             continue
         seen.add(k)

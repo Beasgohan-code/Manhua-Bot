@@ -216,6 +216,61 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None) 
     return out[:60]
 
 
+async def _pahe_series(sid: str) -> dict[str, Any] | None:
+    def fetch():
+        episodes = []
+        title = sid
+        for page in range(1, 6):
+            try:
+                reply = requests.get("https://animepahe.ru/api", params={"m": "release", "id": sid,
+                                     "sort": "episode_asc", "page": page},
+                                     headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
+                                     timeout=15)
+                data = reply.json() if reply.status_code == 200 else {}
+            except Exception:
+                break
+            if not data.get("data"):
+                break
+            for ep in data["data"]:
+                num = str(ep.get("episode"))
+                sess = ep.get("session")
+                episodes.append({"num": num, "title": f"Episode {num}", "url": f"https://animepahe.ru/play/{sid}/{sess}",
+                                 "session": sess})
+            if page >= (data.get("last_page") or 1):
+                break
+        return {"id": f"pahe:{sid}", "title": title, "cover": "", "episodes": episodes}
+
+    return await asyncio.to_thread(fetch)
+
+
+def _gogo_series(slug: str) -> dict[str, Any] | None:
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+
+    base = "https://anitaku.io"
+    try:
+        reply = requests.get(f"{base}/category/{slug}", headers=HEADERS, timeout=15)
+        if reply.status_code != 200:
+            return None
+        soup = BeautifulSoup(reply.text, "html.parser")
+    except Exception as exc:
+        log.debug("gogo series failed: %r", exc)
+        return None
+    heading = soup.select_one("h1")
+    title = " ".join(heading.get_text().split()) if heading else slug
+    episodes = []
+    for link in soup.select("#episode_page a, .episode_page a, ul.episodios li a, .eplister li a"):
+        href = link.get("href")
+        if not href:
+            continue
+        url = urljoin(base + "/", href)
+        m = re.search(r"(\d+(?:\.\d+)?)", link.get_text() or url)
+        num = m.group(1) if m else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}", "url": url})
+    episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
+    return {"id": f"gogo:{slug}", "title": title, "cover": "", "episodes": episodes}
+
+
 async def series(sid: str) -> dict[str, Any] | None:
     if sid.startswith("pahe:"):
         return await _pahe_series(sid[5:])
@@ -388,7 +443,6 @@ def _blocking_aria2(url: str, folder: Path, headers: dict[str, str], out_name: s
     exe = shutil.which("aria2c")
     if not exe:
         return None
-    import subprocess
     import threading
     import time as _time
 
@@ -447,7 +501,6 @@ def _blocking_ffmpeg(url: str, folder: Path, headers: dict[str, str], out_name: 
     exe = shutil.which("ffmpeg")
     if not exe:
         return None
-    import subprocess
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / out_name
     cmd = [exe, "-y", "-loglevel", "error", "-stats", "-i", url, "-c", "copy", "-bsf:a", "aac_adtstoasc", str(out)]

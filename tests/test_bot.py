@@ -1998,7 +1998,7 @@ def test_search_all_caps_concurrent_sites(tmp_path, monkeypatch):
     run(tmp_path, body)
 
 
-def test_health_reports_321_sites_and_334_engines(tmp_path, monkeypatch):
+def test_health_reports_311_sites_and_324_engines(tmp_path, monkeypatch):
     import config
 
     from manhua import ownerlog

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import config
 from .. import anime, anime_watch, db, mode, prefs, ui
 from ..router import OWNER, Gone, button, command
 from ..text import cut, digest, esc
