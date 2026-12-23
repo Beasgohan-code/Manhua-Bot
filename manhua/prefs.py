@@ -25,6 +25,9 @@ DEFAULTS: dict[str, Any] = {
     "thumb": "cover",  # cover, first, last, own, none
     "page_link": "",  # link on the first and last page
     "mark": False,
+    "mark_text": "",       # text watermark stamped on every page (drawn over the logo mark)
+    "mark_pos": "bottom-right",  # MARK_POS below
+    "mark_opacity": 50,    # percent, for the text watermark
     # searching and following
     "langs": ["en"],
     "adult": False,
@@ -59,6 +62,7 @@ def quality_name(value: Any) -> str:
     return QUALITY.get(value, "Original" if not value else f"{value}%")
 THUMBS = {"cover": "Manga cover", "first": "First page", "last": "Last page", "own": "My picture", "none": "None"}
 PICTURES = {"first": "First page", "last": "Last page", "thumb": "Preview", "mark": "Watermark"}
+MARK_POS = ("bottom-right", "bottom-left", "top-right", "top-left", "center")
 
 
 async def load(uid: int, extra: dict | None = None) -> dict[str, Any]:

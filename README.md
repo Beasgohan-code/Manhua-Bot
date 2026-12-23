@@ -64,7 +64,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   count you choose. Files dropped there are forwarded to the channel named after the manga.
   `/replace`, `/cbroadcast` and `/refresh` included.
 - **Your design:** file names and captions are templates (`{manga}`, `{num}`, `{link}`, …),
-  your own first/last pages, watermark, preview picture, before/after posts, promos,
+  your own first/last pages, logo or text watermark (position + opacity), preview picture, before/after posts, promos,
   update-channel messages with buttons — everything editable in `/settings`.
 - **Admin:** `/stats`, `/sys` (full system dashboard: disk, RAM, CPU, bot process, network,
   system info, ping), `/dbstats`, site health (`/sites`), bans, premium (time-limited or

@@ -455,7 +455,9 @@ async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, v
         mark.write_bytes(pictures["mark"])
     parts, lost = [], 0
     for index, chapter in enumerate(task.chapters):
-        pages, missing = await _pages(task, chapter, folder / f"{index:03d}", choice["quality"], mark)
+        pages, missing = await _pages(task, chapter, folder / f"{index:03d}", choice["quality"], mark,
+                                      choice["mark_text"], choice["mark_pos"],
+                                      max(0, min(255, round(int(choice["mark_opacity"]) * 255 / 100))))
         parts.append(files.Part(f"Chapter {num(chapter.number)}" if chapter.number is not None else chapter.title, pages))
         await asyncio.to_thread(memguard.trim)
         lost += missing
@@ -497,7 +499,8 @@ async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, v
     return out
 
 
-async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark) -> tuple[list[files.Page], int]:
+async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark,
+                 mark_text: str = "", mark_pos: str = "bottom-right", mark_opacity: int = 128) -> tuple[list[files.Page], int]:
     """The chapter's pages, from another site when the first one fails."""
     problem = "no pages"
     for number, manga in enumerate([task.manga, *task.backups]):
@@ -517,7 +520,8 @@ async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark)
             def tick(done: int, total: int) -> None:
                 task.done, task.total = done, total
 
-            pages, missing = await files.chapter(urls, referer, folder / str(number), quality, mark, tick)
+            pages, missing = await files.chapter(urls, referer, folder / str(number), quality, mark,
+                                                   mark_text, mark_pos, mark_opacity, tick)
             if pages and missing <= len(urls) // 20:
                 return pages, missing
             text = f"{missing} of {len(urls)} pages did not load"

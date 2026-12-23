@@ -163,6 +163,7 @@ def _download_gate() -> asyncio.Semaphore:
 
 
 async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int = 0, mark: Path | None = None,
+                  mark_text: str = "", mark_pos: str = "bottom-right", mark_opacity: int = 128,
                   tick: Callable[[int, int], None] | None = None) -> tuple[list[Page], int]:
     """All pages of a chapter, in order, and how many could not be loaded."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -175,7 +176,8 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
         async with gate:
             try:
                 data = await picture(url, referer, tries)
-                pages = await asyncio.to_thread(prepare, data, folder / f"{index:04d}", quality, mark)
+                pages = await asyncio.to_thread(prepare, data, folder / f"{index:04d}", quality, mark,
+                                                  mark_text, mark_pos, mark_opacity)
             except (PagesMissing, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
                 log.debug("page %s: %s", index + 1, exc)
                 return None
@@ -229,7 +231,8 @@ def _calm_row(image: Image.Image, top: int, bottom: int) -> int:
     return top + place
 
 
-def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None) -> list[Page]:
+def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None,
+            mark_text: str = "", mark_pos: str = "bottom-right", mark_opacity: int = 128) -> list[Page]:
     """Check one downloaded page and store it as JPEG. Very long strips become several pages."""
     with Image.open(io.BytesIO(data)) as image:
         kind, turned = image.format, image.getexif().get(0x0112, 1) not in (0, 1)
@@ -243,7 +246,7 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None)
         if min(image.size) < 40:
             return []  # tracking pixels and spacers
         long = image.height > SPLIT_OVER and image.height > image.width * 4
-        if kind == "JPEG" and image.mode in ("RGB", "L") and not (turned or long or mark or quality):
+        if kind == "JPEG" and image.mode in ("RGB", "L") and not (turned or long or mark or mark_text or quality):
             out = path.with_suffix(".jpg")
             out.write_bytes(data)
             return [Page(out, image.width, image.height, image.mode == "L")]
@@ -255,10 +258,12 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None)
             image = image.resize((limit, max(1, round(image.height * limit / image.width))), Image.Resampling.LANCZOS)
         if mark:
             image = _marked(image, mark)
+        if mark_text:
+            image = _text_marked(image, mark_text, mark_pos, mark_opacity)
         level = min(quality, 95) if quality else (95 if kind in ("PNG", "GIF", "BMP") else 92)
         if not long:
             page = _save(image, path, level, kind == "PNG")
-            if kind == "JPEG" and not (turned or mark) and page.path.stat().st_size > len(data):
+            if kind == "JPEG" and not (turned or mark or mark_text) and page.path.stat().st_size > len(data):
                 with Image.open(io.BytesIO(data)) as first:
                     if first.mode in ("RGB", "L"):  # compressing made it bigger
                         page.path.write_bytes(data)
@@ -297,6 +302,40 @@ def _marked(image: Image.Image, mark: Path) -> Image.Image:
     gap = image.width // 50
     image.paste(stamp, (image.width - stamp.width - gap, image.height - stamp.height - gap), stamp)
     return image
+
+
+def _text_marked(image: Image.Image, text: str, pos: str = "bottom-right", opacity: int = 128) -> Image.Image:
+    """The text watermark: white letters (auto-sized to the page, soft shadow)
+    in the chosen corner — the text counterpart of the logo mark above."""
+    from PIL import ImageDraw, ImageFont
+
+    image = image.convert("RGB")
+    size = max(14, min(120, image.width // 28))
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:  # very old Pillow without a sized default font
+        font = ImageFont.load_default()
+    probe = ImageDraw.Draw(image)
+    bbox = probe.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    pad = max(8, image.width // 60)
+    spots = {
+        "top-left": (pad, pad),
+        "top-right": (image.width - tw - pad, pad),
+        "bottom-left": (pad, image.height - th - pad),
+        "bottom-right": (image.width - tw - pad, image.height - th - pad),
+        "center": ((image.width - tw) // 2, (image.height - th) // 2),
+    }
+    x, y = spots.get(pos, spots["bottom-right"])
+    x, y = x - bbox[0], y - bbox[1]
+    alpha = max(0, min(255, int(opacity)))
+    # draw on an overlay and composite: an RGBA-mode draw straight onto an RGB
+    # image ignores the ink alpha on some Pillow versions (opacity would do nothing)
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    draw.text((x + 2, y + 2), text, font=font, fill=(0, 0, 0, alpha // 2))
+    draw.text((x, y), text, font=font, fill=(255, 255, 255, alpha))
+    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
 
 
 def banner(data: bytes, path: Path) -> Page:

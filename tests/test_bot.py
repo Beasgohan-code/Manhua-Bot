@@ -5111,3 +5111,41 @@ def test_image_installs_every_advertised_engine():
     assert "linux_amd64" not in docker                 # the old lux pattern matched nothing
     assert r'linux-x64[^"]*\.zip' not in docker       # the old N_m3u8DL-RE pattern matched nothing
     assert "WARN" in docker and "engine MISSING" in docker  # failures stay loud
+
+
+def test_text_watermark_stamps_pages(tmp_path):
+    import io
+
+    from PIL import Image
+
+    from manhua import files
+    from manhua.handlers.settings import _wrong
+
+    # validation for the new settings (extracted from AUTO-MANGA-BOT's text watermark)
+    assert _wrong("mark_pos", "middle") != ""
+    assert _wrong("mark_pos", "Center") == ""
+    assert _wrong("mark_opacity", "0") != ""
+    assert _wrong("mark_opacity", "50") == ""
+    assert _wrong("mark_text", "@MyChannel") == ""
+
+    # a black page gets bright text in the chosen corner only
+    base = Image.new("RGB", (420, 320), (0, 0, 0))
+    marked = files._text_marked(base.copy(), "@MyChannel", "top-left", 255)
+    top_left = marked.crop((0, 0, 210, 160))
+    bottom_right = marked.crop((210, 160, 420, 320))
+    assert sum(1 for px in top_left.getdata() if sum(px) > 300) > 20
+    assert sum(1 for px in bottom_right.getdata() if sum(px) > 300) == 0
+
+    # opacity 0 leaves the page untouched
+    clear = files._text_marked(base.copy(), "@MyChannel", "center", 0)
+    assert sum(1 for px in clear.getdata() if sum(px) > 300) == 0
+
+    # prepare() stamps through the real pipeline (JPEG in, marked JPEG out)
+    buf = io.BytesIO()
+    base.save(buf, "JPEG")
+    pages = files.prepare(buf.getvalue(), tmp_path / "p", mark_text="@MyChannel",
+                          mark_pos="bottom-right", mark_opacity=255)
+    assert pages
+    with Image.open(pages[0].path) as done:
+        bright = sum(1 for px in done.convert("RGB").getdata() if sum(px) > 300)
+    assert bright > 20
