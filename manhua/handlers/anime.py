@@ -94,7 +94,7 @@ async def mode_command(bot, target, value=""):
         [ui.btn("Home", "home", "🏠")]))
 
 
-async def run_search(bot, target, query: str) -> None:
+async def run_search(bot, target, query: str, site_key: str = "") -> None:
     """Search anime with a live thinking draft/update, streaming results as sites answer."""
     uid = target.from_user.id
     query = (query or "").strip()
@@ -103,6 +103,38 @@ async def run_search(bot, target, query: str) -> None:
     from .. import prefs
     choice = await prefs.load(uid)
     adult = bool(choice.get("adult"))
+    if site_key:
+        from .. import anime_sites
+        site = anime_sites.SITES.get(site_key)
+        site_name = site.name if site else site_key
+        status = await ui.send(bot, uid, ui.head(f"🎬 {esc(site_name)}") + ui.note(
+            f"Searching <b>{esc(cut(query, 80))}</b> on {esc(site_name)}…"))
+        try:
+            found = await anime.search_site(site_key, query, adult=adult)
+        except Exception as exc:
+            log.debug("site search failed: %r", exc)
+            found = []
+        if not found:
+            text = ui.head(f"🎬 {esc(site_name)}") + ui.note(
+                f"No results for <b>{esc(cut(query, 80))}</b> on {esc(site_name)}. Try another site or search all sites.")
+            if status:
+                await ui.edit(bot, status, text, ui.kb([ui.btn("Search all sites", "anime", "🔍", "blue"),
+                                                        ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
+            return
+        refs, buttons = {}, []
+        for index, item in enumerate(found[:18], 1):
+            key = "a" + digest(item["id"], 10)
+            refs[key] = item
+            buttons.append(ui.btn(f"{index}. {cut(item['title'], 40)}", f"a:{key}:1"))
+        await db.put_refs(refs)
+        text = ui.head(f"🎬 {esc(site_name)} · {esc(cut(query, 80))}") + ui.note(
+            f"Found <b>{len(found)}</b> anime on {esc(site_name)}. Tap one to see episodes.")
+        if status:
+            await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2),
+                [ui.btn("Search this site again", f"ass:{site_key}", "🔍"),
+                 ui.btn("Search all sites", "anime", "🌍", "blue")],
+                [ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
+        return
     live = ui.Live(bot, uid)
     answered = [0]
     total_sites = [0]
@@ -171,8 +203,8 @@ async def run_search(bot, target, query: str) -> None:
         [ui.btn("Search again", "anime", "🔍"),
          ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
                 "red" if adult else None)],
-        [ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Sources", "animesources", "🌐"),
-         ui.btn("Home", "home", "🏠")]), picture=cover)
+        [ui.btn("Search one site", "as", "🌐"),
+         ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Home", "home", "🏠")]), picture=cover)
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
@@ -194,6 +226,7 @@ async def anime_sources(bot, message, _):
     if len(lines) > 80:
         text += ui.foot(f"and {len(lines) - 80} more")
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
+                                                      ui.btn("Search one site", "as", "🌐"),
                                                       ui.btn("Settings", "s:look", "⚙️")]))
 
 
@@ -240,6 +273,74 @@ async def anime_engines(bot, message, _):
         + ui.table(("Engine", "Status"), rows)
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
                                                       ui.btn("Home", "home", "🏠")]))
+
+
+@command("animesite", "site", about="Search one anime/hanime site: /animesite <site> <title>", section="Reading")
+async def anime_site_command(bot, message, args):
+    from .. import anime_sites
+    parts = (args or "").strip().split(None, 1)
+    if len(parts) < 2:
+        return await ui.send(bot, message.chat.id, ui.head("🌐 Search one site") + ui.note(
+            "Use <code>/animesite &lt;site&gt; &lt;title&gt;</code>, e.g. <code>/animesite 9anime one piece</code>. "
+            "Tap a button to pick a site instead."),
+            ui.kb([ui.btn("Choose a site", "as", "🌐", "blue")]))
+    wanted, query = parts[0].lower(), parts[1]
+    site = anime_sites.SITES.get(wanted) or next(
+        (s for s in anime_sites.SITES.values() if wanted in s.name.lower() or wanted == s.key), None)
+    if site is None:
+        return await ui.send(bot, message.chat.id, ui.note(
+            f"No anime site matches <b>{esc(parts[0])}</b>. Tap Choose a site."),
+            ui.kb([ui.btn("Choose a site", "as", "🌐", "blue")]))
+    await run_search(bot, message, query, site.key)
+
+
+@button("as")
+async def anime_site_picker(bot, target, page="1", lang="all"):
+    """Site-wise anime search: pick a source, then search it."""
+    from .. import anime_sites
+    from ..text import parse_picks  # noqa: F401
+    sites = list(anime_sites.SITES.values())
+    tabs = [("all", "🌐 All"), ("sfw", "🎬 Anime"), ("adult", "🔞 18+")]
+    if lang == "sfw":
+        sites = [s for s in sites if not s.adult]
+    elif lang == "adult":
+        sites = [s for s in sites if s.adult]
+    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.name.lower()))
+    per_page = 21
+    pages = max(1, -(-len(sites) // per_page))
+    place = max(1, min(int(page or 1), pages))
+    part = sites[(place - 1) * per_page:place * per_page]
+    buttons = []
+    for site in part:
+        dot = "🔴 " if anime_sites.is_down(site.key) else "✅ "
+        buttons.append(ui.btn(dot + cut(site.name, 24), f"ass:{site.key}"))
+    healthy, down = anime_sites.health_summary()
+    text = ui.head("🌐 Search one anime site") + ui.note(
+        f"<b>{len(sites)}</b> sites · ✅ {healthy} healthy · 🔴 {down} cooling down. "
+        "Tap a site to search only that site, then pick what to download.")
+    await ui.show(bot, target, text, ui.kb(
+        [ui.btn(label, f"as:{place}:{code}", color="blue" if code == lang else None) for code, label in tabs],
+        *ui.rows(buttons, 3), ui.pager(place, pages, lambda n: f"as:{n}:{lang}"),
+        [ui.btn("Search all sites", "anime", "🔍", "green"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("ass")
+async def anime_site_search_prompt(bot, target, site_key):
+    from .. import anime_sites
+    from ..router import ask
+    site = anime_sites.SITES.get(site_key)
+    if site is None:
+        raise Gone("That anime site is not configured.")
+    status = "🔴 not answering lately" if anime_sites.is_down(site.key) else "✅ healthy"
+
+    async def answer(bot, message):
+        if not message.text:
+            return False
+        await run_search(bot, message, message.text.strip(), site_key)
+
+    await ask(bot, target, ui.head(f"🌐 {esc(site.name)}") + ui.kv([
+        ("Site", esc(site.name)), ("Health", status), ("Type", "🔞 18+" if site.adult else "🎬 Anime"),
+    ]) + ui.note("Send the anime title to search on this site:"), answer, "as")
 
 
 @command("anime", "an", about="Search anime and download episodes", section="Reading")
