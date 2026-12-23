@@ -180,6 +180,20 @@ async def search(query: str, adult: bool = False, progress=None) -> list[dict[st
                 continue
             seen.add(key)
             out.append(item)
+    # rank: exact title, then title starting with the query, then contains
+    q = " ".join((query or "").lower().split())
+    def rank(item: dict[str, Any]) -> tuple:
+        title = " ".join(str(item.get("title", "")).lower().split())
+        if title == q:
+            score = 0
+        elif title.startswith(q):
+            score = 1
+        elif q and q in title:
+            score = 2
+        else:
+            score = 3
+        return (score, len(title))
+    out.sort(key=rank)
     return out[:60]
 
 
@@ -284,11 +298,8 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
     return path
 
 
-async def download_episode(sid: str, ep: str, quality: str = "720") -> Path:
-    if not has_ytdlp():
-        raise RuntimeError("yt-dlp is not installed on the server yet")
+async def _download_from(sid: str, ep: str, folder: Path, quality: str) -> Path:
     sources = await episode_sources(sid, ep)
-    folder = config.DATA_DIR / "anime" / re.sub(r"[^A-Za-z0-9_.-]", "_", f"{sid}_{ep}")
     last: Exception | None = None
     for url in sources:
         try:
@@ -296,6 +307,68 @@ async def download_episode(sid: str, ep: str, quality: str = "720") -> Path:
         except Exception as exc:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
+    raise RuntimeError(str(last) if last else "no playable source found")
+
+
+async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
+    """Find the same anime + episode on another site when the chosen one fails."""
+    if not title:
+        return None
+    try:
+        rows = await search(title)
+    except Exception:
+        return None
+    wanted = title.strip().lower()
+    ranked = sorted(rows, key=lambda r: (
+        0 if r["title"].strip().lower() == wanted else 1 if wanted in r["title"].lower() else 2))
+    tried = 0
+    for row in ranked[:8]:
+        if row["id"].split(":", 1)[0] == exclude:
+            continue
+        try:
+            info = await series(row["id"])
+        except Exception:
+            continue
+        episodes = (info or {}).get("episodes") or []
+        match = next((e for e in episodes if str(e.get("num")) == str(ep)), None)
+        if match is None and len(episodes) == 1:
+            match = episodes[0]
+        if not match:
+            continue
+        try:
+            urls = await episode_sources(row["id"], str(match.get("num") or ep))
+        except Exception:
+            continue
+        if not urls:
+            continue
+        tried += 1
+        return row["id"]
+    return None
+
+
+async def download_episode(sid: str, ep: str, quality: str = "720", title: str = "") -> Path:
+    """Download one episode. If the chosen site has no playable stream, try other sites."""
+    if not has_ytdlp():
+        raise RuntimeError("yt-dlp is not installed on the server yet")
+    folder = config.DATA_DIR / "anime" / re.sub(r"[^A-Za-z0-9_.-]", "_", f"{sid}_{ep}")
+    last: Exception | None = None
+    try:
+        return await _download_from(sid, ep, folder, quality)
+    except Exception as exc:
+        last = exc
+    # cross-source fallback: same title + episode on another working site
+    try:
+        info = await series(sid)
+        title = title or (info or {}).get("title") or ""
+    except Exception:
+        pass
+    other = await _fallback_episode(title, ep, sid.split(":", 1)[0])
+    if other:
+        log.info("anime fallback: %s ep %s failed on %s, trying %s", title, ep, sid, other)
+        try:
+            return await _download_from(other, ep, folder, quality)
+        except Exception as exc:
+            last = exc
     raise RuntimeError(str(last) if last else "no playable source found")
 
 
