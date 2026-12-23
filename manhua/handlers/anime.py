@@ -254,8 +254,28 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
             log.debug("site search failed: %r", exc)
             found = []
         if not found:
+            # related results: this title may live on other sites (different
+            # naming/romanization) — search everywhere before giving up
+            if status:
+                await ui.edit(bot, status, ui.head(f"🎬 {esc(site_name)}") + ui.note(
+                    f"No results for <b>{esc(cut(query, 80))}</b> on {esc(site_name)} — looking on other sites…"))
+            try:
+                related = await anime.search(query, adult=adult)
+            except Exception as exc:
+                log.debug("related anime search failed: %r", exc)
+                related = []
+            if related:
+                qid = await _store_anime_results(uid, query, related,
+                                                 took=int(time.monotonic() - started_at),
+                                                 adult=adult, only="other sites")
+                text, markup, _picture = await _anime_results(qid, 1)
+                text = ui.note(f"No results on <b>{esc(site_name)}</b> — related results from other sources:") + text
+                if status:
+                    await ui.edit(bot, status, text, markup)
+                return
             text = ui.head(f"🎬 {esc(site_name)}") + ui.note(
-                f"No results for <b>{esc(cut(query, 80))}</b> on {esc(site_name)}. Try another site or search all sites.")
+                f"No results for <b>{esc(cut(query, 80))}</b> on {esc(site_name)} or anywhere else. "
+                "Try a shorter title or the romaji name.")
             if status:
                 await ui.edit(bot, status, text, ui.kb([ui.btn("Search all sites", "anime", "🔍", "blue"),
                                                         ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
@@ -330,6 +350,8 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
             text += ui.note(f"Only your {len(keys)} picked sources were searched — "
                             f"<code>/anime all {esc(cut(query, 40))}</code> tries every site.")
             buttons.append([ui.btn("🎛 My sources", "asmf:1:all"), ui.btn("🌐 One site", "as")])
+        else:
+            buttons.append([ui.btn("🌐 Choose a site", "as"), ui.btn("🎛 My sources", "asmf:1:all")])
         buttons.append([ui.btn("Home", "home", "🏠")])
         await live.finish(text, ui.kb(*buttons))
         return

@@ -481,8 +481,74 @@ def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
 
 
 # ------------------------------------------------------------------ HAnime.tv (API)
-def _hanime_search(query: str) -> list[dict[str, Any]]:
-    payload = {"search_text": query, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
+def _hanime_query_variants(query: str) -> list[str]:
+    """Progressively looser search texts. The index may title a work
+    differently from what the user typed ('My Mother: The Animation' vs
+    'My Mother The Animation' vs just 'My Mother'), so retry looser."""
+    base = " ".join((query or "").split())
+    out: list[str] = []
+
+    def add(v: str) -> None:
+        v = " ".join(re.sub(r"[^\w\s]", " ", v or "").split()).strip()
+        if v and v.lower() not in {x.lower() for x in out}:
+            out.append(v)
+
+    add(base)
+    words = base.split()
+    while words and words[-1].strip(".,:!?").lower() in ("the", "animation", "movie", "ova", "special", "series"):
+        words = words[:-1]
+    add(" ".join(words))
+    for n in (3, 2):
+        if len(words) >= n:
+            add(" ".join(words[:n]))
+    return out[:4]
+
+
+def _hanime_hits(data) -> list[dict[str, Any]]:
+    """Normalize the search API payload: a list, a JSON string, or a dict
+    wrapping the list under hits/results/videos/items/data."""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return []
+    if isinstance(data, dict):
+        for key in ("hits", "results", "videos", "items", "data"):
+            if key in data:
+                return _hanime_hits(data[key])
+        return []
+    if isinstance(data, list):
+        out = []
+        for hit in data:
+            if isinstance(hit, str):
+                try:
+                    hit = json.loads(hit)
+                except ValueError:
+                    continue
+            if isinstance(hit, dict):
+                out.append(hit)
+        return out
+    return []
+
+
+def _hanime_rows(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out, seen = [], set()
+    for hit in hits[:20]:
+        slug = hit.get("slug") or hit.get("video_slug") or hit.get("id")
+        if not slug or str(slug) in seen:
+            continue
+        seen.add(str(slug))
+        out.append({"id": f"hanime:{slug}",
+                    "title": _clean(hit.get("name") or hit.get("title") or str(slug)),
+                    "url": f"https://hanime.tv/videos/hentai/{slug}",
+                    "cover": (hit.get("cover_url") or hit.get("poster_url")
+                              or hit.get("cover") or hit.get("poster") or ""),
+                    "source": "HAnime.tv"})
+    return out
+
+
+def _hanime_search_api(text: str) -> list[dict[str, Any]]:
+    payload = {"search_text": text, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
                "order_by": "created_at_unix", "ordering": "desc", "page": 0}
     r = _post("https://search.htv-services.com", base="https://hanime.tv/", json=payload,
               headers={"Origin": "https://hanime.tv", "Content-Type": "application/json"})
@@ -492,31 +558,54 @@ def _hanime_search(query: str) -> list[dict[str, Any]]:
         data = r.json()
     except ValueError:
         return []
-    hits = data.get("hits")
-    if isinstance(hits, str):
-        try:
-            hits = json.loads(hits)
-        except ValueError:
-            hits = []
-    out = []
-    for hit in (hits or [])[:20]:
-        slug = hit.get("slug")
-        if not slug:
+    return _hanime_rows(_hanime_hits(data))
+
+
+def _hanime_search_html(query: str) -> list[dict[str, Any]]:
+    """Fallback when the search API is down: scrape the site's search page."""
+    for url in (f"https://hanime.tv/search?query={quote_plus(query)}",
+                f"https://hanime.tv/search/{quote_plus(query)}"):
+        r = _get(url, base="https://hanime.tv/")
+        if not r or r.status_code != 200:
             continue
-        out.append({"id": f"hanime:{slug}", "title": _clean(hit.get("name") or slug),
-                    "url": f"https://hanime.tv/videos/hentai/{slug}",
-                    "cover": hit.get("cover_url") or hit.get("poster_url") or "", "source": "HAnime.tv"})
-    return out
+        soup = _soup(r.text)
+        out, seen = [], set()
+        for a in soup.select("a[href*='/videos/hentai/']"):
+            href = urljoin("https://hanime.tv/", a.get("href") or "")
+            m = re.search(r"/videos/hentai/([^/?#]+)", href)
+            if not m or m.group(1) in seen:
+                continue
+            seen.add(m.group(1))
+            title = _clean(a.get("title") or a.get_text()) or m.group(1).replace("-", " ").title()
+            img = a.select_one("img")
+            out.append({"id": f"hanime:{m.group(1)}", "title": title, "url": href,
+                        "cover": (img.get("src") or "") if img else "", "source": "HAnime.tv"})
+            if len(out) >= 20:
+                break
+        if out:
+            return out
+    return []
+
+
+def _hanime_search(query: str) -> list[dict[str, Any]]:
+    for variant in _hanime_query_variants(query):
+        rows = _hanime_search_api(variant)
+        if rows:
+            return rows
+    return _hanime_search_html(query)
 
 
 def _hanime_series(slug: str) -> dict[str, Any] | None:
-    r = _get(f"https://hanime.tv/rapi/v7/video?id={slug}", base="https://hanime.tv/")
     data = {}
-    if r and r.status_code == 200:
-        try:
-            data = r.json()
-        except ValueError:
-            data = {}
+    for version in ("v7", "v8"):  # rollout fallback if the API version moves
+        r = _get(f"https://hanime.tv/rapi/{version}/video?id={slug}", base="https://hanime.tv/")
+        if r and r.status_code == 200:
+            try:
+                data = r.json()
+            except ValueError:
+                data = {}
+        if data.get("hentai_video"):
+            break
     hv = data.get("hentai_video") or {}
     title = hv.get("name") or slug.replace("-", " ").title()
     cover = hv.get("cover_url") or ""

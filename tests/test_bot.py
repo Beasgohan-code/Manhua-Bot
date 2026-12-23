@@ -4082,3 +4082,76 @@ def test_anime_last_site_and_picker_markers(tmp_path, monkeypatch):
         assert any(text.startswith("✅ 📌") or text.startswith("🔴 📌") for text in labels)
 
     run(tmp_path, body)
+
+
+def test_hanime_search_variants_and_parsing(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, payload=None, text="", status=200):
+            self._payload, self.text, self.status_code = payload, text, status
+
+        def json(self):
+            return self._payload
+
+    # exact title misses, looser variant hits; payload wrapped in "results"
+    # with alternate field names (video_slug/title/poster)
+    calls = []
+
+    def fake_post(url, base="", timeout=15, **kw):
+        calls.append((kw.get("json") or {}).get("search_text"))
+        if len(calls) == 1:
+            return Reply(payload={"hits": "[]"})
+        return Reply(payload={"results": [{"video_slug": "my-mother-the-animation",
+                                           "title": "My Mother: The Animation",
+                                           "poster": "https://img/p.jpg"}]})
+
+    monkeypatch.setattr(anime_sites, "_post", fake_post)
+    rows = anime_sites._hanime_search("My Mother The Animation")
+    assert rows and rows[0]["id"] == "hanime:my-mother-the-animation"
+    assert rows[0]["title"] == "My Mother: The Animation" and rows[0]["cover"] == "https://img/p.jpg"
+    assert len(calls) >= 2  # retried with a looser query variant
+
+    # API down -> HTML search page fallback
+    monkeypatch.setattr(anime_sites, "_post", lambda *a, **k: Reply(status=503))
+    monkeypatch.setattr(anime_sites, "_get",
+                        lambda url, base="", timeout=15, **kw: Reply(
+                            text="<a href='/videos/hentai/my-mother-the-animation'>My Mother: The Animation</a>"))
+    rows = anime_sites._hanime_search("My Mother The Animation")
+    assert rows and rows[0]["id"] == "hanime:my-mother-the-animation"
+    assert rows[0]["title"] == "My Mother: The Animation"
+
+
+def test_single_site_empty_shows_related_results(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+
+        async def fake_site_search(key, q, adult=False):
+            return []
+
+        monkeypatch.setattr(anime, "search_site", fake_site_search)
+
+        async def fake_search(q, adult=False, progress=None, on_found=None, **kw):
+            return [{"id": "hcity:x", "title": "My Mother: The Animation",
+                     "url": "", "cover": "", "source": "HentaiCity"}]
+
+        monkeypatch.setattr(anime, "search", fake_search)
+        await router.on_message(bot, message("/animesite hanime My Mother The Animation"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "No results on" in shown and "HAnime.tv" in shown
+        assert "My Mother: The Animation" in shown
+        assert "only on other sites" in shown
+
+        # nothing anywhere either -> honest empty card, no crash
+        async def fake_search_empty(q, adult=False, progress=None, on_found=None, **kw):
+            return []
+
+        monkeypatch.setattr(anime, "search", fake_search_empty)
+        await router.on_message(bot, message("/animesite hanime zzzqqq nothing"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "or anywhere else" in shown
+
+    run(tmp_path, body)
