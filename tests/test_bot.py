@@ -2488,16 +2488,17 @@ def test_anime_episode_download_handler(tmp_path, monkeypatch):
 def test_anime_scraper_registry_has_real_sites():
     from manhua import anime, anime_sites
 
-    assert len(anime_sites.SITES) == 16
+    assert len(anime_sites.SITES) >= 100  # 100+ real anime/hentai sites configured
     sfw = anime.sources(adult=False)
     adult = anime.sources(adult=True)
-    assert len(adult) == 18  # 16 verified scrapers + AllAnime + AnimePahe
+    assert len(adult) >= 100 and len(adult) == len(anime_sites.SITES) + 2
     assert all(not is_adult for _, _, is_adult in sfw)
     assert any(is_adult for _, _, is_adult in adult)
     keys = {k for k, _, _ in adult}
     for key in ("9anime", "nosub", "aheaven", "hanime", "hcity", "hgasm", "hbros",
                 "hhaven", "hpros", "hsh", "hworld", "mhmovie", "hocean", "hyes",
-                "hstream2", "hmama", "allanime", "animepahe"):
+                "hstream2", "hmama", "allanime", "animepahe", "aniwavecx", "justanime",
+                "animetake", "aniv", "animesugecz", "h4free", "hverse", "hmamatv"):
         assert key in keys, key
     # every site has search, series and source extraction wired
     for site in anime_sites.SITES.values():
@@ -2787,7 +2788,7 @@ def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Anime" in page and "18 sources" in page and "Mode" in page
+        assert "Anime" in page and "139 sources" in page and "Mode" in page
 
     run(tmp_path, body)
 
@@ -2832,3 +2833,27 @@ def test_help_shows_anime_section_in_anime_mode(tmp_path, monkeypatch):
         await mode.set_mode("manga")
 
     run(tmp_path, body)
+
+
+def test_generic_anime_adapter_offline(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, text):
+            self.text, self.status_code = text, 200
+
+    def fake_get(url, base="", timeout=15, **kw):
+        if "search" in url or "?s=" in url or kw.get("params"):
+            return Reply("<div class='card'><a href='/anime/solo-leveling/' title='Solo Leveling'>Solo Leveling</a>"
+                         "<img data-src='/c.jpg'></div>")
+        if url.endswith("/anime/solo-leveling/"):
+            return Reply("<h1>Solo Leveling</h1><a href='/watch/solo-leveling/episode-1'>Episode 1</a>"
+                         "<a href='/watch/solo-leveling/episode-2'>Episode 2</a>")
+        return Reply("<video src='https://cdn.x/ep1.mp4'></video>")
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get)
+    rows = anime_sites._generic_search("https://example.test", "Example", "ex", "/?s={q}", r"/anime/", "solo")
+    assert rows and rows[0]["title"] == "Solo Leveling" and rows[0]["id"].startswith("ex:")
+    info = anime_sites._generic_series("https://example.test", "ex", "https://example.test/anime/solo-leveling/")
+    assert [e["num"] for e in info["episodes"]] == ["1", "2"]
+    assert anime_sites._generic_sources("https://example.test/watch/solo-leveling/episode-1") == ["https://cdn.x/ep1.mp4"]
