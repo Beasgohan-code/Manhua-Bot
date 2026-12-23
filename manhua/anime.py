@@ -266,36 +266,100 @@ def has_ytdlp() -> bool:
         return False
 
 
+def _quality_format(quality: str) -> str:
+    """yt-dlp format selector for a quality: 480/720/1080 or 'best'."""
+    q = str(quality or "720").strip().lower()
+    if q in ("best", "max", "auto", ""):
+        return "bv*+ba/b"
+    digits = re.sub(r"\D", "", q)
+    height = int(digits) if digits else 720
+    return f"bv*[height<={height}]+ba/b[height<={height}]/b"
+
+
+def _ytdlp_opts(url: str, folder: Path, quality: str, headers: dict[str, str]) -> dict:
+    opts = {
+        "format": _quality_format(quality),
+        "outtmpl": str(folder / "%(title).80s.%(ext)s"),
+        "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
+        "retries": 5, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
+        "http_headers": headers or {}, "geo_bypass": True, "nocheckcertificate": True,
+        "hls_prefer_native": True,
+    }
+    if shutil.which("ffmpeg"):
+        opts["merge_output_format"] = "mp4"
+    else:
+        # no ffmpeg: cannot merge separate video/audio streams
+        opts["format"] = "b"
+    if shutil.which("aria2c"):
+        # faster, resumable segmented download for direct/HLS streams
+        opts["external_downloader"] = {"default": "aria2c", "m3u8": "native"}
+        opts["external_downloader_args"] = {"default": ["-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn"]}
+    return opts
+
+
+def _aria2_download(url: str, folder: Path, headers: dict[str, str], filename: str = "") -> Path | None:
+    """Direct aria2c download for a plain media URL."""
+    exe = shutil.which("aria2c")
+    if not exe:
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / (filename or "video.mp4")
+    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn",
+           "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out.name, "-d", str(folder)]
+    for key, value in (headers or {}).items():
+        cmd.append(f"--header={key}: {value}")
+    cmd.append(url)
+    try:
+        import subprocess
+        result = subprocess.run(cmd, capture_output=True, timeout=900)
+        if result.returncode == 0 and out.exists() and out.stat().st_size > 1024:
+            return out
+    except Exception as exc:
+        log.debug("aria2c failed: %r", exc)
+    return None
+
+
+def _direct_download(url: str, folder: Path, headers: dict[str, str], quality: str) -> Path | None:
+    """Download a direct mp4/m3u8 with aria2c (fallback when yt-dlp struggles)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    ext = ".m3u8" if ".m3u8" in url.lower() else ".mp4"
+    path = _aria2_download(url, folder, headers, filename=f"video{ext}")
+    if path and ext == ".m3u8":
+        # aria2 cannot turn an m3u8 playlist into a video; let yt-dlp/ffmpeg handle HLS
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return None
+    return path
+
+
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str]) -> Path:
     import yt_dlp
 
     folder.mkdir(parents=True, exist_ok=True)
+    last: Exception | None = None
     try:
-        height = int(re.sub(r"\D", "", str(quality)) or 720)
-    except ValueError:
-        height = 720
-    opts = {
-        "format": f"bv*[height<={height}]+ba/b[height<={height}]/b",
-        "outtmpl": str(folder / "%(title).80s.%(ext)s"),
-        "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
-        "retries": 5, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
-        "http_headers": headers or {}, "merge_output_format": "mp4",
-        "geo_bypass": True, "nocheckcertificate": True,
-    }
-    if not shutil.which("ffmpeg"):
-        opts["format"] = "b"
-        opts.pop("merge_output_format", None)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        if info and info.get("entries"):
-            info = info["entries"][0]
-        path = Path(ydl.prepare_filename(info or {}))
-    if not path.exists():
-        candidates = [p for p in folder.glob("*") if p.is_file() and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp")]
-        if not candidates:
-            raise RuntimeError("download produced no file")
-        path = max(candidates, key=lambda p: p.stat().st_mtime)
-    return path
+        with yt_dlp.YoutubeDL(_ytdlp_opts(url, folder, quality, headers)) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if info and info.get("entries"):
+                info = info["entries"][0]
+            path = Path(ydl.prepare_filename(info or {}))
+        if path.exists() and path.stat().st_size > 1024:
+            return path
+    except Exception as exc:
+        last = exc
+        log.debug("yt-dlp failed for %s: %r", url, exc)
+    # fallback: direct aria2c download for plain mp4 links
+    if ".mp4" in url.lower() or ".m3u8" not in url.lower():
+        direct = _direct_download(url, folder, headers, quality)
+        if direct:
+            return direct
+    candidates = [p for p in folder.glob("*") if p.is_file()
+                  and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8")]
+    if candidates:
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+    raise RuntimeError(str(last) if last else "download produced no file")
 
 
 async def _download_from(sid: str, ep: str, folder: Path, quality: str) -> Path:
@@ -310,19 +374,62 @@ async def _download_from(sid: str, ep: str, folder: Path, quality: str) -> Path:
     raise RuntimeError(str(last) if last else "no playable source found")
 
 
+def _looks_playable(url: str, page_url: str = "") -> bool:
+    """True when a source URL is a real media file or an embed player (not just the page)."""
+    if not url or not str(url).startswith("http"):
+        return False
+    low = url.lower()
+    if page_url and url.rstrip("/") == page_url.rstrip("/"):
+        return False
+    if any(x in low for x in (".mp4", ".m3u8", ".webm", ".mkv")):
+        return True
+    if any(x in low for x in ("/embed", "/e/", "/player", "nhplayer", "newplayer", "stream", "iframe", "/play")):
+        return True
+    return False
+
+
+def _search_queries(title: str) -> list[str]:
+    """Progressively simpler search queries for a title."""
+    base = " ".join((title or "").split())
+    out = [base]
+    plain = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", base)
+    plain = " ".join(plain.split())
+    if plain and plain.lower() != base.lower():
+        out.append(plain)
+    words = plain.split()
+    if len(words) > 2:
+        out.append(" ".join(words[:2]))
+    if len(words) > 1:
+        out.append(words[0])
+    seen, unique = set(), []
+    for q in out:
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            unique.append(q)
+    return unique
+
+
 async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
-    """Find the same anime + episode on another site when the chosen one fails."""
+    """Find the same anime + episode on another site that has a real playable source."""
     if not title:
         return None
-    try:
-        rows = await search(title)
-    except Exception:
-        return None
-    wanted = title.strip().lower()
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for query in _search_queries(title)[:3]:
+        try:
+            found = await search(query)
+        except Exception:
+            found = []
+        for row in found:
+            if row["id"] not in seen_ids:
+                seen_ids.add(row["id"])
+                rows.append(row)
+    wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
     ranked = sorted(rows, key=lambda r: (
-        0 if r["title"].strip().lower() == wanted else 1 if wanted in r["title"].lower() else 2))
-    tried = 0
-    for row in ranked[:8]:
+        0 if r["title"].strip().lower() == title.strip().lower() else
+        1 if wanted and wanted in r["title"].lower() else
+        2 if title.split()[0].lower() in r["title"].lower() else 3))
+    for row in ranked[:12]:
         if row["id"].split(":", 1)[0] == exclude:
             continue
         try:
@@ -339,9 +446,11 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
             urls = await episode_sources(row["id"], str(match.get("num") or ep))
         except Exception:
             continue
-        if not urls:
-            continue
-        tried += 1
+        ep_url = str(match.get("url") or "")
+        playable = [u for u in urls if _looks_playable(u, ep_url)]
+        if not playable:
+            continue  # this site has no real stream either
+        log.info("anime fallback: %s ep %s -> %s", title, ep, row["id"])
         return row["id"]
     return None
 
