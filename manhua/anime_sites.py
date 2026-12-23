@@ -1344,7 +1344,7 @@ PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "
 
 
 async def search_all(query: str, adult: bool = False, progress=None,
-                     deadline: float = 12.0) -> list[dict[str, Any]]:
+                     deadline: float = 12.0, on_found=None) -> list[dict[str, Any]]:
     """Search every configured site in parallel and return partial results in time.
 
     Sites that failed twice recently are skipped for a while (health cooldown).
@@ -1399,20 +1399,29 @@ async def search_all(query: str, adult: bool = False, progress=None,
                     rows = task.result()
                 except Exception:
                     continue
+                fresh = []
                 for item in rows or []:
                     key = (item["title"].lower(), item["source"])
                     if key in seen:
                         continue
                     seen.add(key)
                     out.append(item)
+                    fresh.append(item)
+                if fresh and on_found:
+                    try:
+                        res = on_found(fresh, len(out))
+                        if asyncio.iscoroutine(res):
+                            await res
+                    except Exception:
+                        pass
     finally:
         for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # do not wait for slow sites: return what we already have right away
         try:
             from . import memguard
-            await asyncio.to_thread(memguard.trim)
+            memguard.trim()
         except Exception:
             pass
     return out[:60]
