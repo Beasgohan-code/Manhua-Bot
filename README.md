@@ -23,8 +23,11 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
-  and "Download all" runs with bounded parallel workers. Up to 100 anime/18+ sources are
-  configured; `/animesources` lists them. **Auto anime upload**: tap Auto upload on any
+  and "Download all" runs with bounded parallel workers. Verified per-site scrapers cover
+  AllAnime, AnimePahe, 9anime, AnimeNoSub, AnimeHeaven, HAnime.tv, HentaiCity, HentaiGasm,
+  HentaiBros, HentaiHaven, HentaiPros, Hentai.sh, HentaiWorld, MyHentaiMovie, HentaiOcean,
+  HentaiYes, HentaiStream and HentaiMama — each with real search, episode list and stream
+  extraction (direct mp4/m3u8 or embed player); `/animesources` lists them. **Auto anime upload**: tap Auto upload on any
   anime and new episodes are downloaded and posted automatically; `/animesubs` manages
   subscriptions, and `/animenews @channel` also copies new episodes to a channel.
   Anime search results have a quick 18+ toggle, recent-anime history, and a source list.
