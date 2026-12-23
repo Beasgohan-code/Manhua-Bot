@@ -188,6 +188,9 @@ FREE_LANES = max(1, _int("FREE_JOBS", default=1))
 PREMIUM_LANES = max(1, _int("PREMIUM_JOBS", default=3))
 FREE_QUEUE = _int("FREE_QUEUE", default=50)
 CHECK_MINUTES = max(5, _int("CHECK_MINUTES", default=15))
+BOT_MODE = _text("BOT_MODE", default="manga").strip().lower()
+if BOT_MODE not in ("manga", "anime"):
+    BOT_MODE = "manga"
 RECENT_SEARCHES = max(0, _int("RECENT_SEARCHES", default=8))
 STARTUP_GRACE_SECONDS = max(0, _int("STARTUP_GRACE_SECONDS", default=5))
 JOB_CRASH_LIMIT = max(1, _int("JOB_CRASH_LIMIT", default=3))
