@@ -2624,3 +2624,54 @@ def test_anime_adult_tube_list_includes_new_sources():
     keys = {sf for sf, _, _, _ in anime.ADULT_TUBES}
     assert {"hcity", "whentai", "hstream", "mhmovie", "hocean", "hgasm", "hmama", "hbros"} <= keys
     assert "hanime" in [k for k, _, _ in anime.sources(adult=True)]
+
+
+def test_sys_dashboard_command_and_helpers(tmp_path, monkeypatch):
+    from manhua import sysinfo
+
+    assert sysinfo.human_bytes(300_390_000_000) == "300.39 GB"
+    assert sysinfo.human_bytes(1024, binary=True) == "1.00 KB"
+    assert sysinfo.human_speed(71670) == "71.67 KB/s"
+    assert sysinfo.human_duration(46939).startswith("13h")
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Owner", "owner")
+        await db.set_user(UID, admin=True)
+        await router.on_message(bot, message("/sys"))
+        text = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        for section in ("System Statistics Dashboard", "Disk Storage", "RAM (Memory)", "CPU",
+                        "Bot Process", "Network", "System Info", "Performance"):
+            assert section in text, section
+        assert "RAM (RSS)" in text and "RAM (VMS)" in text
+        assert "Current ping" in text and "Python" in text
+        assert any(d == "sys" for d in bot.buttons(UID))
+
+    run(tmp_path, body)
+
+
+def test_sys_dashboard_renders_all_sections_from_data():
+    from manhua import sysinfo
+
+    info = {
+        "disk": {"total": 300_390_000_000, "used": 137_700_000_000, "free": 162_690_000_000, "percent": 45.8},
+        "memory": {"total": 125_790_000_000, "used": 87_370_000_000, "free": 38_420_000_000,
+                   "percent": 69.5, "cache": 33_270_000_000, "buffers": 176_590_000},
+        "cpu": {"cores": 24, "physical": 12, "percent": 67.8, "load": (1.2, 0.9, 0.8), "mhz": 2400.0},
+        "process": {"pid": 1, "rss": 4_240_000_000, "vms": 8_780_000_000, "cpu": 2.0,
+                    "threads": 32, "files": 12, "uptime": 46939},
+        "network": {"up_speed": 71670, "down_speed": 166830, "sent": 40_000_000_000,
+                    "recv": 47_530_000_000, "total": 87_530_000_000},
+        "system": {"os": "Linux", "os_version": "6.8.0", "python": "3.11.15", "wzgram": "3.1.8",
+                   "hostname": "box", "uptime": 46939},
+        "limit_mb": 512,
+    }
+    sections = dict(sysinfo.render(info, ping_ms=510, sites=311, engines=324, running=1, queued=2, users=9))
+    assert "300.39 GB" in sections["💾 Disk Storage"][0][1]
+    assert "125.79 GB" in sections["🧠 RAM (Memory)"][0][1]
+    assert "69.5%" in sections["🧠 RAM (Memory)"][1][1]
+    assert "24 logical" in sections["⚡ CPU"][0][1]
+    assert "4.24 GB" in dict(sections["🔌 Bot Process"])["RAM (RSS)"]
+    assert "71.67 KB/s" in dict(sections["🌐 Network"])["Upload speed"]
+    assert "Linux" in dict(sections["📟 System Info"])["OS"]
+    assert "510 ms" in dict(sections["⏱️ Performance"])["Current ping"]
