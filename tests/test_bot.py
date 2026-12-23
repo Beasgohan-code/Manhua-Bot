@@ -4979,6 +4979,13 @@ def test_anime_site_link_paste_routing(tmp_path, monkeypatch):
         shown = bot.text_sent_to(UID)
         assert "anime mode" in shown and "Unknown site" not in shown
 
+        # the exact reported case: www.hentaicity.com pasted in manga mode
+        bot_hc = FakeBot()
+        await router.on_message(bot_hc, message("https://www.hentaicity.com/video/some-video"))
+        shown_hc = bot_hc.text_sent_to(UID)
+        assert "HentaiCity" in shown_hc and "anime mode" in shown_hc
+        assert "Unknown site" not in shown_hc
+
         # anime mode: a known-site link opens the series episode list
         async def fake_series(sid):
             return {"id": sid, "title": "Some Video", "cover": "", "episodes": [
