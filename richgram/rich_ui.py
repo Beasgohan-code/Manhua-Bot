@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html as _html
 import logging
+import time
 import re
 
 from pyrogram.enums import ParseMode
@@ -55,6 +56,21 @@ __all__ = [
     "ephemeral_delete",
     "RichDraft",
 ]
+# Telegram sometimes rejects rich-message edits with RICH_MESSAGE_BLOCK_UNSUPPORTED
+# (e.g. messages created before a format change). Remember that for a while so we
+# fall back straight to plain HTML instead of failing on every edit.
+_RICH_EDIT_BLOCKED_UNTIL = 0.0
+
+
+def _rich_edit_blocked() -> bool:
+    return time.time() < _RICH_EDIT_BLOCKED_UNTIL
+
+
+def _block_rich_edit(exc: Exception) -> None:
+    global _RICH_EDIT_BLOCKED_UNTIL
+    if "RICH_MESSAGE_BLOCK_UNSUPPORTED" in str(exc):
+        _RICH_EDIT_BLOCKED_UNTIL = time.time() + 600
+
 
 try:
     from pyrogram import Client as _Client
@@ -795,7 +811,7 @@ async def _rich_edit_via_client(
     extra = _only_set(business_connection_id=business_connection_id)
     wants_rich = bool(markdown or media or _has_rich_only_tags(html_text))
 
-    if RICH_AVAILABLE and wants_rich:
+    if RICH_AVAILABLE and wants_rich and not _rich_edit_blocked():
         try:
             return await app.edit_message_text(
                 chat_id=chat_id,
@@ -813,6 +829,7 @@ async def _rich_edit_via_client(
         except MessageNotModified:
             return None
         except Exception as e:
+            _block_rich_edit(e)
             logger.debug(f"[rich_edit] rich edit_message_text failed, falling back: {e}")
 
     try:
