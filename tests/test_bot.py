@@ -2918,3 +2918,60 @@ def test_anime_search_reports_live_progress(tmp_path, monkeypatch):
         assert seen == [(1, 3), (3, 3)] and found
 
     run(tmp_path, body)
+
+
+def test_anime_download_falls_back_to_another_site(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_sites
+
+    async def body():
+        monkeypatch.setattr(anime, "has_ytdlp", lambda: True)
+        monkeypatch.setattr(anime, "_download_from", None) if False else None
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Overflow", "episodes": [{"num": "1", "title": "E1", "url": ""}]}
+
+        async def fake_sources(sid, ep):
+            return ["https://bad.example/x.mp4"] if sid.startswith("bad") else ["https://good.example/1.mp4"]
+
+        async def fake_dl(sid, ep, folder, quality):
+            if sid.startswith("bad"):
+                raise RuntimeError("no stream")
+            return tmp_path / "ep1.mp4"
+
+        async def fake_search(query, adult=False, progress=None):
+            return [{"id": "good:https://good/x", "title": "Overflow", "url": "", "cover": "", "source": "Good"}]
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        monkeypatch.setattr(anime, "_download_from", fake_dl)
+        monkeypatch.setattr(anime, "search", fake_search)
+        path = await anime.download_episode("bad:https://bad/x", "1", "720", title="Overflow")
+        assert path == tmp_path / "ep1.mp4"
+
+    run(tmp_path, body)
+
+
+def test_anime_search_ranks_exact_title_first():
+    import asyncio as _a
+    from manhua import anime, anime_sites
+
+    async def fake_search_all(query, adult=False, progress=None, deadline=12.0):
+        return [
+            {"id": "a:1", "title": "Overflowing Love", "url": "", "cover": "", "source": "A"},
+            {"id": "b:2", "title": "Overflow", "url": "", "cover": "", "source": "B"},
+        ]
+
+    async def no_extra(q):
+        return []
+
+    orig = anime_sites.search_all
+    orig_extra = anime._extra_search
+    anime_sites.search_all = fake_search_all
+    anime._extra_search = no_extra
+    try:
+        found = _a.run(anime.search("Overflow"))
+        assert found[0]["title"] == "Overflow"
+    finally:
+        anime_sites.search_all = orig
+        anime._extra_search = orig_extra
