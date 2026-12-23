@@ -112,7 +112,8 @@ async def check(rows: list[dict] | None = None) -> int:
                 for ep in fresh:
                     num = str(ep.get("num"))
                     try:
-                        path = await anime.download_episode(sid, num, quality=row.get("quality") or "720")
+                        path = await anime.download_episode(sid, num, quality=row.get("quality") or "720",
+                                                            title=info.get("title") or row.get("title") or "")
                     except Exception as exc:
                         log.info("auto anime %s ep %s failed: %r", sid, num, exc)
                         row["error"] = str(exc)[:200]
