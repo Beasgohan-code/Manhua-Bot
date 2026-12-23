@@ -27,7 +27,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 
-from . import db
+import config
+
+from . import db, memguard
 from .text import digest, norm_title, num, parse_number, read_info, title_from_url
 
 log = logging.getLogger("engine")
@@ -440,6 +442,11 @@ SITES: dict[str, Site] = {site.key: site for site in (
     Site("xoxocomic", "XOXO Comics", ("S:wpcomics/xoxocomic",)),
     Site("8muses", "8Muses", ("S:eromuse/8muses",), adult=True),
     Site("erofus", "Erofus", ("S:eromuse/erofus",), adult=True),
+    Site("mangahome", "MangaHome", ("S:mangathemesia/mangahome",)),
+    Site("mangafree", "Mangafree", ("S:madara/mangafree",)),
+    Site("coffeemanga", "Coffee Manga", ("S:mangathemesia/coffeemanga",)),
+    Site("mangaparktv", "MangaPark.tv", ("S:madara/mangaparktv",)),
+    Site("toongod", "ToonGod.cc", ("S:yiimanga/toongod",)),
 )}
 LANGUAGES = {"es-la": "es"}
 def site_name(key: str) -> str:
@@ -717,6 +724,11 @@ _OPTIONS = {
     "S:wpcomics/xoxocomic": {"base_url": "https://xoxocomic.com", "sf": "xoxocomic", "search_path": "search-comic", "pages_suffix": "/all"},
     "S:eromuse/8muses": {"base_url": "https://comics.8muses.com", "sf": "8muses"},
     "S:eromuse/erofus": {"base_url": "https://www.erofus.com", "sf": "erofus", "variant": "erofus"},
+    "S:mangathemesia/mangahome": {"base_url": "https://www.mangahome.com", "sf": "mangahome"},
+    "S:madara/mangafree": {"base_url": "https://mangafree.info", "sf": "mangafree"},
+    "S:mangathemesia/coffeemanga": {"base_url": "https://coffeemanga.net", "sf": "coffeemanga"},
+    "S:madara/mangaparktv": {"base_url": "https://mangapark.tv", "sf": "mangaparktv"},
+    "S:yiimanga/toongod": {"base_url": "https://toongod.cc", "sf": "toongod"},
 }
 _FOLDERS = {"S": "sources.scrapers", "W": "Webs", "P": "plugins"}
 
@@ -843,7 +855,7 @@ class _Thread:
     def _serve(self, loop: asyncio.AbstractEventLoop, ready: threading.Event) -> None:
         asyncio.set_event_loop(loop)
         # Most scrapers block a thread per request; the default pool is far too small.
-        loop.set_default_executor(ThreadPoolExecutor(64, thread_name_prefix="scrape"))
+        loop.set_default_executor(ThreadPoolExecutor(config.SCRAPE_THREADS, thread_name_prefix="scrape"))
 
         def beat() -> None:
             if self.loop is loop:
@@ -1046,13 +1058,20 @@ async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> list[Ma
 
 
 async def search_all(query: str, sites: list[str], wait: float = 14) -> AsyncIterator[tuple[str, list[Manga]]]:
-    """Results as they come in, fastest site first."""
+    """Results as they come in, fastest site first.
+
+    Only a small number of sites are asked at once: on Render's 512 MB free
+    instance, launching all 300+ scrapers together spiked RAM past the limit
+    and made search unusable. The rest queue up and still stream in live.
+    """
+    gate = asyncio.Semaphore(max(1, config.SEARCH_WORKERS))
 
     async def one(key: str) -> tuple[str, list[Manga]]:
-        try:
-            return key, await search(key, query, wait)
-        except SourceError:
-            return key, []
+        async with gate:
+            try:
+                return key, await search(key, query, wait)
+            except SourceError:
+                return key, []
 
     jobs = [asyncio.create_task(one(key)) for key in sites]
     try:
@@ -1061,6 +1080,7 @@ async def search_all(query: str, sites: list[str], wait: float = 14) -> AsyncIte
     finally:
         for job in jobs:
             job.cancel()
+        memguard.trim()
 
 
 def pick_sites(languages: list[str], adult: bool, skip_down: bool = True) -> list[str]:
