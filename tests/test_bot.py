@@ -2471,7 +2471,7 @@ def test_anime_episode_download_handler(tmp_path, monkeypatch):
         bot.send_video = fake_video
         await db.seen(UID, "Test", "testuser")
         await db.put_refs({"a1234567890": {"id": "show1", "title": "Solo Leveling"}})
-        async def fake_download(sid, ep, quality="720"):
+        async def fake_download(sid, ep, quality="720", title=""):
             sent.append(("quality", quality, ""))
             return tmp_path / "ep.mp4"
         monkeypatch.setattr(anime, "download_episode", fake_download)
@@ -2610,7 +2610,7 @@ def test_auto_anime_uploader_follows_and_sends_new_episodes(tmp_path, monkeypatc
         async def fake_series(sid):
             return {"id": sid, "title": "Solo Leveling", "episodes": list(state["eps"])}
 
-        async def fake_download(sid, ep, quality="720"):
+        async def fake_download(sid, ep, quality="720", title=""):
             return tmp_path / f"ep{ep}.mp4"
 
         monkeypatch.setattr(anime, "series", fake_series)
@@ -2727,7 +2727,7 @@ def test_anime_default_quality_saved_and_used(tmp_path, monkeypatch):
         await db.put_refs({"a4444444444": {"id": "show1", "title": "Solo", "source": "AllAnime"}})
         chosen = []
 
-        async def fake_download(sid, ep, quality="720"):
+        async def fake_download(sid, ep, quality="720", title=""):
             chosen.append(quality)
             return tmp_path / "ep.mp4"
 
