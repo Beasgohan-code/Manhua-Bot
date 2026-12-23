@@ -190,7 +190,9 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None) 
         if not isinstance(part, list):
             continue
         for item in part:
-            key = (item["title"].lower(), item.get("source", ""))
+            if not isinstance(item, dict) or not item.get("title") or not item.get("id"):
+                continue
+            key = (str(item["title"]).lower(), item.get("source", ""))
             if key in seen:
                 continue
             seen.add(key)
@@ -219,7 +221,8 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None) 
 async def _pahe_series(sid: str) -> dict[str, Any] | None:
     def fetch():
         episodes = []
-        title = sid
+        title = ""   # the release API has no series title; callers fall back to the search result title
+        cover = ""
         for page in range(1, 6):
             try:
                 reply = requests.get("https://animepahe.ru/api", params={"m": "release", "id": sid,
@@ -232,13 +235,22 @@ async def _pahe_series(sid: str) -> dict[str, Any] | None:
             if not data.get("data"):
                 break
             for ep in data["data"]:
+                if not title:
+                    # only unambiguous series-title fields; a plain "title" here would be the episode's
+                    for field in ("anime_title", "animeTitle", "series_title"):
+                        value = " ".join(str(ep.get(field) or "").split())
+                        if value:
+                            title = value
+                            break
+                if not cover:
+                    cover = str(ep.get("poster") or ep.get("cover") or ep.get("image") or "")
                 num = str(ep.get("episode"))
                 sess = ep.get("session")
                 episodes.append({"num": num, "title": f"Episode {num}", "url": f"https://animepahe.ru/play/{sid}/{sess}",
                                  "session": sess})
             if page >= (data.get("last_page") or 1):
                 break
-        return {"id": f"pahe:{sid}", "title": title, "cover": "", "episodes": episodes}
+        return {"id": f"pahe:{sid}", "title": title, "cover": cover, "episodes": episodes}
 
     return await asyncio.to_thread(fetch)
 
@@ -258,6 +270,13 @@ def _gogo_series(slug: str) -> dict[str, Any] | None:
         return None
     heading = soup.select_one("h1")
     title = " ".join(heading.get_text().split()) if heading else slug
+    cover = ""
+    cover_node = (soup.select_one(".anime_info_body_bg img, .cover img, .big-cover img")
+                  or soup.select_one('meta[property="og:image"]'))
+    if cover_node is not None:
+        cover = cover_node.get("src") or cover_node.get("content") or ""
+        if cover and not cover.startswith("http"):
+            cover = urljoin(base + "/", cover)
     episodes = []
     for link in soup.select("#episode_page a, .episode_page a, ul.episodios li a, .eplister li a"):
         href = link.get("href")
@@ -268,7 +287,7 @@ def _gogo_series(slug: str) -> dict[str, Any] | None:
         num = m.group(1) if m else str(len(episodes) + 1)
         episodes.append({"num": num, "title": f"Episode {num}", "url": url})
     episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
-    return {"id": f"gogo:{slug}", "title": title, "cover": "", "episodes": episodes}
+    return {"id": f"gogo:{slug}", "title": title, "cover": cover, "episodes": episodes}
 
 
 async def series(sid: str) -> dict[str, Any] | None:
@@ -748,16 +767,16 @@ async def find_series(title: str, exclude: str = "") -> dict[str, Any] | None:
         except Exception:
             found = []
         for row in found:
-            if row["id"] not in seen_ids:
+            if isinstance(row, dict) and row.get("id") and row["id"] not in seen_ids:
                 seen_ids.add(row["id"])
                 rows.append(row)
         if len(rows) >= 12:
             break
     wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
     ranked = sorted(rows, key=lambda r: (
-        0 if r["title"].strip().lower() == title.strip().lower() else
-        1 if wanted and wanted in r["title"].lower() else
-        2 if title.split()[0].lower() in r["title"].lower() else 3))
+        0 if str(r.get("title", "")).strip().lower() == title.strip().lower() else
+        1 if wanted and wanted in str(r.get("title", "")).lower() else
+        2 if title.split()[0].lower() in str(r.get("title", "")).lower() else 3))
     for row in ranked[:10]:
         if row["id"].split(":", 1)[0] == exclude:
             continue
@@ -782,14 +801,14 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
         except Exception:
             found = []
         for row in found:
-            if row["id"] not in seen_ids:
+            if isinstance(row, dict) and row.get("id") and row["id"] not in seen_ids:
                 seen_ids.add(row["id"])
                 rows.append(row)
     wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
     ranked = sorted(rows, key=lambda r: (
-        0 if r["title"].strip().lower() == title.strip().lower() else
-        1 if wanted and wanted in r["title"].lower() else
-        2 if title.split()[0].lower() in r["title"].lower() else 3))
+        0 if str(r.get("title", "")).strip().lower() == title.strip().lower() else
+        1 if wanted and wanted in str(r.get("title", "")).lower() else
+        2 if title.split()[0].lower() in str(r.get("title", "")).lower() else 3))
     for row in ranked[:12]:
         if row["id"].split(":", 1)[0] == exclude:
             continue

@@ -35,6 +35,7 @@ def home_keyboard(mode: str | None = None):
     if mode == "anime":
         return ui.kb(
             [ui.btn("Anime search", "anime", "🎬", "blue")],
+            [ui.btn("Top anime", "atop:top:1", "🏆"), ui.btn("Random anime", "aran", "🎲")],
             [ui.btn("My anime", "animesubs", "🔔"), ui.btn("Sources", "animesources", "🌐")],
             [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
             [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
@@ -100,6 +101,7 @@ async def home(bot, target, *_):
         auto = len(await anime_watch.user_tracks(uid))
         features = [
             ("🎬 <b>Anime search</b>", f"send any anime title — I check <b>{len(anime.sources(adult=False))}+ sources</b>"),
+            ("🏆 <b>Charts</b>", "AniList top, trending & popular — tap a title to watch it here"),
             ("📥 <b>Download</b>", "episodes in 480p / 720p / 1080p / best"),
             ("🔔 <b>Auto upload</b>", "new episodes download and arrive automatically"),
             ("📢 <b>Channels</b>", "link yours and I post there"),
@@ -166,6 +168,8 @@ async def help_page(bot, target, *_):
         from .. import anime as anime_mod
         text += ui.details("🎬 Anime mode", ui.table(None, [
             ("/anime <title>", "Search anime and download episodes"),
+            ("/animetop", "AniList top / trending / popular charts"),
+            ("/randomanime", "A random popular anime, found on the sources"),
             ("/animesubs", "Anime with auto upload on"),
             ("/animesources", "Every anime and 18+ source"),
             ("/random", "Surprise me with a title"),

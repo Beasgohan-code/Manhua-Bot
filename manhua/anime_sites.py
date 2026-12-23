@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -33,12 +34,25 @@ BASE_HEADERS = {
 }
 
 
+# One pooled session per worker thread: searches fan out to ~140 site threads, and
+# reusing connections (keep-alive) makes the whole search noticeably faster.
+_local = threading.local()
+
+
+def _session() -> requests.Session:
+    session = getattr(_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _local.session = session
+    return session
+
+
 def _get(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
     headers = {**BASE_HEADERS, **kw.pop("headers", {})}
     if base:
         headers["Referer"] = base
     try:
-        return requests.get(url, headers=headers, timeout=timeout, **kw)
+        return _session().get(url, headers=headers, timeout=timeout, **kw)
     except Exception as exc:
         log.debug("GET %s failed: %r", url, exc)
         return None
@@ -49,7 +63,7 @@ def _post(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Respons
     if base:
         headers["Referer"] = base
     try:
-        return requests.post(url, headers=headers, timeout=timeout, **kw)
+        return _session().post(url, headers=headers, timeout=timeout, **kw)
     except Exception as exc:
         log.debug("POST %s failed: %r", url, exc)
         return None
@@ -66,10 +80,12 @@ def _clean(text: str) -> str:
 def _streams_from_html(html: str, page_url: str = "") -> list[str]:
     """Find playable URLs in an episode page: mp4, m3u8, or video iframes."""
     out: list[str] = []
-    for pattern in (r'https?://[^"\'<>]+?\.m3u8(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)',
-                    r'https?://[^"\'<>]+?\.mp4(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)'):
+    for pattern in (r'(?:https?:)?//[^"\'<>]+?\.m3u8(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)',
+                    r'(?:https?:)?//[^"\'<>]+?\.mp4(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)'):
         for found in re.findall(pattern, html):
             found = found.replace("\\/", "/").replace("\\u0026", "&").strip().rstrip(",;")
+            if found.startswith("//"):
+                found = "https:" + found
             if found in out:
                 continue
             low = found.lower()
@@ -87,15 +103,17 @@ def _streams_from_html(html: str, page_url: str = "") -> list[str]:
                     out.append(u)
         except Exception:
             pass
-    # video/source tags
+    # video/source tags (some players only fill src lazily via data-src)
     soup = _soup(html)
-    for tag in soup.select("video[src], video source[src]"):
-        u = tag.get("src")
+    for tag in soup.select("video[src], video source[src], video[data-src], source[data-src]"):
+        u = tag.get("src") or tag.get("data-src") or ""
+        if u.startswith("//"):
+            u = "https:" + u
         if u and u not in out:
             out.append(urljoin(page_url, u) if page_url and not u.startswith("http") else u)
     # iframes (embed players) — skip ads
-    for tag in soup.select("iframe[src]"):
-        u = tag.get("src")
+    for tag in soup.select("iframe[src], iframe[data-src]"):
+        u = tag.get("src") or tag.get("data-src")
         if not u or any(x in u.lower() for x in ("googletagmanager", "doubleclick", "ads", "discord", "facebook", "magsrv")):
             continue
         if u.startswith("//"):
@@ -1335,6 +1353,11 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("9animetv", "9AnimeTV", "https://9animetv.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("aniwatchtv", "AniWatchTV", "https://aniwatchtv.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("anitaku_to", "AniTaku.to", "https://anitaku.to", "/?s={q}", r"/anime/|/category/"),
+    _generic_site("animefox", "AnimeFox", "https://animefox.to", "/?s={q}", r"/anime/|/watch/|/category/"),
+    _generic_site("animetv", "AnimeTV", "https://animetv.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("watchanime_to", "WatchAnime.to", "https://watchanime.to", "/?s={q}", r"/anime/|/watch/|/category/"),
+    _generic_site("samehadaku", "Samehadaku", "https://samehadaku.to", "/?s={q}", r"/anime/|/episodes?/|/category/"),
+    _generic_site("oploverz", "Oploverz", "https://oploverz.in", "/?s={q}", r"/anime/|/episodes?/|/category/"),
     _generic_site("animego", "AnimeGo", "https://animego.org", "/search?q={q}", r"/anime/"),
     _generic_site("voiranime", "VoirAnime", "https://voiranime.to", "/?s={q}", r"/anime/"),
     _generic_site("voiranime_com", "VoirAnime.com", "https://voiranime.com", "/?s={q}", r"/anime/"),

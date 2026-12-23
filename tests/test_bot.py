@@ -2790,7 +2790,10 @@ def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Anime" in page and "139 sources" in page and "Mode" in page
+        from manhua import anime_sites as _asites
+        expected_sources = len(anime.sources(adult=True))
+        assert expected_sources == len(_asites.SITES) + 2  # + AllAnime & AnimePahe built-ins
+        assert "Anime" in page and f"{expected_sources} sources" in page and "Mode" in page
 
     run(tmp_path, body)
 
@@ -3317,5 +3320,145 @@ def test_anime_quality_probe_cache(tmp_path, monkeypatch):
         second = await anime.probe_qualities("9anime:x", "1")
         assert first == [1080, 720] and second == [1080, 720]
         assert len(calls) == 1  # cached on second call
+
+    run(tmp_path, body)
+
+
+def test_anilist_chart_parsing_pages_and_tap_to_search(tmp_path, monkeypatch):
+    from manhua import anilist
+    from manhua.handlers import anime as anime_h
+
+    payload = {"data": {"Page": {"pageInfo": {"hasNextPage": True}, "media": [
+        {"id": 1, "title": {"english": "Frieren: Beyond Journey's End", "romaji": "Sousou no Frieren"},
+         "averageScore": 94, "seasonYear": 2023, "episodes": 28, "format": "TV",
+         "coverImage": {"large": "https://img.example/frieren.jpg"}, "genres": ["Adventure", "Drama"]},
+        {"id": 2, "title": {"english": None, "romaji": "Romaji Only", "native": "native"},
+         "averageScore": None, "seasonYear": None, "episodes": None, "format": "TV_SHORT",
+         "coverImage": {}, "genres": []},
+        "garbage",
+    ]}}}
+
+    class FakeReply:
+        status_code = 200
+
+        def json(self):
+            return payload
+
+    async def body():
+        anilist._cache.clear()
+        monkeypatch.setattr(anilist.requests, "post", lambda url, **kw: FakeReply())
+        rows, has_next = await anilist.chart("top", 1, 20)
+        assert has_next is True and len(rows) == 2
+        assert rows[0]["title"].startswith("Frieren") and rows[0]["score"] == 9.4
+        assert rows[0]["year"] == 2023 and rows[0]["episodes"] == 28
+        assert rows[1]["title"] == "Romaji Only" and rows[1]["score"] is None
+
+        anilist._cache.clear()
+        bot = FakeBot()
+        await db.seen(UID, "Owner", "owner")
+        await router.on_message(bot, message("/animetop"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Top anime of all time" in shown and "Frieren" in shown and "9.4" in shown
+        datas = bot.buttons(UID)
+        assert "atop:trending:1" in datas and "atop:top:2" in datas
+        tap = next(d for d in datas if d.startswith("ats:"))
+
+        picked = []
+        async def fake_search(bot_, target, query, site_key=""):
+            picked.append(query)
+
+        monkeypatch.setattr(anime_h, "run_search", fake_search)
+        await router.on_button(bot, query(tap))
+        assert picked and picked[0].startswith("Frieren")
+
+        picked.clear()
+        await router.on_button(bot, query("atop:trending:1"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Trending now" in shown
+
+        await router.on_message(bot, message("/randomanime"))
+        assert picked and picked[0] in ("Frieren: Beyond Journey's End", "Romaji Only")
+
+    run(tmp_path, body)
+
+
+def test_anilist_unreachable_shows_friendly_page(tmp_path, monkeypatch):
+    from manhua import anilist
+
+    def boom(url, **kw):
+        raise OSError("no network")
+
+    async def body():
+        anilist._cache.clear()
+        monkeypatch.setattr(anilist.requests, "post", boom)
+        rows, has_next = await anilist.chart("top", 1, 20)
+        assert rows == [] and has_next is False
+        bot = FakeBot()
+        await db.seen(UID, "Owner", "owner")
+        await router.on_message(bot, message("/animetop"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "unreachable" in shown
+
+    run(tmp_path, body)
+
+
+def test_pahe_series_title_fallback_and_gogo_cover(monkeypatch):
+    from manhua import anime
+
+    class FakeReply:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    async def body():
+        payload = {"data": [{"episode": 2, "session": "s2"}, {"episode": 1, "session": "s1"}],
+                   "last_page": 1}
+        monkeypatch.setattr(anime.requests, "get", lambda url, **kw: FakeReply(payload))
+        info = await anime.series("pahe:abc123")
+        assert info["title"] == ""  # no series title in payload: handler falls back to the search title
+        assert [e["num"] for e in info["episodes"]] == ["2", "1"]  # API order kept (episode_asc)
+
+        payload2 = {"data": [{"episode": 1, "session": "s1", "anime_title": "One Piece",
+                              "poster": "https://img.example/op.jpg"}], "last_page": 1}
+        monkeypatch.setattr(anime.requests, "get", lambda url, **kw: FakeReply(payload2))
+        info2 = await anime.series("pahe:xyz")
+        assert info2["title"] == "One Piece" and info2["cover"] == "https://img.example/op.jpg"
+
+    asyncio.run(body())
+
+    html = ("<html><body><h1>Test Show</h1><div class=\"anime_info_body_bg\">"
+            "<img src=\"https://img.example/cover.jpg\"></div>"
+            "<ul id=\"episode_page\"><a href=\"/test-show-episode-2\">2</a>"
+            "<a href=\"/test-show-episode-1\">1</a></ul></body></html>")
+
+    class HtmlReply:
+        status_code = 200
+        text = html
+
+    monkeypatch.setattr(anime.requests, "get", lambda url, **kw: HtmlReply())
+    info3 = anime._gogo_series("test-show")
+    assert info3["title"] == "Test Show" and info3["cover"] == "https://img.example/cover.jpg"
+    assert [e["num"] for e in info3["episodes"]] == ["1", "2"]
+
+
+def test_anime_search_skips_malformed_rows(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        async def fake_all(query, adult=False, progress=None, deadline=10.0, on_found=None):
+            return [{"id": "9anime:x", "title": "Good One", "source": "9anime"},
+                    {"id": "no-title-here"}, "junk", {"title": "No id"}, None]
+
+        async def fake_extra(query):
+            return []
+
+        monkeypatch.setattr(anime.anime_sites, "search_all", fake_all)
+        monkeypatch.setattr(anime, "_extra_search", fake_extra)
+        rows = await anime.search("good")
+        assert [r["title"] for r in rows] == ["Good One"]
 
     run(tmp_path, body)

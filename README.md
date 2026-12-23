@@ -23,8 +23,11 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
-  and "Download all" runs with bounded parallel workers. Verified per-site scrapers cover
-  **137 real anime/hentai sites (139 sources with AllAnime + AnimePahe)** — each configured
+  and "Download all" runs with bounded parallel workers. `/animetop` shows live AniList
+  charts (all-time top, trending, most popular) and `/randomanime` picks a random popular
+  title — tap any chart entry and the bot finds it on the download sources. Verified
+  per-site scrapers cover
+  **142 real anime/hentai sites (144 sources with AllAnime + AnimePahe)** — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,
   Anikage, Animex, AniDream, AnimeSaturn, Anoboy, AnimePahe mirrors, HiAnime, HAnime.tv,
