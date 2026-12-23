@@ -825,6 +825,301 @@ def _hmama_series(url: str) -> dict[str, Any] | None:
     return {"id": f"hmama:{url}", "title": title, "cover": "", "episodes": episodes}
 
 
+# ------------------------------------------------------------------ generic real-site adapter
+def _generic_search(base: str, name: str, prefix: str, search_path: str,
+                    link_regex: str, query: str) -> list[dict[str, Any]]:
+    """Search a site with its own search URL; parse result cards generically."""
+    base = base.rstrip("/")
+    if "{q}" in search_path:
+        url = base + search_path.format(q=quote_plus(query))
+    else:
+        url = base + search_path
+        params = {"q": query} if "=" not in search_path else None
+    try:
+        r = _get(url, base=base + "/", params=params if "{q}" not in search_path and "=" not in search_path else None)
+    except Exception:
+        r = None
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    rx = re.compile(link_regex, re.I)
+    generic = {"play", "watch", "watch now", "watch online", "details", "more info", "more",
+               "anime", "anime list", "anime lists", "anime series", "series", "sections",
+               "new hentai", "this season", "upcoming season", "anime movies", "random pick",
+               "surprise me", "home", "login", "register", "trending", "popular", "latest",
+               "sub", "dub", "tv", "movie", "ova", "ona", "special", "episodes", "browse"}
+    for a in soup.select("a[href]"):
+        href = a.get("href") or ""
+        if not rx.search(href):
+            continue
+        full = urljoin(base + "/", href)
+        if full in seen or full.rstrip("/") == base:
+            continue
+        title = ""
+        # 1) nearby heading inside the result card
+        card = a
+        for _ in range(3):
+            if card.parent is None:
+                break
+            card = card.parent
+            node = card.select_one(".title, .name, .anime-title, .entry-title, h2, h3, h4, .tt")
+            if node:
+                t = _clean(node.get("title") or node.get_text())
+                if len(t) > 2:
+                    title = t
+                    break
+        # 2) the anchor's own text/title
+        if not title:
+            t = _clean(a.get("title") or a.get_text())
+            if len(t) > 2:
+                title = t
+        # 3) image alt
+        if not title:
+            img = a.select_one("img[alt]")
+            if img:
+                title = _clean(img.get("alt"))
+        # 4) slug fallback
+        if not title:
+            slug = full.rstrip("/").split("/")[-1].split("?")[0]
+            title = slug.replace("-", " ").replace("_", " ").strip()
+            if title.isdigit() and len(full.rstrip("/").split("/")) > 1:
+                title = full.rstrip("/").split("/")[-2].replace("-", " ").title()
+        if not title or len(title) < 2:
+            continue
+        low = title.lower()
+        if low in generic or re.fullmatch(r"[\d\s.:%]+", title) or re.fullmatch(r"[\d]+\s*(tv|ep|eps|episode|episodes|movies?)", low):
+            # prefer the slug as a better title when the card text was generic chrome
+            slug = full.rstrip("/").split("/")[-1].split("?")[0]
+            candidate = slug.replace("-", " ").replace("_", " ").strip().title()
+            if len(candidate) > 4 and not candidate.isdigit():
+                title = candidate
+            else:
+                continue
+        seen.add(full)
+        img = card.select_one("img") or a.select_one("img")
+        cover = ""
+        if img:
+            cover = img.get("data-src") or img.get("data-lazy-src") or img.get("src") or ""
+            if cover and not cover.startswith("http"):
+                cover = urljoin(base + "/", cover)
+        out.append({"id": f"{prefix}:{full}", "title": title, "url": full, "cover": cover, "source": name})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
+    base = base.rstrip("/")
+    r = _get(url, base=base + "/")
+    if not r or r.status_code != 200:
+        return None
+    soup = _soup(r.text)
+    node = soup.select_one("h1, .anime-title, .title")
+    title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    og = soup.select_one('meta[property="og:image"]')
+    cover = og.get("content", "") if og else ""
+    episodes, seen = [], set()
+    for a in soup.select("a[href]"):
+        href = a.get("href") or ""
+        if not re.search(r"(episode[-_/]?\d+|/ep-?\d+|\?ep=\d+|/watch/|/episode/|/ep/\d+)", href, re.I):
+            continue
+        full = urljoin(base + "/", href)
+        if full in seen or full.rstrip("/") == url.rstrip("/"):
+            continue
+        seen.add(full)
+        label = _clean(a.get("title") or a.get_text())
+        m = re.search(r"(?:episode|ep)[-_/ ]?(\d+)", href, re.I) or re.search(r"(\d+(?:\.\d+)?)", label)
+        num = m.group(1) if m else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}" if num else (label[:80] or "Episode"), "url": full})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+    if not episodes:
+        episodes = [{"num": "1", "title": title, "url": url}]
+    return {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+
+
+def _generic_sources(ep_url: str) -> list[str]:
+    r = _get(ep_url)
+    if not r or r.status_code != 200:
+        return [ep_url]
+    found = _streams_from_html(r.text, ep_url)
+    return found or [ep_url]
+
+
+def _generic_site(key: str, name: str, base: str, search_path: str = "/?s=",
+                  link_regex: str = r"/anime/|/watch/|/series/", adult: bool = False) -> Site:
+    return Site(
+        key=key, name=name, adult=adult, prefix=key,
+        search=lambda q, b=base, n=name, k=key, sp=search_path, lr=link_regex: _generic_search(b, n, k, sp, lr, q),
+        series=lambda url, b=base, k=key: _generic_series(b, k, url),
+        sources=lambda ep, h="": _generic_sources(ep),
+    )
+
+
+# ------------------------------------------------------------------ extra hentai adapters
+def _hentai4free_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://hentai4free.net/", base="https://hentai4free.net/", params={"q": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='/hentai/']"):
+        href = urljoin("https://hentai4free.net/", a["href"])
+        if href in seen:
+            continue
+        title = _clean(a.get("title") or a.get_text())
+        if not title or len(title) < 3:
+            img = a.select_one("img[alt]")
+            title = _clean(img.get("alt")) if img else ""
+        if not title or len(title) < 3:
+            continue
+        seen.add(href)
+        out.append({"id": f"h4free:{href}", "title": title, "url": href, "cover": "", "source": "Hentai4Free"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _hentai4free_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://hentai4free.net/")
+    soup = _soup(r.text) if r and r.status_code == 200 else None
+    title = _clean(soup.select_one("h1").get_text()) if soup and soup.select_one("h1") else url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    return {"id": f"h4free:{url}", "title": title, "cover": "", "episodes": [{"num": "1", "title": title, "url": url}]}
+
+
+def _hentaverse_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://hentaverse.com/", base="https://hentaverse.com/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='/hentai/']"):
+        href = urljoin("https://hentaverse.com/", a["href"])
+        if href in seen or href.rstrip("/") == "https://hentaverse.com/hentai":
+            continue
+        title = _clean(a.get("title") or a.get_text())
+        if not title or len(title) < 2:
+            continue
+        seen.add(href)
+        out.append({"id": f"hverse:{href}", "title": title, "url": href, "cover": "", "source": "Hentaverse"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _hentaverse_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://hentaverse.com/")
+    soup = _soup(r.text) if r and r.status_code == 200 else None
+    title = _clean(soup.select_one("h1").get_text()) if soup and soup.select_one("h1") else url.rstrip("/").split("/")[-1]
+    episodes = []
+    if soup:
+        for a in soup.select("a[href*='/video/']"):
+            href = urljoin("https://hentaverse.com/", a["href"])
+            if href in [e["url"] for e in episodes]:
+                continue
+            m = re.search(r"episode-?(\d+)", href, re.I)
+            episodes.append({"num": m.group(1) if m else str(len(episodes) + 1),
+                             "title": _clean(a.get_text()) or f"Episode {len(episodes) + 1}", "url": href})
+    if not episodes:
+        episodes = [{"num": "1", "title": title, "url": url}]
+    return {"id": f"hverse:{url}", "title": title, "cover": "", "episodes": episodes}
+
+
+def _hmamatv_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://hentaimama.tv/", base="https://hentaimama.tv/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='/watch/']"):
+        href = urljoin("https://hentaimama.tv/", a["href"])
+        if href in seen:
+            continue
+        title = _clean(a.get("title") or a.get_text())
+        if not title or len(title) < 3:
+            img = a.select_one("img[alt]")
+            title = _clean(img.get("alt")) if img else ""
+        if not title or len(title) < 3:
+            continue
+        seen.add(href)
+        out.append({"id": f"hmamatv:{href}", "title": title, "url": href, "cover": "", "source": "HentaiMama.tv"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _hmamatv_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://hentaimama.tv/")
+    soup = _soup(r.text) if r and r.status_code == 200 else None
+    title = _clean(soup.select_one("h1").get_text()) if soup and soup.select_one("h1") else url.rstrip("/").split("/")[-1]
+    episodes = []
+    if soup:
+        for a in soup.select("a[href*='/episode-']"):
+            href = urljoin("https://hentaimama.tv/", a["href"])
+            if href in [e["url"] for e in episodes]:
+                continue
+            m = re.search(r"episode-?(\d+)", href, re.I)
+            episodes.append({"num": m.group(1) if m else str(len(episodes) + 1),
+                             "title": _clean(a.get_text()) or "Episode", "url": href})
+    if not episodes:
+        episodes = [{"num": "1", "title": title, "url": url}]
+    return {"id": f"hmamatv:{url}", "title": title, "cover": "", "episodes": episodes}
+
+
+def _hgasm2_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://hentaigasm.tv/", base="https://hentaigasm.tv/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='/watch/']"):
+        href = urljoin("https://hentaigasm.tv/", a["href"])
+        if href in seen:
+            continue
+        title = _clean(a.get("title") or a.get_text())
+        if not title or len(title) < 3:
+            continue
+        seen.add(href)
+        out.append({"id": f"hgasm2:{href}", "title": title, "url": href, "cover": "", "source": "HentaiGasm.tv"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _hgasm2_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://hentaigasm.tv/")
+    soup = _soup(r.text) if r and r.status_code == 200 else None
+    title = _clean(soup.select_one("h1").get_text()) if soup and soup.select_one("h1") else url.rstrip("/").split("/")[-1]
+    return {"id": f"hgasm2:{url}", "title": title, "cover": "", "episodes": [{"num": "1", "title": title, "url": url}]}
+
+
+def _oppai_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://oppai.stream/search", base="https://oppai.stream/", params={"search": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='/watch/']"):
+        href = urljoin("https://oppai.stream/", a["href"])
+        if href in seen:
+            continue
+        title = _clean(a.get_text()) or "Hentai"
+        if len(title) < 3:
+            continue
+        seen.add(href)
+        out.append({"id": f"oppai:{href}", "title": title, "url": href, "cover": "", "source": "Oppai.stream"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _oppai_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://oppai.stream/")
+    soup = _soup(r.text) if r and r.status_code == 200 else None
+    title = _clean(soup.select_one("h1").get_text()) if soup and soup.select_one("h1") else url.rstrip("/").split("/")[-1]
+    return {"id": f"oppai:{url}", "title": title, "cover": "", "episodes": [{"num": "1", "title": title, "url": url}]}
+
+
 # ------------------------------------------------------------------ registry
 def _mk(key, name, adult, search, series, sources=None, prefix=""):
     def _src(ep_url: str, hash_: str = "") -> list[str]:
@@ -873,6 +1168,129 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _mk("hyes", "HentaiYes", True, _hyes_search, _hyes_series),
     _mk("hstream2", "HentaiStream", True, _hstream_search, _hstream_series),
     _mk("hmama", "HentaiMama", True, _hmama_search, _hmama_series),
+    _mk("h4free", "Hentai4Free", True, _hentai4free_search, _hentai4free_series),
+    _mk("hverse", "Hentaverse", True, _hentaverse_search, _hentaverse_series),
+    _mk("hmamatv", "HentaiMama.tv", True, _hmamatv_search, _hmamatv_series),
+    _mk("hgasm2", "HentaiGasm.tv", True, _hgasm2_search, _hgasm2_series),
+    _mk("oppai", "Oppai.stream", True, _oppai_search, _oppai_series),
+    # More real anime sites (generic HTML scraper; per-site search URL and link pattern)
+    _generic_site("aniwavecx", "AniWave.cx", "https://aniwave.cx", "/filter?keyword={q}", r"/watch/"),
+    _generic_site("justanime", "JustAnime", "https://justanime.to", "/?s={q}", r"/anime/"),
+    _generic_site("anikage", "Anikage", "https://anikage.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animex", "Animex", "https://animex.one", "/?s={q}", r"/anime/"),
+    _generic_site("anidream", "AniDream", "https://anidream.to", "/?s={q}", r"/anime/"),
+    _generic_site("animesaturn", "AnimeSaturn", "https://www.animesaturn.net", "/filter?key={q}", r"/anime/"),
+    _generic_site("anoboy", "Anoboy", "https://anoboy.cfd", "/?s={q}", r"/anime/"),
+    _generic_site("animepahech", "AnimePahe.ch", "https://animepahe.ch", "/?s={q}", r"/series/"),
+    _generic_site("animepaheng", "AnimePahe.ng", "https://animepahe.ng", "/?s={q}", r"/anime/"),
+    _generic_site("jkanimebz", "JKAnime", "https://jkanime.bz", "/buscar?q={q}", r"/anime/"),
+    _generic_site("aniv", "ANIV.TV", "https://aniv.tv", "/search?q={q}", r"/watch/"),
+    _generic_site("animenexus", "Anime Nexus", "https://anime.nexus", "/?q={q}", r"/anime/|/series/"),
+    _generic_site("aniflix", "Aniflix", "https://aniflix.uno", "/?q={q}", r"/anime/"),
+    _generic_site("kaa", "KickAssAnime", "https://kaa.al", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("anistream", "Anistream", "https://anistream.one", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("hianimero", "HiAnime.ro", "https://hianime.ro", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animetake", "AnimeTake", "https://animetake.tv", "/?s={q}", r"/anime/"),
+    _generic_site("reanime", "Re:ANIME", "https://reanime.cz", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("lunarx", "Lunar", "https://lunarx.cz", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("animeworld", "AnimeWorld", "https://www.animeworld.ac", "/search?keyword={q}", r"/play/|/anime/"),
+    _generic_site("animeworldonl", "Anime World India", "https://animeworld.onl", "/?s={q}", r"/series/|/anime/"),
+    _generic_site("animefenix", "AnimeFenix", "https://animefenix2.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animevsub", "AnimeVSub", "https://animevsub.tv", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animeid", "AnimeID", "https://animeid.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animehub", "AnimeHub", "https://animehub.to", "/?s={q}", r"/anime/"),
+    _generic_site("animefreak", "AnimeFreak", "https://animefreak.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animedao", "AnimeDao", "https://animedao.to", "/?s={q}", r"/anime/"),
+    _generic_site("anilinkz", "AniLinkz", "https://anilinkz.to", "/?s={q}", r"/anime/"),
+    _generic_site("animekisa", "AnimeKisa", "https://animekisa.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animeout", "AnimeOut", "https://animeout.xyz", "/?s={q}", r"/anime/"),
+    _generic_site("animekage", "AnimeKage", "https://animekage.com", "/?s={q}", r"/anime/"),
+    _generic_site("animefan", "AnimeFan", "https://animefan.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animecix", "AnimeCix", "https://animecix.net", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("animesonline", "AnimesOnline", "https://animesonline.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animefire", "AnimeFire", "https://animefire.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animesdrive", "AnimesDrive", "https://animesdrive.com", "/?s={q}", r"/anime/"),
+    _generic_site("animesup", "AnimesUp", "https://animesup.net", "/?s={q}", r"/anime/"),
+    _generic_site("animeplay", "AnimePlay", "https://animeplay.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animeszone", "AnimesZone", "https://animeszone.net", "/?s={q}", r"/anime/"),
+    _generic_site("animeonline", "AnimeOnline", "https://animeonline.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animehd", "AnimeHD", "https://animehd.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animeunity", "AnimeUnity", "https://animeunity.so", "/?s={q}", r"/anime/"),
+    _generic_site("animeco", "AnimeCo", "https://animeco.io", "/?s={q}", r"/anime/"),
+    _generic_site("animeflvio", "AnimeFLV.io", "https://animeflv.io", "/?q={q}", r"/anime/"),
+    _generic_site("animeflv", "AnimeFLV", "https://www3.animeflv.net", "/browse?q={q}", r"/anime/"),
+    _generic_site("animeyt", "AnimeYT", "https://animeyt.com", "/?s={q}", r"/anime/"),
+    _generic_site("animeblix", "AnimeBlix", "https://animeblix.com", "/?s={q}", r"/anime/"),
+    _generic_site("animeultima", "AnimeUltima", "https://animeultima.su", "/?s={q}", r"/anime/"),
+    _generic_site("animeland", "AnimeLand", "https://animeland.us", "/?s={q}", r"/anime/"),
+    _generic_site("dubbedanime", "DubbedAnime", "https://dubbedanime.biz", "/?s={q}", r"/anime/"),
+    _generic_site("masteranime", "MasterAnime", "https://masteranime.vip", "/?s={q}", r"/anime/"),
+    _generic_site("animeonline_ninja", "VER Anime", "https://animeonline.ninja", "/?s={q}", r"/anime/"),
+    _generic_site("aniworld", "AniWorld", "https://aniworld.to", "/search?q={q}", r"/anime/|/stream/"),
+    _generic_site("9animetv", "9AnimeTV", "https://9animetv.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("aniwatchtv", "AniWatchTV", "https://aniwatchtv.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("anitaku_to", "AniTaku.to", "https://anitaku.to", "/?s={q}", r"/anime/|/category/"),
+    _generic_site("animego", "AnimeGo", "https://animego.org", "/search?q={q}", r"/anime/"),
+    _generic_site("voiranime", "VoirAnime", "https://voiranime.to", "/?s={q}", r"/anime/"),
+    _generic_site("voiranime_com", "VoirAnime.com", "https://voiranime.com", "/?s={q}", r"/anime/"),
+    _generic_site("animesama", "Anime-Sama", "https://anime-sama.fr", "/catalogue/?search={q}", r"/catalogue/"),
+    _generic_site("gogoanime3", "GogoAnime3", "https://gogoanime3.co", "/?s={q}", r"/anime/|/category/"),
+    _generic_site("gogomeuk", "Gogoanime.me.uk", "https://gogoanime.me.uk", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("hianime", "HiAnime", "https://hianime.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("aniwave", "AniWave", "https://aniwave.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("aniwavenl", "AniWave.nl", "https://aniwave.nl", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("kaido", "Kaido", "https://kaido.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("miruro", "Miruro", "https://miruro.to", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("mirurotv", "Miruro.tv", "https://www.miruro.tv", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("animesuge", "AnimeSuge", "https://animesuge.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animesugecz", "AnimeSuge.cz", "https://animesuge.cz", "/filter?keyword={q}", r"/anime/|/watch/"),
+    _generic_site("anikototv", "Anikoto.tv", "https://anikototv.bz", "/filter?keyword={q}", r"/anime/|/watch/"),
+    _generic_site("animekai", "AnimeKai", "https://animekai.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animeowl", "AnimeOwl", "https://animeowl.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animixplay", "AniMixPlay", "https://animixplay.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animez", "AnimeZ", "https://animez.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animefenix_tv", "AnimeFenix.tv", "https://animefenix.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animesaturn_tv", "AnimeSaturn.tv", "https://animesaturn.tv", "/?s={q}", r"/anime/"),
+    _generic_site("watchanime", "WatchAnime", "https://watchanime.dev", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("gotaku", "Gotaku", "https://gotaku.to", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("enma", "Enma", "https://enma.lol", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("anipm", "Ani.pm", "https://ani.pm", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("anidap", "AniDap", "https://anidap.lol", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("jjba", "JJBA", "https://jjba.lol", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("aniclover", "AniClover", "https://aniclover.cc", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("animesama_fr", "AnimeSama.fr", "https://anime-sama.fr", "/catalogue/?search={q}", r"/catalogue/"),
+    _generic_site("animeflv_net", "AnimeFLV.net", "https://animeflv.net", "/browse?q={q}", r"/anime/"),
+    _generic_site("jkanime", "JKAnime.net", "https://jkanime.net", "/buscar/{q}", r"/anime/"),
+    _generic_site("animefenix2", "AnimeFenix2", "https://animefenix2.tv", "/?s={q}", r"/anime/"),
+    _generic_site("animesonlinebr", "AnimesOnlineBR", "https://animesonlinebr.com.br", "/?s={q}", r"/anime/"),
+    _generic_site("animeyume", "AnimeYume", "https://animeyume.com", "/?s={q}", r"/anime/"),
+    _generic_site("animekage2", "AnimeKage2", "https://animekage.com", "/?s={q}", r"/anime/"),
+    # Additional real hentai tubes
+    _generic_site("htv", "Hentai.tv", "https://hentai.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hentaiok", "HentaiOk", "https://hentaiok.com", "/?s={q}", r"/[a-z0-9-]+$", adult=True),
+    _generic_site("hplay", "HentaiPlay", "https://hentaiplay.net", "/?s={q}", r"/hentai/", adult=True),
+    _generic_site("hmoon", "HentaiMoon", "https://hentaimoon.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("htime", "HentaiTime", "https://hentaitime.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h4you", "Hentai4You", "https://hentai4you.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h720", "Hentai720", "https://hentai720.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hshare", "HentaiShare", "https://hentaishare.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hplus", "HentaiPlus", "https://hentaiplus.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hx", "HentaiX", "https://hentaix.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h3d", "Hentai3D", "https://hentai3d.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hsub", "HentaiSub", "https://hentaisub.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hod", "HentaiOD", "https://hentaiod.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hon", "HentaiOn", "https://hentaion.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hid", "HentaiID", "https://www.hentaiid.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hfreak", "HentaiFreak", "https://hentaifreak.org", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hvn", "HentaiVN", "https://hentaivn.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("ohentai", "Ohentai", "https://ohentai.org", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hhaven_to", "HentaiHaven.to", "https://hentaihaven.to", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hmama_net", "HentaiMama.net", "https://hentaimama.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hpulse_net", "HentaiPulse.net", "https://hentaipulse.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hworld_com", "HentaiWorld.com", "https://hentaiworld.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hrose_net", "HentaiRose.net", "https://hentairose.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hstream_tv", "HStream.tv", "https://hstream.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hzilla", "HentaiZilla", "https://hentaizilla.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
 ]}
 
 
@@ -880,13 +1298,19 @@ def all_sites(adult: bool = True) -> list[Site]:
     return [s for s in SITES.values() if adult or not s.adult]
 
 
+SEARCH_LANES = 24  # concurrent site searches (keeps the 512 MB Render host safe)
+
+
 async def search_all(query: str, adult: bool = False) -> list[dict[str, Any]]:
-    """Search every verified site in parallel; each adapter runs in its own thread."""
+    """Search every configured site in parallel with bounded concurrency."""
     sites = all_sites(adult=adult)
-    results = await asyncio.gather(
-        *(asyncio.to_thread(s.search, query) for s in sites),
-        return_exceptions=True,
-    )
+    gate = asyncio.Semaphore(SEARCH_LANES)
+
+    async def one(site: Site):
+        async with gate:
+            return await asyncio.to_thread(site.search, query)
+
+    results = await asyncio.gather(*(one(s) for s in sites), return_exceptions=True)
     out, seen = [], set()
     for part in results:
         if isinstance(part, Exception):
