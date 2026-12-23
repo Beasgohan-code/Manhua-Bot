@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from .. import anime, db, mode, ui
+from .. import anime, anime_watch, db, mode, ui
 from ..router import OWNER, Gone, button, command
 from ..text import cut, digest, esc
 
@@ -130,9 +130,12 @@ async def open_series(bot, query, key, page="1"):
         ("Source", esc(source)),
         ("Download", "video via yt-dlp"),
     ]) + ui.note("Tap an episode to download and send it here.")
+    following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
-        [ui.btn(f"Download all ({len(episodes)})", f"aq:{key}", "📥", "green")],
+        [ui.btn(f"Download all ({len(episodes)})", f"aq:{key}", "📥", "green"),
+         ui.btn("Auto upload: on" if following else "Auto upload", f"af:{key}", "🔔",
+                "green" if following else None)],
         [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
 
 
@@ -239,3 +242,69 @@ async def download_all(bot, query, key, _ep, quality="720"):
             ("Title", esc(cut(data["title"], 70))), ("Sent", done),
             ("Failed", failed or None), ("Quality", esc(quality)),
         ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+
+
+@command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following")
+async def anime_subs(bot, target, *_):
+    uid = target.from_user.id
+    rows = await anime_watch.user_tracks(uid)
+    if not rows:
+        return await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
+            "Nothing yet. Open an anime and tap <b>Auto upload</b> — I will send every new episode here."),
+            ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+    lines = [(esc(cut(r["title"], 45)), f"{esc(r.get('quality') or '720')}p · up to E{r.get('last', 0):g}")
+             for r in rows[:25]]
+    buttons = [ui.btn(f"Stop {cut(r['title'], 28)}", f"auf:{r['id']}", "⏹", "red") for r in rows[:12]]
+    await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
+        f"<b>{len(rows)}</b> anime followed. New episodes download and upload automatically."),
+        ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("af")
+async def auto_upload_quality(bot, query, key):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    buttons = [ui.btn(label, f"afq:{key}:{q}") for q, label in QUALITIES]
+    await ui.show(bot, query, ui.head(f"🔔 Auto upload — {esc(cut(data['title'], 70))}") + ui.note(
+        "Pick the quality. I will check for new episodes and send them here automatically."),
+        ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:1", "🔙")]))
+
+
+@button("afq")
+async def auto_upload_follow(bot, query, key, quality="720"):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    uid = query.from_user.id
+    row = await anime_watch.follow(uid, uid, data["id"], data["title"], quality)
+    await ui.toast(query, f"Auto upload on ({quality}p)", True)
+    await ui.send(bot, uid, ui.head("🔔 Auto upload on") + ui.kv([
+        ("Anime", esc(cut(row["title"], 80))),
+        ("Quality", f"{esc(quality)}p"),
+        ("Source", esc(data.get("source") or "Anime")),
+    ]) + ui.note("New episodes will download and upload here automatically."),
+        ui.kb([ui.btn("My anime", "animesubs", "🔔"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("auf")
+async def auto_upload_stop(bot, query, track_id):
+    ok = await anime_watch.unfollow(query.from_user.id, track_id)
+    await ui.toast(query, "Auto upload stopped" if ok else "Already stopped", True)
+    await anime_subs(bot, query)
+
+
+@command("animenews", about="Admin: channel for auto anime uploads", level=OWNER, section="Owner")
+async def anime_news(bot, message, arg):
+    arg = (arg or "").strip()
+    if not arg:
+        target = await anime_watch.news_target()
+        return await ui.send(bot, message.chat.id, ui.head("📢 Anime news channel") + ui.kv([
+            ("Channel", f"<code>{target}</code>" if target else "not set")]) + ui.note(
+            "Use <code>/animenews @channel</code> or <code>/animenews off</code>."))
+    if arg.lower() in ("off", "none", "-"):
+        await anime_watch.set_news(None)
+        return await ui.send(bot, message.chat.id, ui.note("📢 Anime news channel cleared."))
+    ref = config.chat_ref(arg)
+    await anime_watch.set_news(str(ref) if ref else None)
+    await ui.send(bot, message.chat.id, ui.note(f"📢 New anime episodes will also be posted to <code>{ref}</code>."))
