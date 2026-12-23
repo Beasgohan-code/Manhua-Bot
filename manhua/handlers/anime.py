@@ -370,16 +370,16 @@ async def anime_sources(bot, message, _):
     mine = {k for k in (choice.get("anime_sites") or []) if isinstance(k, str)}
     from .. import anime_sites
     rows = anime.sources(adult=adult)
-    healthy, down = anime_sites.health_summary()
+    good, shaky, down = anime_sites.health_counts()
     lines = []
     for key, name, is_adult in rows:
         site = anime_sites.SITES.get(key)
-        status = "🔴" if site is not None and anime_sites.is_down(site.key) else "✅"
+        status = anime_sites.health_dot(site.key) if site is not None else "✅"
         star = "⭐ " if key in mine else ""
         lines.append((f"{star}{status} {esc(name)}", "🔞 18+" if is_adult else "Anime"))
     text = ui.head("🎬 Anime sources") + ui.note(
         f"I search <b>{len(rows)}</b> sources at once. "
-        f"✅ {healthy} healthy · 🔴 {down} cooling down."
+        f"✅ {good} healthy" + (f" · 🟡 {shaky} shaky" if shaky else "") + f" · 🔴 {down} down."
         + (f" ⭐ <b>{len(mine)}</b> in your sources." if mine else "")
         + ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines[:80])
     if len(lines) > 80:
@@ -473,19 +473,21 @@ async def anime_site_picker(bot, target, page="1", lang="all"):
         sites = [s for s in sites if not s.adult]
     elif lang == "adult":
         sites = [s for s in sites if s.adult]
-    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.key not in mine, s.name.lower()))
+    sites.sort(key=lambda s: (anime_sites.health_rank(s.key), s.key not in mine, s.name.lower()))
     per_page = 21
     pages = max(1, -(-len(sites) // per_page))
     place = max(1, min(int(page or 1), pages))
     part = sites[(place - 1) * per_page:place * per_page]
     buttons = []
     for site in part:
-        dot = "🔴 " if anime_sites.is_down(site.key) else "✅ "
+        dot = anime_sites.health_dot(site.key) + " "
         mark = "📌 " if site.key == last_key else "⭐ " if site.key in mine else ""
         buttons.append(ui.btn(dot + mark + cut(site.name, 24), f"ass:{site.key}"))
-    healthy, down = anime_sites.health_summary()
+    good, shaky, down = anime_sites.health_counts()
     text = ui.head("🌐 Search one anime site") + ui.note(
-        f"<b>{len(sites)}</b> sites · ✅ {healthy} healthy · 🔴 {down} cooling down."
+        f"<b>{len(sites)}</b> sites · ✅ {good} healthy"
+        + (f" · 🟡 {shaky} shaky" if shaky else "")
+        + f" · 🔴 {down} down."
         + (f" ⭐ {len(mine)} in your sources." if mine else "")
         + " Tap a site to search only that site, then pick what to download.")
     search_label = f"🔍 My sources ({len(mine)})" if scope == "mine" and mine else "🔍 Search anime"
@@ -504,7 +506,7 @@ def _anime_tab_sites(tab: str):
         sites = [s for s in sites if not s.adult]
     elif tab == "adult":
         sites = [s for s in sites if s.adult]
-    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.name.lower()))
+    sites.sort(key=lambda s: (anime_sites.health_rank(s.key), s.name.lower()))
     return sites
 
 
@@ -532,7 +534,7 @@ async def my_sources_page(bot, target, page="1", tab="all"):
     buttons = []
     for site in part:
         mark = "⭐" if site.key in mine else "⬜"
-        dot = "🔴" if anime_sites.is_down(site.key) else "✅"
+        dot = anime_sites.health_dot(site.key)
         buttons.append(ui.btn(f"{mark} {dot} {cut(site.name, 22)}", f"asm:{site.key}:{place}:{tab}"))
     tabs = [("all", "🌐 All"), ("sfw", "🎬 Anime"), ("adult", "🔞 18+")]
     text = ui.head("🎛 My anime sources") + ui.note(
@@ -585,7 +587,8 @@ async def _prompt_site_title(bot, target, site) -> None:
     """Ask for a title to search on one specific site."""
     from .. import anime_sites
     from ..router import ask
-    status = "🔴 not answering lately" if anime_sites.is_down(site.key) else "✅ healthy"
+    status = {"good": "✅ healthy", "shaky": "🟡 shaky — failed once recently",
+              "down": "🔴 not answering lately"}[anime_sites.health_state(site.key)]
 
     async def answer(bot, message):
         if not message.text:
@@ -740,11 +743,13 @@ async def open_series(bot, query, key, page="1"):
         facts.append(("Censored", "🔒 Yes" if info["censored"] else "🔓 Uncensored"))
     if info.get("genres"):
         facts.append(("Genres", esc(", ".join(str(g) for g in info["genres"][:6]))))
-    facts.append(("Download", "multi-engine · yt-dlp / aria2 / ffmpeg"))
+    facts.append(("Download", "multi-engine · native HLS / yt-dlp / aria2 / ffmpeg"))
     text = ui.head(f"🎬 {esc(cut(title, 90))}") + ui.kv(facts)
     if info.get("description"):
         text += ui.details("📝 Synopsis", f"<p>{esc(cut(str(info['description']), 1400))}</p>", opened=False)
     text += ui.note("Tap an episode to pick quality & download, or use the buttons below.")
+    other_key = "a" + digest(f"other:{data['id']}", 10)
+    await db.put_refs({other_key: {"id": data["id"], "title": title}})
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
     picture = info.get("cover") if info.get("cover", "").startswith("http") else None
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
@@ -755,7 +760,7 @@ async def open_series(bot, query, key, page="1"):
          ui.btn(f"⏮ First · E{first['num']}", f"ae:{key}:{first['num']}")],
         [ui.btn("🔔 Auto upload: on" if following else "🔔 Auto upload", f"af:{key}",
                 "green" if following else None),
-         ui.btn("🌐 Other sites", "anime", "🔍")],
+         ui.btn("🌐 Other sites", f"ao:{other_key}", "🔍")],
         [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]), picture)
 
 
@@ -866,17 +871,37 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         state["finished"] = True
         watcher.cancel()
         caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
-        await anime.send_episode(bot, uid, path, caption)
+        try:
+            await anime.send_episode(bot, uid, path, caption)
+        except Exception as send_exc:
+            # downloaded fine, but the upload died — keep the file and offer a
+            # one-tap resend instead of forcing a whole new download
+            log.info("anime episode %s %s upload failed: %r", data.get("id"), ep, send_exc)
+            upload_key = "up" + digest(f"{data['id']}|{ep}|{path}", 10)
+            try:
+                await db.put_refs({upload_key: {"path": str(path), "caption": caption,
+                                                "title": title, "ep": str(ep), "key": key}})
+            except Exception:
+                pass
+            if status:
+                await ui.edit(bot, status,
+                              ui.head("📤 Downloaded — upload failed") + ui.note(
+                                  "The episode downloaded fine, but sending it to Telegram failed. "
+                                  "Tap <b>Resend</b> to retry the upload — no re-download needed."),
+                              ui.kb([ui.btn("📤 Resend", f"aup:{upload_key}", "🔄", "blue")],
+                                    [ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
+                                     ui.btn("Home", "home", "🏠")]))
+            return
+        try:
+            size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
+        except Exception:
+            size_text = "—"
         anime.cleanup(path)
         if status:
-            try:
-                size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
-            except Exception:
-                size_text = "—"
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
                 ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))), ("Quality", esc(quality)),
                 ("File", esc(size_text)),
-                ("Engine", esc(str((state.get("p") or {}).get("engine") or "yt-dlp"))),
+                ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
             ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
         state["finished"] = True
@@ -887,10 +912,44 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             if "no playable" in message:
                 message = ("No source could give me a downloadable stream for this episode. "
                            "The same anime usually works from another site — go back and try a different one.")
+            other_key = "a" + digest(f"other:{data['id']}", 10)
+            try:
+                await db.put_refs({other_key: {"id": data["id"], "title": title}})
+                other_data = f"ao:{other_key}"
+            except Exception:
+                other_data = "anime"
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(message)),
                           ui.kb([ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
-                                 ui.btn("🌐 Other sites", "anime", "🔍")],
+                                 ui.btn("🌐 Other sites", other_data, "🔍")],
                                 [ui.btn("Home", "home", "🏠")]))
+
+
+@button("ao")
+async def anime_other_sites(bot, query, okey):
+    """Same anime, other sites: search this title across every source."""
+    ref = await db.ref(okey)
+    if not ref or not ref.get("title"):
+        raise Gone("Search again to find this anime on other sites.")
+    await run_search(bot, query, ref["title"])
+
+
+@button("aup")
+async def anime_resend_upload(bot, query, upload_key):
+    """Re-send a downloaded episode whose first upload to Telegram failed."""
+    from pathlib import Path
+    ref = await db.ref(upload_key)
+    path = Path(ref.get("path") or "") if ref else None
+    if not ref or path is None or not path.exists():
+        raise Gone("That downloaded file has expired — download the episode again.")
+    try:
+        await anime.send_episode(bot, query.from_user.id, path, ref.get("caption") or "🎬")
+    except Exception as exc:
+        log.info("anime resend failed: %r", exc)
+        raise Gone("Upload failed again — tap Resend once more in a minute.") from None
+    anime.cleanup(path)
+    await ui.toast(query, "Episode sent ✅", True)
+    if ref.get("key"):
+        return await open_series(bot, query, ref["key"], "1")
 
 
 @button("aq")

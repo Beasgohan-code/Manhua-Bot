@@ -4283,3 +4283,102 @@ def test_aria2_engine_detected_via_aria2c_binary(monkeypatch):
 
     monkeypatch.setattr(engines.shutil, "which", lambda name: None)
     assert engines.installed("aria2") is False
+
+
+def test_anime_health_states_and_picker_dot(tmp_path):
+    from manhua import anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        try:
+            assert anime_sites.health_state("9anime") == "good"
+            anime_sites.mark_bad("9anime")
+            assert anime_sites.health_state("9anime") == "shaky"
+            assert anime_sites.health_dot("9anime") == "🟡"
+            assert anime_sites.health_rank("9anime") == 1
+            anime_sites.mark_bad("9anime")
+            assert anime_sites.health_state("9anime") == "down"
+            assert anime_sites.health_dot("9anime") == "🔴"
+            anime_sites.mark_good("9anime")
+            assert anime_sites.health_state("9anime") == "good"
+            assert sum(anime_sites.health_counts()) == len(anime_sites.SITES)
+
+            anime_sites.mark_bad("9anime")  # one strike -> shaky in the picker
+            bot = FakeBot()
+            await db.seen(UID, "Test", "testuser")
+            await router.on_button(bot, query("as"))
+            # shaky sites sort after healthy ones, so page through the picker
+            found = False
+            for pg in range(1, 9):
+                if any(text.startswith("🟡") and "9anime" in text
+                       for text in _button_labels(bot, "ass:")):
+                    found = True
+                    break
+                await router.on_button(bot, query(f"as:{pg + 1}:all"))
+            assert found
+        finally:
+            anime_sites._fails.clear()
+            anime_sites._down_at.clear()
+
+    run(tmp_path, body)
+
+
+def test_send_episode_retries_transient_failure(tmp_path, monkeypatch):
+    import asyncio as _a
+
+    from manhua import anime, engines
+
+    monkeypatch.setattr(engines, "extract_thumbnail", lambda p: None)
+    video = tmp_path / "ep.mp4"
+    video.write_bytes(b"x" * 3000)
+
+    class FlakyBot:
+        def __init__(self):
+            self.calls = 0
+
+        async def send_video(self, chat, path, **kw):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("network reset")
+
+    class DeadBot:
+        async def send_video(self, chat, path, **kw):
+            raise RuntimeError("always down")
+
+    async def body():
+        bot = FlakyBot()
+        await anime.send_episode(bot, 123, video, "cap")
+        assert bot.calls == 2
+        try:
+            await anime.send_episode(DeadBot(), 123, video, "cap")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("persistent upload failure must propagate")
+
+    _a.run(body())
+
+
+def test_anime_other_sites_button_searches_same_title(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        okey = "a" + "0" * 10
+        await db.put_refs({okey: {"id": "9anime:https://x/naruto", "title": "Naruto"}})
+        captured = {}
+
+        async def fake_search(q, adult=False, progress=None, on_found=None, **kw):
+            captured["q"] = q
+            return [{"id": "nosub:https://x/n", "title": "Naruto", "url": "",
+                     "cover": "", "source": "AnimeNoSub"}]
+
+        monkeypatch.setattr(anime, "search", fake_search)
+        await router.on_button(bot, query(f"ao:{okey}"))
+        assert captured.get("q") == "Naruto"
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Naruto" in shown
+
+    run(tmp_path, body)

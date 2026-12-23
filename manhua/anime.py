@@ -1006,7 +1006,12 @@ async def download_episode(sid: str, ep: str, quality: str = "720", title: str =
 
 
 async def send_episode(bot, chat, path, caption) -> None:
-    """Send a downloaded episode as a streaming video with a generated thumbnail."""
+    """Send a downloaded episode as a streaming video with a generated thumbnail.
+
+    Transient upload failures (network resets, expired file references) get
+    one retry after a short pause; a TypeError means the client has no
+    thumbnail support, so retry once without it. The last error propagates.
+    """
     from . import engines as engine_registry
 
     thumb = await asyncio.to_thread(engine_registry.extract_thumbnail, Path(path))
@@ -1017,11 +1022,20 @@ async def send_episode(bot, chat, path, caption) -> None:
     kwargs: dict[str, Any] = {"caption": caption, "supports_streaming": True}
     if thumb:
         kwargs["thumb"] = str(thumb)
-    try:
-        await sender(chat, str(path), **kwargs)
-    except TypeError:
-        kwargs.pop("thumb", None)  # older clients without thumbnail support
-        await sender(chat, str(path), **kwargs)
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            await sender(chat, str(path), **kwargs)
+            return
+        except TypeError:
+            kwargs.pop("thumb", None)  # older clients without thumbnail support
+            await sender(chat, str(path), **kwargs)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                await asyncio.sleep(2)
+    raise last_exc
 
 
 def sources(adult: bool = False) -> list[tuple[str, str, bool]]:

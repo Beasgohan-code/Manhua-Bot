@@ -1718,6 +1718,40 @@ def is_down(key: str) -> bool:
     return _fails.get(key, 0) >= 2 and time.time() - _down_at.get(key, 0) < HEALTH_COOLDOWN
 
 
+def health_state(key: str) -> str:
+    """One site's current health: good | shaky (failed once recently) | down (cooling down)."""
+    if is_down(key):
+        return "down"
+    return "shaky" if _fails.get(key, 0) >= 1 else "good"
+
+
+_HEALTH_RANK = {"good": 0, "shaky": 1, "down": 2}
+_HEALTH_DOT = {"good": "✅", "shaky": "🟡", "down": "🔴"}
+
+
+def health_rank(key: str) -> int:
+    """Sort rank for pickers: good sites first, then shaky, then down."""
+    return _HEALTH_RANK[health_state(key)]
+
+
+def health_dot(key: str) -> str:
+    return _HEALTH_DOT[health_state(key)]
+
+
+def health_counts() -> tuple[int, int, int]:
+    """(good, shaky, down) site counts for health displays."""
+    good = shaky = down = 0
+    for key in SITES:
+        state = health_state(key)
+        if state == "down":
+            down += 1
+        elif state == "shaky":
+            shaky += 1
+        else:
+            good += 1
+    return good, shaky, down
+
+
 def health_summary() -> tuple[int, int]:
     """(healthy, down) counts for the source health page."""
     total = len(SITES)
