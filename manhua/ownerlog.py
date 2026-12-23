@@ -60,6 +60,12 @@ async def report(bot, title: str) -> str:
         rows.append(("⚠️ Site failures", f"{len(fails)}: {', '.join(sorted(fails)[:6])}"))
     else:
         rows.append(("⚠️ Site failures", "none recorded"))
+    try:
+        from . import anime, anime_watch, mode
+        rows.append(("🎬 Anime", f"{len(anime.sources(adult=True))} sources · {len(await anime_watch.tracks())} auto"))
+        rows.append(("🔀 Mode", mode.label()))
+    except Exception:
+        pass
     rows.append(("🔄 Running now", f"{len(jobs.running)} job(s)"))
     if config.PORT:
         rows.append(("🔋 Keep-alive port", str(config.PORT)))
