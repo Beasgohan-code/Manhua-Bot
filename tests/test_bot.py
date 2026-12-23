@@ -3241,3 +3241,81 @@ def test_open_series_switches_source_when_episodes_hidden(tmp_path, monkeypatch)
         assert any(d.startswith("ae:") for d in bot.buttons(UID))
 
     run(tmp_path, body)
+
+
+def test_anime_site_wise_search_and_health_persistence(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        monkeypatch.setattr(anime_sites.SITES["9anime"], "search",
+                            lambda q: [{"id": "9anime:https://9/x", "title": "Solo Leveling", "url": "", "cover": "", "source": "9anime"}])
+        monkeypatch.setattr(anime_sites.SITES["nosub"], "search", lambda q: [])
+        rows = await anime.search_site("9anime", "solo")
+        assert rows and rows[0]["source"] == "9anime"
+        # health is persisted to db
+        saved = db.get("anime_health")
+        assert "9anime" not in (saved or {})  # good site cleared
+        await anime.search_site("nosub", "solo")
+        await anime.search_site("nosub", "solo")
+        assert anime_sites.is_down("nosub") is True
+        await anime.save_health()
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        await anime.load_health()
+        assert anime_sites.is_down("nosub") is True
+
+    run(tmp_path, body)
+
+
+def test_anime_site_picker_and_site_command(tmp_path, monkeypatch):
+    from manhua import anime, anime_sites
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_button(bot, query("as"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "Search one anime site" in shown
+        datas = bot.buttons(UID)
+        assert any(d.startswith("ass:") for d in datas)
+        # pick a site -> prompt -> search only that site
+        await router.on_button(bot, query("ass:9anime"))
+        assert "Send the anime title" in (bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID))
+
+        async def fake_site(key, query, adult=False):
+            return [{"id": "9anime:https://9/x", "title": "Solo Leveling", "url": "", "cover": "", "source": "9anime"}]
+
+        monkeypatch.setattr(anime, "search_site", fake_site)
+        await router.on_message(bot, message("/animesite 9anime solo leveling"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "9anime" in shown and "Found <b>1</b> anime" in shown
+        assert any(d.startswith("a:") for d in bot.buttons(UID))
+        assert any(d.startswith("ass:9anime") for d in bot.buttons(UID))
+
+    run(tmp_path, body)
+
+
+def test_anime_quality_probe_cache(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def body():
+        anime._quality_cache.clear()
+        calls = []
+
+        async def fake_sources(sid, ep):
+            calls.append((sid, ep))
+            return ["https://cdn.x/v.mp4"]
+
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        monkeypatch.setattr(anime, "_blocking_probe", lambda url, headers: [1080, 720])
+        first = await anime.probe_qualities("9anime:x", "1")
+        second = await anime.probe_qualities("9anime:x", "1")
+        assert first == [1080, 720] and second == [1080, 720]
+        assert len(calls) == 1  # cached on second call
+
+    run(tmp_path, body)
