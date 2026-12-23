@@ -107,6 +107,74 @@ def _streams_from_html(html: str, page_url: str = "") -> list[str]:
     return out
 
 
+def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
+    """Common metadata for an anime/series page: description, genres, rating, year, status."""
+    meta: dict[str, Any] = {}
+    desc = ""
+    for sel in ('meta[property="og:description"]', 'meta[name="description"]'):
+        node = soup.select_one(sel)
+        if node and node.get("content"):
+            desc = _clean(node.get("content"))
+            break
+    if not desc:
+        node = soup.select_one(".description, .synopsis, .summary__content, .desc, .entry-content, .synopsis-content")
+        if node:
+            desc = _clean(node.get_text())[:600]
+    if desc:
+        meta["description"] = desc[:600]
+    genres = []
+    for node in soup.select(".genres a, .genres-content a, .mgen a, a[href*='/genre/'], .gnr a"):
+        g = _clean(node.get_text())
+        if g and g.lower() not in {x.lower() for x in genres} and len(g) < 30:
+            genres.append(g)
+        if len(genres) >= 10:
+            break
+    if genres:
+        meta["genres"] = genres
+    # JSON-LD gives rating/year/description reliably on many sites
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(script.string or "{}")
+        except ValueError:
+            continue
+        items = data if isinstance(data, list) else [data]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("aggregateRating"):
+                try:
+                    meta["rating"] = round(float(item["aggregateRating"].get("ratingValue")), 1)
+                except (TypeError, ValueError):
+                    pass
+            if item.get("datePublished") and not meta.get("year"):
+                meta["year"] = str(item["datePublished"])[:4]
+            if item.get("description") and not meta.get("description"):
+                meta["description"] = _clean(item["description"])[:600]
+    if not meta.get("rating"):
+        node = soup.select_one(".rating, .score, .rating-value, [itemprop='ratingValue']")
+        if node:
+            m = re.search(r"(\d+(?:\.\d+)?)", node.get_text() or node.get("content") or "")
+            if m:
+                meta["rating"] = float(m.group(1))
+    if not meta.get("year"):
+        m = re.search(r"(?:19|20)\d{2}", soup.get_text(" ", strip=True)[:4000])
+        if m:
+            meta["year"] = m.group(0)
+    status_node = soup.select_one(".status, .anime-status")
+    if status_node:
+        meta["status"] = _clean(status_node.get_text())[:30]
+    text = soup.get_text(" ", strip=True)
+    views = re.search(r"([\d,.]+)\s*(?:views|Views)", text)
+    if views:
+        meta["views"] = views.group(1).rstrip(".,")
+    low = text.lower()
+    if "uncensored" in low:
+        meta["censored"] = False
+    elif "censored" in low:
+        meta["censored"] = True
+    return meta
+
+
 @dataclass
 class Site:
     key: str
@@ -176,7 +244,9 @@ def _wp_anime_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
-    return {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info = {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info.update(_page_meta(soup))
+    return info
 
 
 def _wp_anime_sources(prefix: str, ep_url: str) -> list[str]:
@@ -237,8 +307,15 @@ def _ah_series(url: str) -> dict[str, Any] | None:
                          "url": "https://animeheaven.me/gate.php", "hash": hash_})
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
+        # Newer AnimeHeaven layouts hide episode hashes behind JS; return no episodes so the
+        # caller can pick another source that actually exposes them.
+        m = re.search(r"maxep\s*=\s*(\d+)", r.text)
+        if m and int(m.group(1)) > 1:
+            return {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": [], ** _page_meta(soup)}
         episodes = [{"num": "1", "title": title, "url": url}]
-    return {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": episodes}
+    info = {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": episodes}
+    info.update(_page_meta(soup))
+    return info
 
 
 def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
@@ -304,7 +381,17 @@ def _hanime_series(slug: str) -> dict[str, Any] | None:
                              "url": f"https://hanime.tv/videos/hentai/{fslug}"})
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": f"https://hanime.tv/videos/hentai/{slug}"}]
-    return {"id": f"hanime:{slug}", "title": title, "cover": cover, "episodes": episodes}
+    info = {"id": f"hanime:{slug}", "title": title, "cover": cover, "episodes": episodes}
+    if hv.get("description"):
+        info["description"] = _clean(str(hv.get("description")))[:600]
+    tags = hv.get("hentai_tags") or []
+    if tags:
+        info["genres"] = [str(t.get("text") or t) for t in tags if isinstance(t, dict)][:10]
+    if hv.get("released_at"):
+        info["year"] = str(hv["released_at"])[:4]
+    if hv.get("likes"):
+        info["rating"] = round(min(10.0, float(hv["likes"]) / 100), 1)
+    return info
 
 
 # ------------------------------------------------------------------ HentaiCity (customsearch → mp4/m3u8)
@@ -349,8 +436,10 @@ def _hcity_series(url: str) -> dict[str, Any] | None:
     soup = _soup(r.text)
     node = soup.select_one("h1")
     title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1]
-    return {"id": f"hcity:{url}", "title": title, "cover": "", "episodes": [
+    info = {"id": f"hcity:{url}", "title": title, "cover": "", "episodes": [
         {"num": "1", "title": title, "url": url}]}
+    info.update(_page_meta(soup))
+    return info
 
 
 # ------------------------------------------------------------------ HentaiGasm (direct mp4)
@@ -949,7 +1038,9 @@ def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
-    return {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info = {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info.update(_page_meta(soup))
+    return info
 
 
 def _generic_sources(ep_url: str) -> list[str]:
