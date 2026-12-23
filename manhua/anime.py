@@ -700,3 +700,44 @@ def sources(adult: bool = False) -> list[tuple[str, str, bool]]:
     rows.append(("hanime", "HAnime.tv", True))
     rows += [(sf, name, True) for sf, name, _, _ in ADULT_TUBES]
     return [row for row in rows if adult or not row[2]]
+
+
+def cleanup(path: Path | str | None) -> None:
+    """Delete a downloaded episode file and its empty folder after sending."""
+    if not path:
+        return
+    try:
+        target = Path(path)
+        if target.exists():
+            target.unlink()
+        folder = target.parent
+        root = config.DATA_DIR / "anime"
+        try:
+            if folder.exists() and folder != root and root in folder.parents:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def cleanup_old(max_age_hours: float = 12.0) -> int:
+    """Remove leftover episode files from earlier crashes/restarts."""
+    import time as _time
+
+    root = config.DATA_DIR / "anime"
+    removed = 0
+    try:
+        if not root.exists():
+            return 0
+        cutoff = _time.time() - max_age_hours * 3600
+        for folder in root.iterdir():
+            try:
+                if folder.is_dir() and folder.stat().st_mtime < cutoff:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return removed
