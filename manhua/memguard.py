@@ -96,6 +96,11 @@ async def _tell(bot, text: str) -> None:
 def _restart() -> None:
     """Exit now; the host restarts the bot and queued jobs come back from the database."""
     log.warning("memory watchdog: restarting before the limit")
+    try:  # leave a marker so the crash-loop guard knows which job was running
+        from . import jobs
+        jobs.record_crash_now()
+    except Exception:
+        pass
     os._exit(70)
 
 
