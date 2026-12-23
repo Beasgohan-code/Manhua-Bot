@@ -155,9 +155,9 @@ def clamp_search(limit_mb: int, lanes: int) -> int:
     if limit_mb <= 256:
         return max(1, min(lanes, 8))
     if limit_mb <= 512:
-        return max(1, min(lanes, 24))
+        return max(1, min(lanes, 16))
     if limit_mb <= 1024:
-        return max(1, min(lanes, 40))
+        return max(1, min(lanes, 32))
     return lanes
 
 
@@ -166,7 +166,7 @@ def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
     if limit_mb <= 256:
         return max(4, min(threads, 12))
     if limit_mb <= 512:
-        return max(8, min(threads, 24))
+        return max(8, min(threads, 20))
     if limit_mb <= 1024:
         return max(8, min(threads, 40))
     return threads
