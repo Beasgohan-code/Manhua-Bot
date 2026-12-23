@@ -36,11 +36,17 @@ RUN (url=$(curl -fsSL https://api.github.com/repos/iawia002/lux/releases/latest 
         && { [ -n "$bin" ] || bin=$(find /tmp/nm3u8 -name 'N_m3u8DL-RE*' -type f | head -n1); } \
         && install -m755 "$bin" /usr/local/bin/N_m3u8DL-RE \
         && test -x /usr/local/bin/N_m3u8DL-RE; fi) || echo "WARN: N_m3u8DL-RE install failed, continuing without it"; \
+    for b in ffmpeg aria2c wget2 wget curl axel lux N_m3u8DL-RE; do \
+        command -v "$b" >/dev/null 2>&1 && echo "engine present: $b" || echo "engine MISSING: $b"; \
+    done; \
     rm -rf /tmp/lux.tar.gz /tmp/nm3u8.tar.gz /tmp/nm3u8
 
 # Dependencies first, so code changes do not reinstall everything.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# The pip-installed engines must import, or /animeengines would show them missing.
+RUN python -c "import yt_dlp, streamlink, you_get, gallery_dl; print('python engines present: yt-dlp, streamlink, you-get, gallery-dl')" \
+    || echo "WARN: a python download engine is missing or broken"
 
 COPY . .
 # Pre-compiled bytecode: the first import in the container does not pay for parsing.

@@ -5096,3 +5096,18 @@ def test_nm3u8dl_runner_passes_headers(tmp_path, monkeypatch):
     assert "--save-dir" in cmd and "--save-name" in cmd and "--auto-select" in cmd
     assert cmd[cmd.index("-H") + 1] == "Referer: https://site.example/watch"
     assert "Cookie: a=b" in cmd
+
+
+def test_image_installs_every_advertised_engine():
+    root = Path(__file__).resolve().parent.parent
+    req = (root / "requirements.txt").read_text().lower()
+    pkgs = {line.split("#")[0].strip().lower() for line in req.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")}
+    assert {"yt-dlp", "streamlink", "you-get", "gallery-dl"} <= pkgs
+
+    docker = (root / "Dockerfile").read_text()
+    # asset patterns verified against the live GitHub releases API (v0.6.0-beta / lux v0.24.1)
+    assert "Linux_x86_64" in docker and "linux-x64" in docker
+    assert "linux_amd64" not in docker                 # the old lux pattern matched nothing
+    assert r'linux-x64[^"]*\.zip' not in docker       # the old N_m3u8DL-RE pattern matched nothing
+    assert "WARN" in docker and "engine MISSING" in docker  # failures stay loud
