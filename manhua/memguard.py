@@ -60,7 +60,7 @@ def assess(rss: float, limit: float) -> str:
     return "ok"
 
 
-def _trim() -> None:
+def trim() -> None:
     """Drop Python's cached objects and give free pages back to the OS."""
     try:
         gc.collect()
@@ -69,6 +69,10 @@ def _trim() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except Exception:
         pass
+
+
+def _trim() -> None:
+    trim()
 
 
 async def room() -> None:
