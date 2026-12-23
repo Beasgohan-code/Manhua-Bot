@@ -1326,17 +1326,21 @@ def health_summary() -> tuple[int, int]:
     return total - down, down
 
 
-async def search_all(query: str, adult: bool = False, progress=None) -> list[dict[str, Any]]:
-    """Search every configured site in parallel with bounded concurrency.
+PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "animex",
+            "anidream", "animetake", "aniv", "anikototv", "animesugecz", "hianimero", "hanime"]
 
-    Sites that failed twice recently are skipped for a while (health cooldown),
-    so repeated searches stay fast. ``progress(done, total)`` is awaited as
-    each site finishes, for live search updates.
+
+async def search_all(query: str, adult: bool = False, progress=None,
+                     deadline: float = 12.0) -> list[dict[str, Any]]:
+    """Search every configured site in parallel and return partial results in time.
+
+    Sites that failed twice recently are skipped for a while (health cooldown).
+    Each site has its own timeout and the whole search has a deadline, so slow or
+    dead sites never block the results that are already available.
     """
     sites = all_sites(adult=adult)
-    active = [s for s in sites if not is_down(s.key)]
-    if not active:
-        active = sites  # everything was marked down: try all again
+    active = [s for s in sites if not is_down(s.key)] or sites
+    active.sort(key=lambda s: PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY))
     gate = asyncio.Semaphore(SEARCH_LANES)
     out, seen = [], set()
     done = 0
@@ -1345,7 +1349,7 @@ async def search_all(query: str, adult: bool = False, progress=None) -> list[dic
         nonlocal done
         async with gate:
             try:
-                rows = await asyncio.to_thread(site.search, query)
+                rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=8.0)
             except Exception:
                 mark_bad(site.key)
                 rows = []
@@ -1364,16 +1368,35 @@ async def search_all(query: str, adult: bool = False, progress=None) -> list[dic
                     pass
             return rows
 
-    results = await asyncio.gather(*(one(s) for s in active), return_exceptions=True)
-    for part in results:
-        if isinstance(part, Exception):
-            continue
-        for item in part:
-            key = (item["title"].lower(), item["source"])
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(item)
+    tasks = [asyncio.create_task(one(s)) for s in active]
+    loop = asyncio.get_running_loop()
+    end_at = loop.time() + deadline
+    try:
+        pending = set(tasks)
+        while pending:
+            left = end_at - loop.time()
+            if left <= 0:
+                break
+            finished, pending = await asyncio.wait(pending, timeout=left,
+                                                   return_when=asyncio.FIRST_COMPLETED)
+            if not finished:
+                break
+            for task in finished:
+                try:
+                    rows = task.result()
+                except Exception:
+                    continue
+                for item in rows or []:
+                    key = (item["title"].lower(), item["source"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append(item)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     return out[:60]
 
 
