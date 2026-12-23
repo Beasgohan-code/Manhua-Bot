@@ -95,6 +95,19 @@ async def _run(bot) -> None:
 
     restored = await jobs.start(bot)
     watch.start()
+    try:
+        import keep_alive
+
+        keep_alive.set_selftest({
+            "sites_loaded": len(engine.SITES),
+            "engines_loaded": engine.engine_count(),
+            "db_ready": True,
+            "restored_jobs": restored,
+            "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        keep_alive.set_ready(True)
+    except Exception:
+        log.debug("keep-alive ready hook failed", exc_info=True)
     log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
              engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
     await ownerlog.startup(bot, restored)
@@ -119,10 +132,26 @@ async def _run(bot) -> None:
 
     guardian = asyncio.create_task(ownerlog.watchdog(bot))
     guard = asyncio.create_task(memguard.watch(bot))
+    async def _beat() -> None:
+        try:
+            import keep_alive
+            while True:
+                keep_alive.beat({"database": True})
+                await asyncio.sleep(15)
+        except Exception:
+            log.debug("keep-alive beat failed", exc_info=True)
+    beating = asyncio.create_task(_beat())
     await idle()
+    beating.cancel()
     guardian.cancel()
     guard.cancel()
     log.info("shutting down…")
+    try:
+        import keep_alive
+
+        keep_alive.set_ready(False)
+    except Exception:
+        pass
     await ownerlog.offline(bot, "shutdown")
     try:
         await watch.stop()
