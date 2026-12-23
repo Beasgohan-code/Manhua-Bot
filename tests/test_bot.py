@@ -3115,7 +3115,9 @@ def test_anime_search_streams_partial_results_and_never_discards_them(tmp_path, 
             if progress:
                 await progress(2, 10)
             if on_found:
-                await on_found([{"id": "9anime:x", "title": "One Piece", "url": "", "cover": "", "source": "9anime"}], 1)
+                res = on_found([{"id": "9anime:x", "title": "One Piece", "url": "", "cover": "", "source": "9anime"}], 1)
+                if hasattr(res, "__await__"):
+                    await res
             return [{"id": "9anime:x", "title": "One Piece", "url": "", "cover": "", "source": "9anime"}]
 
         async def slow_extra(query):
