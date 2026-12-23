@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 import time
 
@@ -13,6 +14,8 @@ from wzgram.types import (
     InputTextMessageContent,
     LinkPreviewOptions,
 )
+
+import config
 
 from .. import db, engine, jobs, prefs, ui, watch
 from ..engine import SITES, Chapter, Manga, SourceError
@@ -50,7 +53,60 @@ async def find(bot, target, *_):
             return False
         await on_text(bot, message, message.text.strip())
 
-    await ask(bot, target, ui.head("🔍 Search") + ui.note("Send the title of a manga, or a link to it."), answer)
+    await ask(bot, target, ui.head("🔍 Search") + ui.note(
+        "Send the title of a manga, or a link to it. I check every source at once."), answer,
+        extra=[[ui.btn("Recent searches", "recent", "🕘"), ui.btn("Surprise me", "lucky", "🎲", "green")]])
+
+
+async def _remember(uid: int, query: str) -> None:
+    """Keep the user's last few searches for one-tap replay."""
+    if config.RECENT_SEARCHES <= 0:
+        return
+    try:
+        current = [q for q in (await db.settings(uid)).get("recent", []) if q.lower() != query.lower()]
+        current.insert(0, query[:120])
+        await db.set_setting(uid, "recent", current[:config.RECENT_SEARCHES])
+    except Exception:
+        pass
+
+
+@button("recent")
+async def recent_searches(bot, target, *_):
+    uid = target.from_user.id
+    queries = list((await db.settings(uid)).get("recent", []))[:config.RECENT_SEARCHES]
+    if not queries:
+        return await ui.show(bot, target, ui.head("🕘 Recent searches") + ui.note(
+            "Nothing yet. Search for a title and it will show up here."),
+            ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+    buttons = [ui.btn(cut(q, 45), f"rq:{i}") for i, q in enumerate(queries)]
+    await ui.show(bot, target, ui.head("🕘 Recent searches") + ui.note(
+        "Tap one to search it again."), ui.kb(*ui.rows(buttons, 2),
+        [ui.btn("Clear history", "rqc", "🗑", "red"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("rq")
+async def replay_search(bot, query, index):
+    uid = query.from_user.id
+    queries = list((await db.settings(uid)).get("recent", []))
+    try:
+        wanted = queries[int(index)]
+    except (IndexError, ValueError):
+        raise Gone("That search is no longer in your history.") from None
+    await run(bot, query, wanted)
+
+
+@button("rqc")
+async def clear_recent(bot, query, *_):
+    await db.set_setting(query.from_user.id, "recent", [])
+    await ui.toast(query, "History cleared", True)
+    await recent_searches(bot, query)
+
+
+@button("lucky")
+async def surprise_me(bot, query, *_):
+    words = ["solo", "love", "magic", "hero", "dragon", "reborn", "villain", "academy"]
+    await ui.toast(query, "🎲 Finding something…")
+    await run(bot, query, random.choice(words))
 
 
 async def on_text(bot, message, text: str) -> None:
@@ -111,6 +167,7 @@ async def run(bot, target, query: str, sites: list[str] | None = None) -> None:
                   "took": max(1, round(time.monotonic() - t0)), "down": answered == 0},
         })
         _last[uid] = qid
+        await _remember(uid, query)
         text, markup = await _results(qid, 1, uid)
         await live.finish(text, markup)
     finally:
