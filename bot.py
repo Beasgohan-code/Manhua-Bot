@@ -139,19 +139,60 @@ def _flood_sleep(exc: BaseException) -> float:
     return max(30.0, seconds + 10.0)
 
 
+def _flood_path():
+    return config.DATA_DIR / "flood_until.json"
+
+
+def _saved_flood() -> float:
+    """Seconds left of a Telegram flood limit saved by a previous process, if any."""
+    import json
+
+    try:
+        data = json.loads(_flood_path().read_text(encoding="utf-8"))
+        return max(0.0, float(data.get("until", 0)) - time.time())
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def _save_flood(seconds: float) -> None:
+    import json
+
+    try:
+        path = _flood_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"until": time.time() + seconds}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_flood() -> None:
+    try:
+        _flood_path().unlink()
+    except OSError:
+        pass
+
+
 def _run_guarded(start_once, sleep=time.sleep) -> None:
     """Run the bot. If Telegram flood-limits the sign-in (it does when a host keeps
     restarting the service), wait as long as it asks and try again with a fresh
-    client instead of dying — a crash-restart loop only raises the limit further."""
+    client instead of dying — a crash-restart loop only raises the limit further.
+    The wait is saved on disk so a host restart does not hammer Telegram again."""
     while True:
+        left = _saved_flood()
+        if left > 0:
+            log.warning("Telegram flood limit still active; waiting %.0f seconds before signing in", left)
+            sleep(left)
+        _clear_flood()
         try:
             start_once()
             return
         except FloodWait as exc:
             wait = _flood_sleep(exc)
+            _save_flood(wait)
             log.warning("Telegram flood limit reached while signing in; waiting %.0f seconds, "
                         "then starting again", wait)
             sleep(wait)
+            _clear_flood()
 
 
 def _start_once() -> None:
