@@ -26,7 +26,8 @@ from . import start
 PER_PAGE = 8
 CHAPTERS = 28
 MERGES = {1: "1", 2: "2", 5: "5", 10: "10", 20: "20", 50: "50"}
-FLAGS = {"en": "🇬🇧 English", "es": "🇪🇸 Español", "18": "🔞 18+"}
+FLAGS = {"en": "🇬🇧 English", "es": "🇪🇸 Español", "pt": "🇧🇷 Português",
+         "id": "🇮🇩 Indonesia", "18": "🔞 18+"}
 _last: dict[int, str] = {}  # the search a user came from, for the way back
 _live: dict[int, ui.Live] = {}
 

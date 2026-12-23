@@ -257,7 +257,7 @@ async def _look(bot, target, uid, choice):
         ("Simple messages", on(choice["classic"])),
     ]) + ui.note("Simple messages are for old Telegram apps that cannot show tables.")
     await ui.show(bot, target, text, ui.kb(
-        [ui.btn(FLAGS[code], f"sl:{code}", color="green" if code in choice["langs"] else None) for code in ("en", "es")],
+        [ui.btn(FLAGS[code], f"sl:{code}", color="green" if code in choice["langs"] else None) for code in ("en", "es", "pt", "id")],
         [_switch("18+ sites", "adult", choice["adult"], "look"), _switch("New chapters", "watch", choice["watch"], "look")],
         *ui.rows([b for value, b in zip(EVERY, _pick("every", choice["every"], "look", title="🔁 "))
                   if not value or value > config.CHECK_MINUTES], 4),
@@ -323,7 +323,7 @@ async def promo_step(bot, query, step, page):
 @button("sl")
 async def language(bot, query, code):
     uid = who(query)
-    langs = [c for c in ("en", "es") if (c in (await prefs.load(uid))["langs"]) != (c == code)]
+    langs = [c for c in ("en", "es", "pt", "id") if (c in (await prefs.load(uid))["langs"]) != (c == code)]
     if not langs:
         return await ui.toast(query, "At least one language has to stay.", True)
     await db.set_setting(uid, "langs", langs)
@@ -647,7 +647,7 @@ def _fits(uid: int, key: str, value: Any, mine: set) -> bool:
     if key in ASK:
         return isinstance(value, str) and not _wrong(key, value)
     if key == "langs":
-        return isinstance(value, list) and bool(value) and all(v in ("en", "es") for v in value)
+        return isinstance(value, list) and bool(value) and all(v in ("en", "es", "pt", "id") for v in value)
     if key in ("dump", "news"):
         return value in mine
     sources = value if key == "promos" else [value] if key in MESSAGES else None

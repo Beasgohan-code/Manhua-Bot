@@ -514,6 +514,7 @@ async def open_series(bot, query, key, page="1"):
         except (TypeError, ValueError):
             return -1.0
     latest = max(episodes, key=_ep_order)
+    first = min(episodes, key=_ep_order)
     facts = [("Episodes", f"{len(episodes)}"), ("Latest", f"E{latest['num']}"), ("Source", esc(source))]
     if info.get("rating"):
         facts.append(("Rating", f"⭐ {info['rating']}"))
@@ -538,7 +539,8 @@ async def open_series(bot, query, key, page="1"):
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
         [ui.btn(f"🎬 Latest · E{latest['num']}", f"ae:{key}:{latest['num']}", "▶️", "blue"),
          ui.btn(f"⬇️ Download all ({len(episodes)})", f"aq:{key}", "📥", "green")],
-        [ui.btn("🔢 Episode range", f"ar:{key}")],
+        [ui.btn("🔢 Episode range", f"ar:{key}"),
+         ui.btn(f"⏮ First · E{first['num']}", f"ae:{key}:{first['num']}")],
         [ui.btn("🔔 Auto upload: on" if following else "🔔 Auto upload", f"af:{key}",
                 "green" if following else None),
          ui.btn("🌐 Other sites", "anime", "🔍")],
