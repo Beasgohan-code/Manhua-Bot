@@ -3168,7 +3168,32 @@ def test_blocking_download_tries_engines_in_order(tmp_path, monkeypatch):
     monkeypatch.setattr(engines, "installed", lambda key: key in ("yt-dlp", "aria2", "http"))
     monkeypatch.setattr(anime, "_ytdlp_opts", lambda *a, **k: {})
     out = anime._blocking_download("https://cdn.x/v.mp4", tmp_path, "best", {})
-    assert out.exists() and calls[:2] == ["yt-dlp", "aria2"]
+    # direct files: the fast engine wins immediately, yt-dlp is not even reached
+    assert out.exists() and calls == ["aria2"]
+
+    # when the fast engines fail, yt-dlp is tried as the very last stage
+    calls.clear()
+
+    def failing_aria2(url, folder, quality, headers, progress=None):
+        calls.append("aria2")
+        raise RuntimeError("aria2 failed")
+
+    def ok_ytdlp(url, folder, quality, headers, progress=None, opts=None):
+        calls.append("yt-dlp")
+        out = folder / "video.mp4"
+        folder.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"x" * 4096)
+        return out
+
+    def failing_http(url, folder, quality, headers, progress=None):
+        calls.append("http")
+        raise RuntimeError("http failed")
+
+    monkeypatch.setattr(engines, "run_aria2", failing_aria2)
+    monkeypatch.setattr(engines, "run_ytdlp", ok_ytdlp)
+    monkeypatch.setattr(engines, "run_http", failing_http)
+    out = anime._blocking_download("https://cdn.x/v.mp4", tmp_path, "best", {})
+    assert out.exists() and calls[-1] == "yt-dlp" and calls[0] == "aria2"
 
 
 def test_anime_page_metadata_extraction(monkeypatch):
@@ -3308,6 +3333,7 @@ def test_anime_quality_probe_cache(tmp_path, monkeypatch):
 
     async def body():
         anime._quality_cache.clear()
+        anime._meta_cache.clear()
         calls = []
 
         async def fake_sources(sid, ep):
@@ -3315,10 +3341,13 @@ def test_anime_quality_probe_cache(tmp_path, monkeypatch):
             return ["https://cdn.x/v.mp4"]
 
         monkeypatch.setattr(anime, "episode_sources", fake_sources)
-        monkeypatch.setattr(anime, "_blocking_probe", lambda url, headers: [1080, 720])
+        monkeypatch.setattr(anime, "_blocking_probe_info",
+                            lambda url, headers: ([1080, 720], 913.0, 293601280))
         first = await anime.probe_qualities("9anime:x", "1")
         second = await anime.probe_qualities("9anime:x", "1")
         assert first == [1080, 720] and second == [1080, 720]
+        meta = await anime.probe_meta("9anime:x", "1")
+        assert meta == (913.0, 293601280)  # duration/size came from the same probe
         assert len(calls) == 1  # cached on second call
 
     run(tmp_path, body)
@@ -3562,12 +3591,19 @@ def test_quality_choices_and_picker_shows_only_available(tmp_path, monkeypatch):
             return [480, 720]
 
         monkeypatch.setattr(anime_mod, "probe_qualities", fake_probe)
+
+        async def fake_meta(sid, ep):
+            return 913.0, 293601280
+
+        monkeypatch.setattr(anime_mod, "probe_meta", fake_meta)
         bot = FakeBot()
         await router.on_button(bot, query("ae:tkey:5"))
         datas = [b.callback_data for e in bot.edits + bot.sent for m in [e[-1]] if m
                  for row in m.inline_keyboard for b in row if b.callback_data]
         assert "ae:tkey:5:480" in datas and "ae:tkey:5:720" in datas and "ae:tkey:5:best" in datas
         assert "ae:tkey:5:1080" not in datas  # not offered by this source: not shown
+        shown = "\n".join(str(e[2]) for e in bot.edits + bot.sent)
+        assert "15:13" in shown and "280.0 MB" in shown  # ⏱ duration + 💾 size on the card
 
         async def no_probe(sid, ep):
             return []

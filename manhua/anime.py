@@ -559,9 +559,10 @@ def _media_acceptable(registry, path: Path) -> bool:
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
     """Try every available engine until one produces a file.
 
-    Order adapts to the URL: direct .m3u8 goes to the built-in parallel HLS
-    engine first (no binaries needed), DASH/pages to yt-dlp/ffmpeg/streamlink,
-    plain media files to aria2/wget2/curl/axel early; yt-dlp handles the rest.
+    Order adapts to the URL: direct media (.m3u8/.mpd/files) goes to the fast
+    engines first (built-in parallel HLS, aria2, ffmpeg, ...) with yt-dlp as
+    the LAST stage — the universal fallback. Pages/embeds go straight to
+    yt-dlp first, because only it can read the page to find the stream.
     """
     from . import engines as engine_registry
 
@@ -573,13 +574,13 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
     if ".m3u8" in low:
         # direct HLS playlist: the built-in parallel engine needs no binaries
         # and picks the variant for the requested quality itself
-        order = ["native-hls", "yt-dlp", "ffmpeg", "stream-downloader", "N_m3u8DL-RE",
-                 "streamlink", "aria2", "wget2", "wget", "curl", "axel", "http"]
+        order = ["native-hls", "ffmpeg", "stream-downloader", "N_m3u8DL-RE",
+                 "streamlink", "aria2", "wget2", "wget", "curl", "axel", "http", "yt-dlp"]
     elif is_hls:
-        order = ["yt-dlp", "ffmpeg", "stream-downloader", "N_m3u8DL-RE", "streamlink",
-                 "aria2", "wget2", "wget", "curl", "axel", "http"]
+        order = ["ffmpeg", "stream-downloader", "N_m3u8DL-RE", "streamlink",
+                 "aria2", "wget2", "wget", "curl", "axel", "http", "yt-dlp"]
     elif is_file:
-        order = ["yt-dlp", "aria2", "wget2", "curl", "axel", "wget", "ffmpeg", "streamlink", "http"]
+        order = ["aria2", "wget2", "curl", "axel", "wget", "ffmpeg", "streamlink", "http", "yt-dlp"]
     else:
         order = ["yt-dlp", "streamlink", "ffmpeg", "stream-downloader", "aria2", "you-get", "lux",
                  "gallery-dl", "N_m3u8DL-RE", "wget2", "wget", "curl", "axel", "http"]
@@ -645,12 +646,15 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
     raise RuntimeError(str(last) if last else "download produced no file")
 
 
-def _blocking_probe(url: str, headers: dict[str, str]) -> list[int]:
-    """Available video heights for a source URL (via yt-dlp metadata)."""
+def _blocking_probe_info(url: str, headers: dict[str, str]) -> tuple[list[int], float | None, int | None]:
+    """(heights, duration_seconds, approx_bytes) for a source URL, via yt-dlp metadata.
+
+    One metadata fetch feeds the quality picker: which heights exist, how
+    long the episode is, and roughly how big it will be."""
     try:
         import yt_dlp
     except Exception:
-        return []
+        return [], None, None
     try:
         with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True,
                                "http_headers": headers or {}, "nocheckcertificate": True,
@@ -658,15 +662,32 @@ def _blocking_probe(url: str, headers: dict[str, str]) -> list[int]:
             info = ydl.extract_info(url, download=False)
         if info and info.get("entries"):
             info = info["entries"][0]
-        heights = {int(f["height"]) for f in (info or {}).get("formats") or []
+        info = info or {}
+        formats = info.get("formats") or []
+        heights = {int(f["height"]) for f in formats
                    if f.get("height") and f.get("vcodec") != "none"}
-        return sorted(heights, reverse=True)
+        duration = info.get("duration") or None
+        size = None
+        for f in formats:
+            for key in ("filesize", "filesize_approx"):
+                value = f.get(key)
+                if value:
+                    size = max(size or 0, int(value))
+                    break
+        return (sorted(heights, reverse=True),
+                float(duration) if duration else None, size)
     except Exception as exc:
         log.debug("probe failed for %s: %r", url, exc)
-        return []
+        return [], None, None
+
+
+def _blocking_probe(url: str, headers: dict[str, str]) -> list[int]:
+    """Available video heights for a source URL (via yt-dlp metadata)."""
+    return _blocking_probe_info(url, headers)[0]
 
 
 _quality_cache: dict[tuple[str, str], list[int]] = {}
+_meta_cache: dict[tuple[str, str], tuple[float | None, int | None]] = {}
 
 
 async def load_health() -> None:
@@ -689,25 +710,38 @@ async def save_health() -> None:
         pass
 
 
-async def probe_qualities(sid: str, ep: str) -> list[int]:
-    """Detect which video heights this episode actually offers."""
+async def _probe_episode(sid: str, ep: str) -> tuple[list[int], float | None, int | None]:
     key = (sid, str(ep))
-    if key in _quality_cache:
-        return _quality_cache[key]
+    if key in _quality_cache or key in _meta_cache:
+        return _quality_cache.get(key, []), *_meta_cache.get(key, (None, None))
     try:
         sources = await episode_sources(sid, ep)
     except Exception:
-        return []
-    heights: list[int] = []
+        return [], None, None
+    heights, duration, size = [], None, None
     for url in sources[:3]:
-        heights = await asyncio.to_thread(_blocking_probe, url, HEADERS)
-        if heights:
+        heights, duration, size = await asyncio.to_thread(_blocking_probe_info, url, HEADERS)
+        if heights or duration:
             break
-    if heights:
+    if heights or duration:
         if len(_quality_cache) > 300:
             _quality_cache.clear()
+        if len(_meta_cache) > 300:
+            _meta_cache.clear()
         _quality_cache[key] = heights
-    return heights
+        _meta_cache[key] = (duration, size)
+    return heights, duration, size
+
+
+async def probe_qualities(sid: str, ep: str) -> list[int]:
+    """Detect which video heights this episode actually offers."""
+    return (await _probe_episode(sid, ep))[0]
+
+
+async def probe_meta(sid: str, ep: str) -> tuple[float | None, int | None]:
+    """(duration_seconds, approx_size_bytes) for the episode card, when known."""
+    _heights, duration, size = await _probe_episode(sid, ep)
+    return duration, size
 
 
 def _headers_for(url: str, referer: str = "") -> dict[str, str]:

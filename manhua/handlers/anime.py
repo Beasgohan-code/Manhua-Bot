@@ -44,6 +44,14 @@ def _size_text(size: float) -> str:
     return "—"
 
 
+def _duration_text(seconds: float) -> str:
+    """Episode length like the players show it: 15:13, or 1:02:03 over an hour."""
+    total = int(seconds or 0)
+    h, r = divmod(total, 3600)
+    m, sec = divmod(r, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
 def _progress_html(title: str, ep: str, quality: str, p: dict) -> str:
     pct = float(p.get("pct") or 0)
     done = p.get("done") or 0
@@ -441,9 +449,10 @@ async def anime_engines(bot, message, _):
     rows = engine_registry.status_rows()
     installed = sum(1 for _, status in rows if status.startswith("✅"))
     text = ui.head("⚙️ Anime download engines") + ui.note(
-        f"<b>{installed} of {len(rows)}</b> engines installed. Every download tries the engines in "
-        "order (direct .m3u8 → built-in parallel HLS engine, then yt-dlp/ffmpeg; direct files → "
-        "aria2/wget2/curl/axel) until one works. The sent file is always <b>MP4 or MKV</b>, "
+        f"<b>{installed} of {len(rows)}</b> engines installed. Every download tries the fast "
+        "engines first (direct .m3u8 → built-in parallel HLS engine, then ffmpeg/aria2/wget2/"
+        "curl/axel…) with <b>yt-dlp as the last stage</b>; watch/embed pages go straight to "
+        "yt-dlp because only it can read the page. The sent file is always <b>MP4 or MKV</b>, "
         "with a video thumbnail.") \
         + ui.table(("Engine", "Status"), rows)
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
@@ -757,7 +766,7 @@ async def open_series(bot, query, key, page="1"):
         facts.append(("Censored", "🔒 Yes" if info["censored"] else "🔓 Uncensored"))
     if info.get("genres"):
         facts.append(("Genres", esc(", ".join(str(g) for g in info["genres"][:6]))))
-    facts.append(("Download", "multi-engine · native HLS / yt-dlp / aria2 / ffmpeg"))
+    facts.append(("Download", "multi-engine · native HLS / aria2 / ffmpeg … yt-dlp last"))
     text = ui.head(f"🎬 {esc(cut(title, 90))}") + ui.kv(facts)
     if info.get("description"):
         text += ui.details("📝 Synopsis", f"<p>{esc(cut(str(info['description']), 1400))}</p>", opened=False)
@@ -823,18 +832,30 @@ async def pick_quality(bot, query, key, ep, quality=""):
             heights = await asyncio.wait_for(anime.probe_qualities(data["id"], str(ep)), timeout=12)
         except Exception:
             heights = []
+        ep_duration, ep_size = None, None
+        if heights:  # same probe run filled the meta cache — no extra network
+            try:
+                ep_duration, ep_size = await asyncio.wait_for(
+                    anime.probe_meta(data["id"], str(ep)), timeout=12)
+            except Exception:
+                ep_duration, ep_size = None, None
         choices = _quality_choices(heights)
         detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "couldn't probe this source — full list"
-        text = ui.head(f"⬇️ Download — {esc(cut(data['title'], 70))}") + ui.kv([
+        facts = [
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
             ("Available", esc(detected)),
-            ("Format", "MP4/MKV with thumbnail"),
-        ]) + ui.note("Choose a download quality:")
+        ]
+        if ep_duration:
+            facts.append(("Duration", f"⏱ {_duration_text(ep_duration)}"))
+        if ep_size:
+            facts.append(("Size", f"💾 ~{_size_text(ep_size)}"))
+        facts.append(("Format", "MP4/MKV with thumbnail"))
+        text = ui.head(f"⬇️ Download — {esc(cut(data['title'], 70))}") + ui.kv(facts)             + ui.note("Choose a download quality:")
         return await ui.show(bot, query, text,
             ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in choices], 2),
                   [ui.btn("⚙️ Set default quality", f"adq:{key}:{ep}")],
-                  [ui.btn("🔗 Direct link (VLC/MX Player)", f"ald:{key}:{ep}", "🔗")],
+                  [ui.btn("Watch / direct link (VLC/MX Player)", f"ald:{key}:{ep}", "▶️")],
                   [ui.btn("⬇️ Download all episodes", f"aq:{key}", "📥", "green")],
                   [ui.btn("Back", f"a:{key}:1", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
