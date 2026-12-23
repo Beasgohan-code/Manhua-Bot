@@ -849,17 +849,38 @@ async def _expand_sources(sources: list[str]) -> list[tuple[str, str]]:
     return out
 
 
+EPISODE_MIN_SECONDS = 60.0  # shorter than this is an ad/preview, never an episode
+
+
 async def _download_from(sid: str, ep: str, folder: Path, quality: str, progress=None) -> Path:
+    from . import engines as engine_registry
+
     sources = _rank_sources(await _expand_sources(await episode_sources(sid, ep)), quality)[:10]
     last: Exception | None = None
+    short_note = ""
     for url, referer in sources:
         try:
-            return await asyncio.to_thread(_blocking_download, url, folder, quality,
+            path = await asyncio.to_thread(_blocking_download, url, folder, quality,
                                            _headers_for(url, referer), progress)
         except Exception as exc:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
+            continue
+        # Some sites (AnimeHeaven's gate page, generic players) put a short
+        # ad clip where a stream harvester finds it first — a 14s "episode"
+        # is never the episode. Discard known-too-short files and move on
+        # to the next candidate/source instead of sending the ad.
+        info = await asyncio.to_thread(engine_registry.probe_media, path)
+        duration = (info or {}).get("duration") if info else None
+        if duration is not None and duration < EPISODE_MIN_SECONDS:
+            short_note = f"only a {duration:.0f}s clip (ad/preview) was found on this source"
+            log.info("anime %s ep %s: %s is %.0fs — ad/preview, skipping", sid, ep, url, duration)
+            cleanup(path)
+            continue
+        return path
     log.info("anime %s ep %s: all %d source URL(s) failed (last: %r)", sid, ep, len(sources), last)
+    if short_note:
+        raise RuntimeError(short_note + " — try another site or the direct link")
     raise RuntimeError(str(last) if last else "no playable source found")
 
 

@@ -110,12 +110,23 @@ def _clean_found_url(u: str) -> str:
     return u.strip().rstrip(",;)")
 
 
+_AD_SEGMENTS = {"ad", "ads", "promo", "commercial", "advertisement", "sponsor",
+                "preroll", "midroll", "banner"}
+
+
 def _url_is_junk(u: str) -> bool:
     low = u.lower()
     if any(x in low for x in _JUNK_TOKENS):
         return True
     host = urlsplit(u).netloc.lower() if "://" in u else ""
-    return any(x in host for x in _AD_HOSTS)
+    if any(x in host for x in _AD_HOSTS):
+        return True
+    if host.split(".")[0] in ("ad", "ads"):
+        return True
+    # whole path/filename tokens like /ads/, promo-clip.mp4, ad123 — exact
+    # tokens only, so "download"/"adventure" episodes are never caught
+    path = urlsplit(u).path.lower() if "://" in u else low
+    return bool(set(re.split(r"[/._\-]+", path)) & _AD_SEGMENTS)
 
 
 def _pack_token(i: int, radix: int) -> str:

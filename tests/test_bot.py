@@ -4834,3 +4834,69 @@ def test_anime_paste_direct_link_downloads(tmp_path, monkeypatch):
         await mode_mod.set_mode("manga")
 
     run(tmp_path, body)
+
+
+
+# ------------------------------------------------------------------ ad clips must never pass as episodes
+
+
+def test_ad_segment_urls_are_junk_but_episodes_are_not():
+    from manhua.anime_sites import _streams_from_html, _url_is_junk
+
+    assert _url_is_junk("https://cdn.example/ads/promo1.mp4")
+    assert _url_is_junk("https://cdn.example/video/ep11-ad-clip.mp4")
+    assert _url_is_junk("https://ads.example.com/vid.mp4")
+    assert _url_is_junk("https://cdn.example/preroll/xyz.m3u8")
+    assert not _url_is_junk("https://cdn.example/episodes/download-ep11.mp4")
+    assert not _url_is_junk("https://cdn.example/adventure/ep11.mp4")
+    assert not _url_is_junk("https://cdn.example/hd/master.m3u8")
+
+    # an AnimeHeaven-style gate page: ad mp4 present, real stream after it —
+    # the ad never even reaches the candidate list
+    page = ('<video src="https://cdn.example/ads/beerus-promo.mp4"></video>'
+            '<iframe src="https://player.example/e/1"></iframe>'
+            '<script>var s="https://cdn.example/hls/ep11/master.m3u8";</script>')
+    found = _streams_from_html(page, "https://animeheaven.me/gate.php")
+    assert "https://cdn.example/ads/beerus-promo.mp4" not in found
+    assert "https://cdn.example/hls/ep11/master.m3u8" in found
+
+
+def test_episode_download_skips_ad_clips_and_tries_next(tmp_path, monkeypatch):
+    import asyncio as _a
+
+    from manhua import anime, engines
+
+    calls = []
+
+    def fake_blocking(url, folder, quality, headers, progress=None):
+        calls.append(url)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / ("ad.mp4" if "ad." in url else "ep.mp4")
+        path.write_bytes(b"\x00" * 5000)
+        return path
+
+    def fake_probe(path):
+        return {"video": True, "duration": 14.0 if path.name == "ad.mp4" else 1420.0}
+
+    monkeypatch.setattr(anime, "_blocking_download", fake_blocking)
+    monkeypatch.setattr(engines, "probe_media", fake_probe)
+
+    async def fake_sources(sid, ep):
+        return ["https://ad.example/ep11-1080p.mp4", "https://cdn.example/ep11.m3u8"]
+
+    monkeypatch.setattr(anime, "episode_sources", fake_sources)
+
+    folder = tmp_path / "dl"
+    path = _a.run(anime._download_from("aheaven:x", "11", folder, "1080"))
+    assert path.name == "ep.mp4"
+    assert len(calls) == 2  # the ad candidate was tried, rejected on duration, then the real one
+    assert not (folder / "ad.mp4").exists()  # discarded, not sent
+
+    # when every candidate is a clip, fail loudly instead of sending an ad
+    monkeypatch.setattr(engines, "probe_media", lambda p: {"video": True, "duration": 9.0})
+    try:
+        _a.run(anime._download_from("aheaven:x", "11", folder, "1080"))
+    except RuntimeError as exc:
+        assert "ad/preview" in str(exc)
+    else:
+        raise AssertionError("short-only candidates must not be accepted as an episode")
