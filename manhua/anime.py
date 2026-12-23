@@ -135,14 +135,16 @@ def _blocking_gogo_search(query: str) -> list[dict[str, Any]]:
     return out
 
 
-async def search(query: str) -> list[dict[str, Any]]:
-    """Search AllAnime, AnimePahe and GogoAnime together."""
-    parts = await asyncio.gather(
+async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
+    """Search AllAnime, AnimePahe and GogoAnime (plus 18+ sources when allowed)."""
+    jobs = [
         _search_allanime(query),
         asyncio.to_thread(_blocking_pahe_search, query),
         asyncio.to_thread(_blocking_gogo_search, query),
-        return_exceptions=True,
-    )
+    ]
+    if adult:
+        jobs.append(_search_adult(query))
+    parts = await asyncio.gather(*jobs, return_exceptions=True)
     out, seen = [], set()
     for part in parts:
         if isinstance(part, Exception):
@@ -161,6 +163,11 @@ async def series(sid: str) -> dict[str, Any] | None:
         return await _pahe_series(sid[5:])
     if sid.startswith("gogo:"):
         return await asyncio.to_thread(_gogo_series, sid[5:])
+    if sid.startswith("hanime:"):
+        return await _hanime_series(sid[7:])
+    for sf, name, base, paths in ADULT_TUBES:
+        if sid.startswith(sf + ":"):
+            return await _tube_series(sf, base, sid[len(sf) + 1:])
     data = await _gql(SHOW_QUERY, {"showId": sid})
     show = (((data or {}).get("data") or {}).get("show") or {})
     if not show:
@@ -245,6 +252,14 @@ def _decode_source(url: str) -> str:
 
 
 async def episode_sources(sid: str, ep: str) -> list[str]:
+    if sid.startswith("hanime:"):
+        info = await series(sid)
+        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
+        return [match["url"]] if match and match.get("url") else []
+    if any(sid.startswith(sf + ":") for sf, _, _, _ in ADULT_TUBES):
+        info = await series(sid)
+        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
+        return [match["url"]] if match and match.get("url") else []
     if sid.startswith("pahe:") or sid.startswith("gogo:"):
         info = await series(sid)
         match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
@@ -262,6 +277,168 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
     if page not in urls:
         urls.append(page)
     return urls
+
+
+# ------------------------------------------------------------------ adult (18+) sources
+# Only searched when the user has 18+ enabled in settings.
+ADULT_TUBES = [
+    ("hcity", "Hentai City", "https://hentaicity.com", ["/search/{q}/", "/?q={q}", "/?s={q}"]),
+    ("whentai", "WatchHentai", "https://watchhentai.net", ["/?s={q}", "/search/{q}/"]),
+    ("hstream", "HStream.moe", "https://hstream.moe", ["/search?query={q}"]),
+    ("mhmovie", "My Hentai Movie", "https://myhentaimovie.com", ["/search?keyword={q}"]),
+    ("hocean", "Hentai Ocean", "https://hentaiocean.com", ["/explore?q={q}"]),
+]
+TUBE_CARD_SELS = [".video-block", ".thumb-block", ".item", ".ml-item", "article", ".post", ".card",
+                  ".group.w-full", ".video-wrapper", ".video-thumb", ".grid > a"]
+
+
+def _blocking_hanime_search(query: str) -> list[dict[str, Any]]:
+    import json
+
+    payload = {"search_text": query, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
+               "order_by": "created_at_unix", "ordering": "desc", "page": 0}
+    try:
+        reply = requests.post("https://search.htv-services.com", json=payload,
+                              headers={**HEADERS, "Referer": "https://hanime.tv/",
+                                       "Origin": "https://hanime.tv"}, timeout=20)
+        data = reply.json() if reply.status_code == 200 else {}
+    except Exception as exc:
+        log.debug("hanime search failed: %r", exc)
+        return []
+    hits = data.get("hits")
+    if isinstance(hits, str):
+        try:
+            hits = json.loads(hits)
+        except ValueError:
+            hits = []
+    out = []
+    for hit in (hits or [])[:20]:
+        slug = hit.get("slug")
+        if not slug:
+            continue
+        out.append({"id": f"hanime:{slug}", "title": " ".join(str(hit.get("name") or slug).split()),
+                    "url": f"https://hanime.tv/videos/hentai/{slug}",
+                    "cover": hit.get("cover_url") or hit.get("poster_url") or "", "source": "HAnime.tv"})
+    return out
+
+
+async def _hanime_series(slug: str) -> dict[str, Any] | None:
+    def fetch():
+        title, cover, episodes = slug.replace("-", " ").title(), "", []
+        try:
+            reply = requests.get(f"https://hanime.tv/rapi/v7/video?id={slug}",
+                                 headers={**HEADERS, "Referer": "https://hanime.tv/"}, timeout=20)
+            data = reply.json() if reply.status_code == 200 else {}
+        except Exception as exc:
+            log.debug("hanime series failed: %r", exc)
+            data = {}
+        hv = data.get("hentai_video") or {}
+        if hv:
+            title = hv.get("name") or title
+            cover = hv.get("cover_url") or ""
+            for item in data.get("hentai_franchise_hentai_videos") or []:
+                fslug = item.get("slug")
+                if fslug:
+                    episodes.append({"num": str(len(episodes) + 1), "title": item.get("name") or fslug,
+                                     "url": f"https://hanime.tv/videos/hentai/{fslug}"})
+        if not episodes:
+            episodes = [{"num": "1", "title": title, "url": f"https://hanime.tv/videos/hentai/{slug}"}]
+        return {"id": f"hanime:{slug}", "title": title, "cover": cover, "episodes": episodes}
+
+    return await asyncio.to_thread(fetch)
+
+
+def _blocking_tube_search(sf: str, name: str, base: str, paths: list[str], query: str) -> list[dict[str, Any]]:
+    from bs4 import BeautifulSoup
+    from urllib.parse import quote_plus, urljoin
+
+    for path in paths:
+        url = base.rstrip("/") + path.format(q=quote_plus(query))
+        try:
+            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
+            if reply.status_code != 200:
+                continue
+            soup = BeautifulSoup(reply.text, "html.parser")
+        except Exception:
+            continue
+        out, seen = [], set()
+        for sel in TUBE_CARD_SELS:
+            for card in soup.select(sel):
+                link = card.select_one("a[href]") or (card if card.name == "a" else None)
+                if not link or not link.get("href"):
+                    continue
+                href = urljoin(base + "/", link["href"])
+                if href in seen or href.rstrip("/") == base.rstrip("/"):
+                    continue
+                title_node = card.select_one(".title, .name, h2, h3, .entry-title, .video-title")
+                title = " ".join((title_node.get_text() if title_node else link.get("title") or link.get_text()).split())
+                if not title:
+                    img0 = card.select_one("img")
+                    title = " ".join((img0.get("alt") if img0 else "") or "").split()
+                if not title:
+                    title = " ".join(card.get_text(" ", strip=True).split())[:120]
+                if not title:
+                    continue
+                seen.add(href)
+                img = card.select_one("img")
+                cover = ""
+                if img:
+                    cover = img.get("data-src") or img.get("data-lazy-src") or img.get("src") or ""
+                out.append({"id": f"{sf}:{href}", "title": title, "url": href, "cover": cover, "source": name})
+                if len(out) >= 15:
+                    break
+            if out:
+                break
+        if out:
+            return out
+    return []
+
+
+async def _tube_series(sf: str, base: str, url: str) -> dict[str, Any] | None:
+    def fetch():
+        from bs4 import BeautifulSoup
+        from urllib.parse import urljoin
+
+        try:
+            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
+            soup = BeautifulSoup(reply.text, "html.parser") if reply.status_code == 200 else None
+        except Exception:
+            soup = None
+        title = ""
+        if soup:
+            node = soup.select_one("h1, .entry-title, .video-title")
+            title = " ".join(node.get_text().split()) if node else ""
+        title = title or url.rstrip("/").split("/")[-1].replace("-", " ").title()
+        episodes = [{"num": "1", "title": title, "url": url}]
+        if soup:
+            eps = []
+            for link in soup.select(".eplister li a, .episodios a, .episode-list a, .ep-item a"):
+                href = link.get("href")
+                if not href:
+                    continue
+                full = urljoin(base + "/", href)
+                label = " ".join(link.get_text().split()) or f"Episode {len(eps) + 1}"
+                m = re.search(r"(\d+(?:\.\d+)?)", label) or re.search(r"-(\d+)/?$", full)
+                eps.append({"num": m.group(1) if m else str(len(eps) + 1), "title": label[:80], "url": full})
+            if eps:
+                eps.reverse()
+                episodes = eps
+        return {"id": f"{sf}:{url}", "title": title, "cover": "", "episodes": episodes}
+
+    return await asyncio.to_thread(fetch)
+
+
+async def _search_adult(query: str) -> list[dict[str, Any]]:
+    jobs = [asyncio.to_thread(_blocking_hanime_search, query)]
+    for sf, name, base, paths in ADULT_TUBES:
+        jobs.append(asyncio.to_thread(_blocking_tube_search, sf, name, base, paths, query))
+    parts = await asyncio.gather(*jobs, return_exceptions=True)
+    out = []
+    for part in parts:
+        if isinstance(part, Exception):
+            continue
+        out.extend(part)
+    return out
 
 
 def has_ytdlp() -> bool:
