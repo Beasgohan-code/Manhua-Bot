@@ -1416,11 +1416,11 @@ def mark_good(key: str) -> None:
 
 def mark_bad(key: str) -> None:
     _fails[key] = _fails.get(key, 0) + 1
-    _down_at[key] = time.monotonic()
+    _down_at[key] = time.time()
 
 
 def is_down(key: str) -> bool:
-    return _fails.get(key, 0) >= 2 and time.monotonic() - _down_at.get(key, 0) < HEALTH_COOLDOWN
+    return _fails.get(key, 0) >= 2 and time.time() - _down_at.get(key, 0) < HEALTH_COOLDOWN
 
 
 def health_summary() -> tuple[int, int]:
@@ -1428,6 +1428,53 @@ def health_summary() -> tuple[int, int]:
     total = len(SITES)
     down = sum(1 for k in SITES if is_down(k))
     return total - down, down
+
+
+def export_health() -> dict[str, dict]:
+    """Serializable health state for the database (survives restarts)."""
+    return {k: {"fails": _fails[k], "at": _down_at.get(k, 0)} for k in _fails if k in SITES}
+
+
+def import_health(data: dict | None) -> None:
+    """Restore health state saved by a previous process."""
+    if not isinstance(data, dict):
+        return
+    now = time.time()
+    for key, info in data.items():
+        if key not in SITES or not isinstance(info, dict):
+            continue
+        try:
+            fails = int(info.get("fails") or 0)
+            at = float(info.get("at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if fails > 0 and now - at < HEALTH_COOLDOWN:
+            _fails[key] = fails
+            _down_at[key] = at
+
+
+async def search_site(key: str, query: str) -> list[dict[str, Any]]:
+    """Search a single configured site by key."""
+    site = SITES.get(key)
+    if site is None:
+        return []
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=15.0)
+    except Exception:
+        mark_bad(key)
+        return []
+    if rows:
+        mark_good(key)
+    else:
+        mark_bad(key)
+    out, seen = [], set()
+    for item in rows or []:
+        k = (item["title"].lower(), item.get("source", ""))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(item)
+    return out[:40]
 
 
 PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "animex",
