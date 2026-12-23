@@ -252,11 +252,24 @@ def _count_stop(task: Task) -> None:
         batch.stopped += 1
 
 
+def _stop_path() -> Path:
+    return config.DATA_DIR / "active_stop.json"
+
+
 def record_crash_now() -> None:
     """Called just before a watchdog restart so the next boot knows a job was active."""
     marker = _active_marker
     if marker:
         marker["crashed"] = True
+        marker["stop"] = True
+        try:
+            import json
+            path = _stop_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"id": marker.get("id"), "title": marker.get("title", "")}),
+                            encoding="utf-8")
+        except OSError:
+            pass
 
 
 async def _worker() -> None:
@@ -1108,7 +1121,22 @@ async def start(client) -> int:
     shutil.rmtree(config.DATA_DIR / "tmp", ignore_errors=True)
     # Crash-loop guard: if a job was active when the previous process died, count it.
     now = db.now()
+    # Boot-loop detection: many starts in a short window means something is killing
+    # the process before the watchdog can react (usually a heavy restored job on 512 MB).
+    boots = [t for t in (db.get("boot_history") or []) if now - t < config.BOOT_LOOP_WINDOW_SECONDS]
+    boots.append(now)
+    safe_mode = len(boots) >= config.BOOT_LOOP_LIMIT
+    await db.put("boot_history", boots[-20:])
     marker = db.get("active_job")
+    try:
+        import json
+        stopped = json.loads(_stop_path().read_text(encoding="utf-8"))
+        if isinstance(stopped, dict) and stopped.get("id"):
+            marker = stopped
+            marker["stop"] = True
+        _stop_path().unlink()
+    except (OSError, ValueError, TypeError):
+        pass
     crashes = dict(db.get("job_crashes") or {})
     blocked: dict[int, dict] = {}
     if isinstance(marker, dict) and marker.get("id"):
@@ -1116,13 +1144,35 @@ async def start(client) -> int:
         seen = [t for t in (crashes.get(key) or []) if now - t < config.JOB_CRASH_WINDOW_SECONDS]
         seen.append(now)
         crashes[key] = seen
-        if len(seen) >= config.JOB_CRASH_LIMIT:
+        if marker.get("stop") or len(seen) >= config.JOB_CRASH_LIMIT:
             blocked[int(marker["id"])] = marker
             crashes.pop(key, None)
     crashes = {k: v for k, v in crashes.items() if v and now - v[-1] < config.JOB_CRASH_WINDOW_SECONDS}
     await db.put("job_crashes", crashes or None)
     await db.put("active_job", None)
     restored = 0
+    if safe_mode:
+        log.warning("boot loop detected (%s starts in %ss): holding restored jobs this boot",
+                    len(boots), config.BOOT_LOOP_WINDOW_SECONDS)
+        for uid in config.OWNERS:
+            try:
+                await _tell(uid, ui.head("🛡 Safe mode") + ui.note(
+                    f"The bot restarted {len(boots)} times in {config.BOOT_LOOP_WINDOW_SECONDS // 60} minutes. "
+                    "I paused queued downloads for this boot so the service stays online. "
+                    "Please start them again once it is stable."))
+            except Exception:
+                pass
+        for row in await db.all_tasks():
+            await db.del_task(row["id"])
+            try:
+                await _tell(int(row["user_id"]), ui.head("⚠️ Download paused") + ui.note(
+                    "The bot restarted several times in a row, so I paused your queued download to keep "
+                    "it online. Please try again in a few minutes."))
+            except Exception:
+                pass
+        await db.put("boot_history", [now])
+        _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board())]
+        return 0
     for row in await db.all_tasks():
         if row["id"] in blocked:
             info = blocked[row["id"]]
