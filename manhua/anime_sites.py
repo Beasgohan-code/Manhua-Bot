@@ -11,6 +11,8 @@ Only sites verified to answer (search + series + stream extraction) are listed.
 from __future__ import annotations
 
 import asyncio
+import base64
+import html as _htmlmod
 import json
 import logging
 import re
@@ -77,52 +79,176 @@ def _clean(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def _streams_from_html(html: str, page_url: str = "") -> list[str]:
-    """Find playable URLs in an episode page: mp4, m3u8, or video iframes."""
-    out: list[str] = []
-    for pattern in (r'(?:https?:)?//[^"\'<>]+?\.m3u8(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)',
-                    r'(?:https?:)?//[^"\'<>]+?\.mp4(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)'):
-        for found in re.findall(pattern, html):
-            found = found.replace("\\/", "/").replace("\\u0026", "&").strip().rstrip(",;")
-            if found.startswith("//"):
-                found = "https:" + found
-            if found in out:
-                continue
-            low = found.lower()
-            if any(x in low for x in ("trailer", "preview", "_snapshot", "poster", "sample")):
-                continue
-            out.append(found)
-    # data-item JSON (flowplayer sources)
-    for blob in re.findall(r'data-item="([^"]+)"', html):
-        try:
-            import html as _html
-            data = json.loads(_html.unescape(blob))
-            for src in data.get("sources") or []:
-                u = src.get("src")
-                if u and u not in out:
-                    out.append(u)
-        except Exception:
-            pass
-    # video/source tags (some players only fill src lazily via data-src)
-    soup = _soup(html)
-    for tag in soup.select("video[src], video source[src], video[data-src], source[data-src]"):
-        u = tag.get("src") or tag.get("data-src") or ""
-        if u.startswith("//"):
-            u = "https:" + u
-        if u and u not in out:
-            out.append(urljoin(page_url, u) if page_url and not u.startswith("http") else u)
-    # iframes (embed players) — skip ads
-    for tag in soup.select("iframe[src], iframe[data-src]"):
-        u = tag.get("src") or tag.get("data-src")
-        if not u or any(x in u.lower() for x in ("googletagmanager", "doubleclick", "ads", "discord", "facebook", "magsrv")):
-            continue
-        if u.startswith("//"):
-            u = "https:" + u
-        elif u.startswith("/") and page_url:
-            u = urljoin(page_url, u)
-        if u not in out:
-            out.append(u)
+# ------------------------------------------------------------------ stream extraction
+# Episode pages hide the real media URL in many shapes: plain quoted links,
+# flowplayer data-item JSON, data-* attributes, p.a.c.k.e.r-packed scripts and
+# base64 (atob) blobs. Harvest them all; direct media first, embeds last.
+_AD_HOSTS = ("adsterra", "propellerads", "popcash", "exoclick", "trafficjunky",
+             "juicyads", "hilltopads", "onclickads", "zeropark", "richads",
+             "googletagmanager", "doubleclick", "magsrv", "syndication")
+_JUNK_TOKENS = ("trailer", "preview", "_snapshot", "poster", "sample", "sprite")
+_MEDIA_EXTS = (".m3u8", ".mp4", ".webm")
+_RX_M3U8 = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.m3u8(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
+_RX_MP4 = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.mp4(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
+_RX_WEBM = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.webm(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
+_RX_REL_MEDIA = re.compile(r"[\"'](\/(?!\/)[^\"'\s<>]+?\.(?:m3u8|mp4|webm)(?:\?[^\"'\s<>]*)?)[\"']")
+_PACKED_RX = re.compile(r"\}\(\s*'(?P<p>(?:\\.|[^'\\])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(?P<s>(?:\\.|[^'\\])*)'\.split\('\|'\)")
+_B64_RX = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+_TOKEN_RX = re.compile(r"[0-9A-Za-z_$]+")
+_MEDIA_ATTRS = ("data-video", "data-source", "data-file", "data-mp4", "data-hls",
+                "data-stream", "data-url", "data-m3u8", "data-play", "data-link")
+_EMBED_HINTS = ("/embed", "/e/", "player", "stream", "/play", "iframe", "/v/")
+
+
+def _clean_found_url(u: str) -> str:
+    u = _htmlmod.unescape(u or "")
+    u = (u.replace("\\/", "/").replace("\\u002F", "/")
+          .replace("\\u0026", "&").replace("\\u003D", "="))
+    return u.strip().rstrip(",;)")
+
+
+def _url_is_junk(u: str) -> bool:
+    low = u.lower()
+    if any(x in low for x in _JUNK_TOKENS):
+        return True
+    host = urlsplit(u).netloc.lower() if "://" in u else ""
+    return any(x in host for x in _AD_HOSTS)
+
+
+def _pack_token(i: int, radix: int) -> str:
+    """A packed-JS dictionary index in base `radix` (p.a.c.k.e.r alphabet)."""
+    digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if i <= 0:
+        return "0"
+    out = ""
+    while i:
+        out = digits[i % radix] + out
+        i //= radix
     return out
+
+
+def _packed_texts(text: str) -> list[str]:
+    """Unpack Dean-Edwards-packed scripts (still used by many embed players)."""
+    out: list[str] = []
+    for m in _PACKED_RX.finditer(text):
+        if len(out) >= 6:
+            break
+        payload = re.sub(r"\\(.)", r"\1", m.group("p"))
+        symbols = re.sub(r"\\(.)", r"\1", m.group("s")).split("|")
+        radix, count = int(m.group(2)), int(m.group(3))
+        if not (2 <= radix <= 62) or count <= 0 or len(payload) > 2_000_000:
+            continue
+        table: dict[str, str] = {}
+        for i in range(count):
+            sym = symbols[i] if i < len(symbols) else ""
+            tok = _pack_token(i, radix)
+            table[tok] = sym or tok
+        out.append(_TOKEN_RX.sub(lambda mo: table.get(mo.group(0), mo.group(0)), payload))
+    return out
+
+
+def _b64_texts(text: str) -> list[str]:
+    """Decode base64 blobs (atob(...) players) that hide media URLs."""
+    out: list[str] = []
+    tried = 0
+    for m in _B64_RX.finditer(text):
+        if tried >= 40 or len(out) >= 6:
+            break
+        tok = m.group(0)
+        if tok.isdigit():
+            continue
+        s = tok.replace("-", "+").replace("_", "/")
+        s += "=" * (-len(s) % 4)
+        tried += 1
+        try:
+            dec = base64.b64decode(s).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if "://" in dec and any(ext in dec.lower() for ext in _MEDIA_EXTS):
+            out.append(dec)
+    return out
+
+
+def _streams_from_html(html: str, page_url: str = "") -> list[str]:
+    """Find playable URLs in an episode page: direct mp4/m3u8/webm first,
+    then embed-player pages. Looks through packed JS and base64 blobs too —
+    plenty of players hide the real stream URL in one of those."""
+    if not html:
+        return []
+    direct: list[str] = []
+    embeds: list[str] = []
+    seen: set[str] = set()
+
+    def add(lst: list[str], u: str) -> None:
+        u = _clean_found_url(u)
+        if not u or u in seen:
+            return
+        if u.startswith("//"):
+            u = "https:" + u
+        elif page_url and not u.startswith(("http://", "https://")):
+            u = urljoin(page_url, u)
+        if _url_is_junk(u):
+            return
+        seen.add(u)
+        lst.append(u)
+
+    def harvest(text: str) -> None:
+        for rx in (_RX_M3U8, _RX_MP4, _RX_WEBM):
+            for found in rx.findall(text):
+                add(direct, found)
+        for found in _RX_REL_MEDIA.findall(text):
+            add(direct, found)
+
+    harvest(html)
+    for text in _packed_texts(html):
+        harvest(text)
+    for text in _b64_texts(html):
+        harvest(text)
+
+    # flowplayer-style data-item JSON sources (double- or single-quoted)
+    blobs = re.findall(r'data-item="([^"]+)"', html) + re.findall(r"data-item='([^']+)'", html)
+    for blob in blobs:
+        try:
+            data = json.loads(_htmlmod.unescape(blob))
+        except Exception:
+            continue
+        for src in (data.get("sources") or []) if isinstance(data, dict) else []:
+            if isinstance(src, dict) and src.get("src"):
+                add(direct, str(src["src"]))
+
+    soup = _soup(html)
+    for tag in soup.find_all(True):
+        for attr in _MEDIA_ATTRS:
+            v = tag.get(attr)
+            if not isinstance(v, str) or not v:
+                continue
+            low = v.lower()
+            path = low.split("?", 1)[0]
+            if any(path.endswith(ext) for ext in _MEDIA_EXTS):
+                add(direct, v)
+            elif low.startswith(("http://", "https://", "//")) and any(x in low for x in _EMBED_HINTS):
+                add(embeds, v)
+        if tag.name in ("video", "source", "embed"):
+            for attr in ("src", "data-src"):
+                v = tag.get(attr)
+                if isinstance(v, str) and v:
+                    add(direct, v)
+        elif tag.name == "object":
+            v = tag.get("data")
+            if isinstance(v, str) and v.lower().split("?", 1)[0].endswith(_MEDIA_EXTS):
+                add(direct, v)
+
+    # iframes (embed players) — skip ad/analytics widgets
+    for tag in soup.select("iframe[src], iframe[data-src]"):
+        u = tag.get("src") or tag.get("data-src") or ""
+        low = u.lower()
+        if not u or any(x in low for x in ("googletagmanager", "doubleclick", "discord", "facebook", "magsrv")):
+            continue
+        host = urlsplit(u).netloc.lower()
+        if any(x in host for x in _AD_HOSTS) or "ads" in host.split(".")[0]:
+            continue
+        add(embeds, u)
+    return direct[:12] + embeds[:6]
 
 
 def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
@@ -259,6 +385,9 @@ def _wp_anime_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
             m = re.search(r"(\d+(?:\.\d+)?)", _clean(link.get_text())) or re.search(r"episode-(\d+)", full)
             num = m.group(1) if m else str(len(episodes) + 1)
         episodes.append({"num": num, "title": f"Episode {num}", "url": full})
+    if not episodes:
+        # theme variant without .eplister markup: generic episode-link scan
+        episodes = _scan_episode_links(soup, base, url)
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
@@ -933,22 +1062,13 @@ def _hmama_series(url: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------ generic real-site adapter
-def _generic_search(base: str, name: str, prefix: str, search_path: str,
-                    link_regex: str, query: str) -> list[dict[str, Any]]:
-    """Search a site with its own search URL; parse result cards generically."""
-    base = base.rstrip("/")
-    if "{q}" in search_path:
-        url = base + search_path.format(q=quote_plus(query))
-    else:
-        url = base + search_path
-        params = {"q": query} if "=" not in search_path else None
-    try:
-        r = _get(url, base=base + "/", params=params if "{q}" not in search_path and "=" not in search_path else None)
-    except Exception:
-        r = None
-    if not r or r.status_code != 200:
-        return []
-    soup = _soup(r.text)
+_SEARCH_FALLBACKS = ("/?s={q}", "/?q={q}", "/search?q={q}", "/search?keyword={q}",
+                     "/filter?keyword={q}", "/search/{q}")
+
+
+def _parse_search_page(soup: BeautifulSoup, base: str, name: str, prefix: str,
+                       link_regex: str) -> list[dict[str, Any]]:
+    """Parse generic result cards out of a search page's HTML."""
     out, seen = [], set()
     rx = re.compile(link_regex, re.I)
     generic = {"play", "watch", "watch now", "watch online", "details", "more info", "more",
@@ -1018,6 +1138,109 @@ def _generic_search(base: str, name: str, prefix: str, search_path: str,
     return out
 
 
+def _generic_search(base: str, name: str, prefix: str, search_path: str,
+                    link_regex: str, query: str) -> list[dict[str, Any]]:
+    """Search a site with its own search URL; when that yields nothing, fall
+    back to the common search URLs on the same site (/?s=, /?q=, /search?...).
+    Sites move their search endpoints often — this keeps them searchable."""
+    base = base.rstrip("/")
+    q = quote_plus(query)
+    urls: list[tuple[str, dict | None]] = []
+
+    def add(url: str, params: dict | None = None) -> None:
+        if url and all(url != u for u, _ in urls):
+            urls.append((url, params))
+
+    if "{q}" in search_path:
+        add(base + search_path.format(q=q))
+    elif search_path.endswith("="):
+        add(base + search_path + q)
+    elif search_path:
+        add(base + search_path, {"q": query})
+    else:
+        add(base + "/", {"q": query})
+    for pat in _SEARCH_FALLBACKS:
+        add(base + pat.format(q=q))
+    for idx, (url, params) in enumerate(urls[:4]):
+        try:
+            r = _get(url, base=base + "/", timeout=10 if idx == 0 else 5, params=params)
+        except Exception:
+            r = None
+        if not r or r.status_code != 200:
+            continue
+        out = _parse_search_page(_soup(r.text), base, name, prefix, link_regex)
+        if out:
+            return out
+    return []
+
+
+_EP_LABEL_RX = re.compile(r"^\s*(?:episode|ep|e|#)\s*[-_]?\s*(\d+(?:\.\d+)?)\s*$", re.I)
+_EP_LABEL_HEAD_RX = re.compile(r"^\s*(?:episode|ep)\s*[-_]?\s*(\d+(?:\.\d+)?)\b", re.I)
+_EP_HREF_RX = re.compile(
+    r"(?:episode[-_/]?(\d+(?:\.\d+)?)|/ep[-_/]?(\d+(?:\.\d+)?)(?:[/_?#]|$)"
+    r"|[?&]ep=(\d+(?:\.\d+)?)|/e/(\d+(?:\.\d+)?)(?:[/_?#]|$)|/watch/(\d+(?:\.\d+)?)(?:[/_?#]|$))", re.I)
+
+
+def _ep_num_from_href(href: str) -> str:
+    m = _EP_HREF_RX.search(href or "")
+    if not m:
+        return ""
+    return next((g for g in m.groups() if g), "")
+
+
+def _scan_episode_links(soup: BeautifulSoup, base: str, page_url: str) -> list[dict[str, Any]]:
+    """Episode links on a series page: episode-ish hrefs (incl. decimals like
+    episode-12.5) plus exact "EP n" labels. Only links belonging to THIS series
+    count — the page slug guards against sidebar/related junk, except inside an
+    episode-list container where numeric watch ids (/watch/99120) are normal."""
+    page_parts = [part for part in urlsplit(page_url).path.split("/") if part]
+    slug = ""
+    for part in reversed(page_parts):
+        if not re.fullmatch(r"(?:ep|episode)[-_]?[\d.]+", part, re.I) and not re.fullmatch(r"[\d.]+", part):
+            slug = part.lower()
+            break
+    slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
+    episodes, seen = [], set()
+    for a in soup.select("a[href]"):
+        href = (a.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        full = urljoin(base + "/", href)
+        if full in seen or full.rstrip("/") == page_url.rstrip("/"):
+            continue
+        low = full.lower()
+        label = _clean(a.get("title") or a.get_text())
+        label_m = _EP_LABEL_RX.match(label)
+        num = _ep_num_from_href(full)
+        if not num:
+            if label_m:
+                num = label_m.group(1)
+            else:
+                m2 = _EP_LABEL_HEAD_RX.match(label)
+                if m2 and any(x in low for x in ("/watch/", "/play/", "/episode", "/ep/")):
+                    num = m2.group(1)
+                else:
+                    continue
+        slug_ok = not slug or slug in low or (slug_stem and slug_stem in low)
+        if not slug_ok:
+            node, in_ep_list = a, False
+            for _ in range(4):
+                node = node.parent
+                if node is None:
+                    break
+                marker = (" ".join(node.get("class") or []) + " " + (node.get("id") or "")).lower()
+                if "episod" in marker:
+                    in_ep_list = True
+                    break
+            if not in_ep_list:
+                continue  # belongs to another anime (sidebar/recommendation)
+        seen.add(full)
+        title = label[:80] if label and not label_m and re.search(r"[A-Za-z]", label) else f"Episode {num}"
+        episodes.append({"num": num, "title": title, "url": full})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+    return episodes
+
+
 def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     base = base.rstrip("/")
     r = _get(url, base=base + "/")
@@ -1028,32 +1251,7 @@ def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
     og = soup.select_one('meta[property="og:image"]')
     cover = og.get("content", "") if og else ""
-    # Only links belonging to THIS series count: compare against the page slug
-    # so sidebar/related episodes from other anime are never listed.
-    page_parts = [part for part in urlsplit(url).path.split("/") if part]
-    slug = ""
-    for part in reversed(page_parts):
-        if not re.fullmatch(r"(?:ep|episode)[-_]?\d+", part, re.I) and not re.fullmatch(r"\d+", part):
-            slug = part.lower()
-            break
-    slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
-    episodes, seen = [], set()
-    for a in soup.select("a[href]"):
-        href = a.get("href") or ""
-        if not re.search(r"(episode[-_/]?\d+|/ep-?\d+|\?ep=\d+|/watch/|/episode/|/ep/\d+|/ep/\d+|/e/\d+)", href, re.I):
-            continue
-        full = urljoin(base + "/", href)
-        if full in seen or full.rstrip("/") == url.rstrip("/"):
-            continue
-        low = full.lower()
-        if slug and slug not in low and (not slug_stem or slug_stem not in low):
-            continue  # belongs to another anime (sidebar/recommendation)
-        seen.add(full)
-        label = _clean(a.get("title") or a.get_text())
-        m = re.search(r"(?:episode|ep)[-_/ ]?(\d+)", full, re.I) or re.search(r"(\d+(?:\.\d+)?)", label)
-        num = m.group(1) if m else str(len(episodes) + 1)
-        episodes.append({"num": num, "title": f"Episode {num}" if num else (label[:80] or "Episode"), "url": full})
-    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+    episodes = _scan_episode_links(soup, base, url)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
     info = {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}

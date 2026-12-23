@@ -516,6 +516,21 @@ def _fmt_eta(seconds: float) -> str:
     return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
 
 
+def _media_acceptable(registry, path: Path) -> bool:
+    """ffprobe sanity gate: reject downloads with no video stream or a
+    near-zero duration (truncated/fake files). Unknown probe → accept."""
+    try:
+        info = registry.probe_media(path)
+    except Exception:
+        return True
+    if not info:
+        return True
+    if not info.get("video"):
+        return False
+    duration = info.get("duration")
+    return duration is None or duration >= 2.0
+
+
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
     """Try every available engine until one produces a file.
 
@@ -562,7 +577,7 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
             try:
                 path = engine_registry.run_ytdlp(url, folder, quality, headers, progress,
                                                   opts=_ytdlp_opts(url, folder, quality, headers))
-                if path and engine_registry._valid(path):
+                if path and engine_registry._valid(path) and _media_acceptable(engine_registry, path):
                     done = engine_registry.ensure_mp4_or_mkv(path)
                     if done:
                         return done
@@ -581,7 +596,7 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
         attempted += 1
         try:
             path = runner(url, folder, quality, headers, progress)
-            if path and engine_registry._valid(path):
+            if path and engine_registry._valid(path) and _media_acceptable(engine_registry, path):
                 done = engine_registry.ensure_mp4_or_mkv(path)
                 if done:
                     return done
@@ -591,7 +606,7 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
 
     candidates = [p for p in folder.glob("*") if p.is_file()
                   and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8", ".tmp", ".aria2")
-                  and engine_registry._valid(p)]
+                  and engine_registry._valid(p) and _media_acceptable(engine_registry, p)]
     if candidates:
         done = engine_registry.ensure_mp4_or_mkv(max(candidates, key=lambda p: p.stat().st_size))
         if done:
@@ -664,12 +679,14 @@ async def probe_qualities(sid: str, ep: str) -> list[int]:
     return heights
 
 
-def _headers_for(url: str) -> dict[str, str]:
-    """Request headers for a source URL, with Referer from the URL's own origin
-    (the module HEADERS carry an AllAnime referer that foreign CDNs reject)."""
+def _headers_for(url: str, referer: str = "") -> dict[str, str]:
+    """Request headers for a source URL. Referer is the embedding page's origin
+    when known (pirate CDNs whitelist the page that embeds the player, not the
+    CDN itself), else the URL's own origin (the module HEADERS carry an
+    AllAnime referer that foreign CDNs reject)."""
     headers = dict(HEADERS)
     try:
-        parts = urlsplit(url)
+        parts = urlsplit(referer or url)
         if parts.scheme and parts.netloc:
             headers["Referer"] = f"{parts.scheme}://{parts.netloc}/"
     except Exception:
@@ -680,7 +697,7 @@ def _headers_for(url: str) -> dict[str, str]:
 def _sniff_streams(url: str) -> list[str]:
     """Fetch a watch/embed page and pull out direct mp4/m3u8/iframe URLs."""
     try:
-        reply = requests.get(url, headers=_headers_for(url), timeout=15)
+        reply = anime_sites._session().get(url, headers=_headers_for(url), timeout=10)
         if reply.status_code != 200:
             return []
         return anime_sites._streams_from_html(reply.text, url)
@@ -689,30 +706,125 @@ def _sniff_streams(url: str) -> list[str]:
         return []
 
 
-async def _expand_sources(sources: list[str]) -> list[str]:
-    """Put direct streams sniffed from page HTML ahead of the raw page URLs,
-    so engines get real media URLs first and embed pages only as fallback."""
-    out: list[str] = []
+def _is_media_url(url: str) -> bool:
+    try:
+        path = urlsplit(url).path.lower()
+    except Exception:
+        path = (url or "").lower()
+    return path.endswith((".mp4", ".webm", ".mkv", ".mov", ".m3u8", ".mpd"))
+
+
+def _is_hls_url(url: str) -> bool:
+    try:
+        path = urlsplit(url).path.lower()
+    except Exception:
+        path = (url or "").lower()
+    return path.endswith((".m3u8", ".mpd"))
+
+
+_HEIGHT_HINTS = (4320, 2160, 1440, 1080, 720, 480, 360, 240)
+
+
+def _height_hint(url: str) -> int:
+    """Resolution hint from a media URL path ('...-1080p.mp4', '/720/...'), else 0."""
+    try:
+        path = urlsplit(url).path.lower()
+    except Exception:
+        return 0
+    for height in _HEIGHT_HINTS:
+        if re.search(rf"(?:^|[^0-9]){height}p?(?:[^0-9]|$)", path):
+            return height
+    return 0
+
+
+def _rank_sources(items: list[tuple[str, str]], quality: str) -> list[tuple[str, str]]:
+    """Order (url, referer) candidates for the requested quality.
+
+    Direct files that already match the height come first; hint-less HLS
+    playlists rank next (yt-dlp/ffmpeg pick the variant inside), then the
+    best below-target files, hint-less non-HLS media, and embed pages last.
+    """
+    q = str(quality or "720").strip().lower()
+    best = q in ("best", "max", "auto", "")
+    target = 0
+    if not best:
+        digits = re.sub(r"\D", "", q)
+        target = int(digits) if digits else 720
+
+    def tier(item: tuple[str, str]) -> tuple[int, int]:
+        url = item[0]
+        if not _is_media_url(url):
+            return (5, 0)
+        hint = _height_hint(url)
+        if best:
+            if hint:
+                return (1, -hint)
+            return (2, 0) if _is_hls_url(url) else (3, 0)
+        if hint and hint >= target:
+            return (0, hint)
+        if not hint and _is_hls_url(url):
+            return (1, 0)
+        if hint:
+            return (2, -hint)
+        return (3, 0)
+
+    return [item for _, item in sorted(enumerate(items), key=lambda p: (tier(p[1]), p[0]))]
+
+
+async def _expand_sources(sources: list[str]) -> list[tuple[str, str]]:
+    """Resolve source URLs into (url, referer_page) download candidates.
+
+    Direct media URLs pass through. Watch/embed pages are sniffed for direct
+    streams, and embed iframes found on a page are sniffed one more level —
+    player pages usually carry the real m3u8/mp4. Every sniffed stream keeps
+    its containing page as the Referer hint (CDNs whitelist the embedding
+    page). Pages themselves stay as candidates for extractor engines.
+    """
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def push(u: str, hint: str) -> None:
+        if isinstance(u, str) and u.startswith("http") and u not in seen:
+            seen.add(u)
+            out.append((u, hint))
+
+    pages: list[str] = []
     for url in sources:
         if not isinstance(url, str) or not url.startswith("http"):
             continue
-        low = url.lower()
-        if not any(ext in low for ext in (".mp4", ".m3u8", ".webm", ".mkv")):
-            for found in await asyncio.to_thread(_sniff_streams, url):
-                if found not in out:
-                    out.append(found)
-        if url not in out:
-            out.append(url)
-    return out[:8]
+        push(url, "")
+        if not _is_media_url(url) and len(pages) < 3:
+            pages.append(url)
+    if pages:
+        level1 = await asyncio.gather(*(asyncio.to_thread(_sniff_streams, p) for p in pages),
+                                      return_exceptions=True)
+        embeds: list[tuple[str, str]] = []
+        for page, found in zip(pages, level1):
+            if not isinstance(found, list):
+                continue
+            for u in found:
+                if _is_media_url(u):
+                    push(u, page)
+                elif len(embeds) < 4 and u not in seen:
+                    embeds.append((u, page))
+        if embeds:
+            level2 = await asyncio.gather(*(asyncio.to_thread(_sniff_streams, u) for u, _ in embeds),
+                                          return_exceptions=True)
+            for (embed, _page), found in zip(embeds, level2):
+                if isinstance(found, list):
+                    for u in found:
+                        push(u, embed)
+                push(embed, _page)
+    return out
 
 
 async def _download_from(sid: str, ep: str, folder: Path, quality: str, progress=None) -> Path:
-    sources = await _expand_sources(await episode_sources(sid, ep))
+    sources = _rank_sources(await _expand_sources(await episode_sources(sid, ep)), quality)[:10]
     last: Exception | None = None
-    for url in sources:
+    for url, referer in sources:
         try:
             return await asyncio.to_thread(_blocking_download, url, folder, quality,
-                                           _headers_for(url), progress)
+                                           _headers_for(url, referer), progress)
         except Exception as exc:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
@@ -809,7 +921,7 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
         0 if str(r.get("title", "")).strip().lower() == title.strip().lower() else
         1 if wanted and wanted in str(r.get("title", "")).lower() else
         2 if title.split()[0].lower() in str(r.get("title", "")).lower() else 3))
-    for row in ranked[:12]:
+    for idx, row in enumerate(ranked[:12]):
         if row["id"].split(":", 1)[0] == exclude:
             continue
         try:
@@ -828,6 +940,14 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
             continue
         ep_url = str(match.get("url") or "")
         playable = [u for u in urls if _looks_playable(u, ep_url)]
+        if not playable and ep_url and idx < 5:
+            # the episode page may hide its stream in packed JS / an iframe:
+            # sniff it once before writing this site off
+            try:
+                sniffed = await asyncio.to_thread(_sniff_streams, ep_url)
+            except Exception:
+                sniffed = []
+            playable = [u for u in sniffed if _looks_playable(u, ep_url)]
         if not playable:
             continue  # this site has no real stream either
         log.info("anime fallback: %s ep %s -> %s", title, ep, row["id"])

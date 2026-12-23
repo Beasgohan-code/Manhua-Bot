@@ -12,6 +12,7 @@ popular ones are aria2 front-ends anyway, which the aria2 engine here covers.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -75,6 +76,48 @@ def _discard(path: Path) -> None:
             candidate.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _ffprobe_json(path: Path) -> dict | None:
+    """Raw ffprobe JSON for a file, or None when ffprobe is missing/fails."""
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run([exe, "-v", "error", "-show_entries",
+                               "stream=codec_type:format=duration", "-of", "json", str(path)],
+                              capture_output=True, timeout=30)
+        if proc.returncode != 0:
+            return None
+        return json.loads(proc.stdout.decode("utf-8", "ignore") or "{}")
+    except Exception:
+        return None
+
+
+def probe_media(path: Path) -> dict | None:
+    """{'video': bool, 'duration': seconds|None} from ffprobe, else None.
+
+    None means "unknown" (no ffprobe / unparseable file) and callers must
+    accept the file — only positive evidence of a broken download counts:
+    no video stream at all, or a duration under two seconds.
+    """
+    data = _ffprobe_json(Path(path))
+    if not data:
+        return None
+    streams = data.get("streams") or []
+    if not streams:
+        return None
+    duration = None
+    candidates = [(data.get("format") or {}).get("duration")]
+    candidates += [s.get("duration") for s in streams]
+    for cand in candidates:
+        try:
+            duration = float(cand)
+            break
+        except (TypeError, ValueError):
+            continue
+    return {"video": any(s.get("codec_type") == "video" for s in streams),
+            "duration": duration}
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -231,12 +274,54 @@ def run_streamlink(url: str, folder: Path, quality: str, headers: dict[str, str]
     return _run_cli(cmd, out, "streamlink", progress=progress, total=_content_length(url, headers))
 
 
+def _hls_variant_url(url: str, headers: dict[str, str], quality: str) -> str:
+    """Pick the variant of an HLS master playlist closest to the requested
+    quality (ffmpeg alone grabs the first — usually the lowest — variant).
+    Any failure returns the original URL."""
+    if ".m3u8" not in url.lower():
+        return url
+    try:
+        import requests
+        reply = requests.get(url, headers=headers or {}, timeout=15)
+        if reply.status_code != 200:
+            return url
+        text = reply.text
+    except Exception:
+        return url
+    variants: list[tuple[int, int, str]] = []
+    pending: tuple[int, int] | None = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            res = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+            bw = re.search(r"BANDWIDTH=(\d+)", line)
+            pending = (int(res.group(2)) if res else 0, int(bw.group(1)) if bw else 0)
+        elif line and not line.startswith("#") and pending is not None:
+            variants.append((pending[0], pending[1], line))
+            pending = None
+    if not variants:
+        return url
+    q = str(quality or "").strip().lower()
+    target = 0
+    if q not in ("best", "max", "auto", ""):
+        digits = re.sub(r"\D", "", q)
+        target = int(digits) if digits else 0
+    if target:
+        above = sorted(v for v in variants if v[0] >= target)
+        pick = above[0] if above else max(variants, key=lambda v: (v[0], v[1]))
+    else:
+        pick = max(variants, key=lambda v: (v[0], v[1]))
+    from urllib.parse import urljoin
+    return urljoin(url, pick[2])
+
+
 def run_ffmpeg(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
     exe = shutil.which("ffmpeg")
     if not exe:
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
+    url = _hls_variant_url(url, headers, quality)
     cmd = [exe, "-y", "-loglevel", "error"]
     if url.lower().startswith(("http://", "https://")):
         # ride out CDN hiccups instead of aborting the whole episode
@@ -365,12 +450,108 @@ def run_axel(url: str, folder: Path, quality: str, headers: dict[str, str], prog
                     keep_partial=True)
 
 
+def _range_total(url: str, headers: dict[str, str]) -> int:
+    """Total size from a one-byte Range probe, or 0 when the server will not
+    play along (no 206/Content-Range) — the caller then downloads sequentially."""
+    try:
+        import requests
+        with requests.get(url, headers={**(headers or {}), "Range": "bytes=0-1"},
+                          stream=True, timeout=30) as reply:
+            if reply.status_code != 206:
+                return 0
+            m = re.search(r"/(\d+)$", reply.headers.get("Content-Range") or "")
+            return int(m.group(1)) if m else 0
+    except Exception as exc:
+        log.debug("range probe failed for %s: %r", url, exc)
+        return 0
+
+
+def _parallel_download(url: str, folder: Path, out: Path, headers: dict[str, str],
+                       progress=None, parts: int = 4) -> bool:
+    """Download a large direct file over parallel byte ranges (4 connections),
+    then concatenate. Returns False (cleaning up) on any failure so the plain
+    resumable sequential path can take over."""
+    import requests
+
+    total = _range_total(url, headers)
+    if total < 8 * 1024 * 1024:
+        return False
+    bounds: list[tuple[int, int]] = []
+    step = (total + parts - 1) // parts
+    for i in range(parts):
+        start = i * step
+        if start >= total:
+            break
+        bounds.append((start, min(total - 1, start + step - 1)))
+    if len(bounds) < 2:
+        return False
+    part_paths = [folder / f"video.part{i}.tmp" for i in range(len(bounds))]
+    for p in part_paths:
+        p.unlink(missing_ok=True)
+    done = [0]
+    lock = threading.Lock()
+    failed: list[Exception] = []
+    started = time.monotonic()
+
+    def worker(idx: int, begin: int, end: int) -> None:
+        path = part_paths[idx]
+        for attempt in range(3):
+            try:
+                req_headers = {**(headers or {}), "Range": f"bytes={begin}-{end}"}
+                with requests.get(url, headers=req_headers, stream=True, timeout=60) as reply:
+                    if reply.status_code != 206:
+                        raise ValueError(f"range status {reply.status_code}")
+                    got = 0
+                    with open(path, "wb") as fh:
+                        for chunk in reply.iter_content(chunk_size=256 * 1024):
+                            if not chunk:
+                                continue
+                            fh.write(chunk)
+                            got += len(chunk)
+                            with lock:
+                                done[0] += len(chunk)
+                                current = done[0]
+                            elapsed = max(0.001, time.monotonic() - started)
+                            speed = current / elapsed
+                            _report(progress, engine="http", done=current, total=total,
+                                    pct=current / total * 100 if total else 0.0, speed=speed,
+                                    eta=((total - current) / speed) if speed > 0 else 0)
+                    if got == end - begin + 1:
+                        return
+                    raise ValueError(f"short range: {got} != {end - begin + 1}")
+            except Exception as exc:
+                if attempt == 2:
+                    failed.append(exc)
+                else:
+                    time.sleep(1)
+
+    threads = [threading.Thread(target=worker, args=(i, s, e), daemon=True)
+               for i, (s, e) in enumerate(bounds)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if failed:
+        for p in part_paths:
+            p.unlink(missing_ok=True)
+        return False
+    with open(out, "wb") as dst:
+        for p in part_paths:
+            with open(p, "rb") as src:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+    for p in part_paths:
+        p.unlink(missing_ok=True)
+    return _valid(out)
+
+
 def run_http(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
     import requests
 
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
     have = _size(out)
+    if not have and _parallel_download(url, folder, out, headers, progress):
+        return out  # fresh large file: parallel ranges beat one slow stream
     req_headers = dict(headers or {})
     if have:
         req_headers["Range"] = f"bytes={have}-"

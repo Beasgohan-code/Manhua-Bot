@@ -3691,7 +3691,7 @@ def test_download_from_sniffs_page_for_direct_streams_first(tmp_path, monkeypatc
         got = await anime._download_from("9anime:https://x/naruto", "1", tmp_path, "720")
         assert got.exists()
         assert calls[0][0] == "https://cdn.example/v.mp4"      # sniffed direct stream tried first
-        assert calls[0][1] == "https://cdn.example/"           # per-URL referer, not AllAnime's
+        assert calls[0][1] == "https://site.example/"          # embedding-page referer, not AllAnime's
 
     run(tmp_path, body)
 
@@ -3712,3 +3712,228 @@ def test_download_episode_without_ytdlp_still_tries_other_engines(tmp_path, monk
         assert got == target
 
     run(tmp_path, body)
+
+
+def test_streams_extraction_unpacks_and_decodes():
+    import base64 as _b64
+
+    from manhua import anime_sites
+
+    # p.a.c.k.e.r-packed player script hides the m3u8 behind token substitution
+    packed = ("<script>eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);return p}"
+              "('0://1.2/3.4',10,5,'https|cdn.example|v|master|m3u8'.split('|'),0,{}))</script>")
+    out = anime_sites._streams_from_html(packed, "https://site.x/w/1")
+    assert "https://cdn.example.v/master.m3u8" in out
+
+    # atob() base64 player
+    blob = _b64.b64encode(b"https://hidden.x/secret.mp4?tok=9").decode()
+    out = anime_sites._streams_from_html(f'<script>document.write(atob("{blob}"))</script>',
+                                         "https://site.x/w/1")
+    assert any("hidden.x/secret.mp4" in u for u in out)
+
+    # data-* attributes, relative stream URLs, &amp; unescaping
+    html = ('<div data-video="https://cdn.x/h.m3u8"></div>'
+            '<script>var v="/media/ep1/master.m3u8";</script>'
+            '<video src="https://cdn.x/v.mp4?tok=1&amp;exp=9"></video>')
+    out = anime_sites._streams_from_html(html, "https://site.x/watch/1")
+    assert "https://cdn.x/h.m3u8" in out
+    assert "https://site.x/media/ep1/master.m3u8" in out
+    assert any("tok=1&exp=9" in u for u in out)
+
+    # known ad-network iframes are filtered
+    out = anime_sites._streams_from_html('<iframe src="https://propellerads.example/pop"></iframe>'
+                                         '<iframe src="https://player.x/e/1"></iframe>', "https://s.x/")
+    assert not any("propellerads" in u for u in out) and any("player.x" in u for u in out)
+
+
+def test_generic_search_falls_back_to_common_urls(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, text, status=200):
+            self.text, self.status_code = text, status
+
+    def fake_get(url, base="", timeout=15, **kw):
+        if "/find" in url:
+            return Reply("nope", 404)
+        if "?s=" in url:
+            return Reply("<div class='card'><a href='/anime/solo-leveling/' title='Solo Leveling'>Solo Leveling</a>"
+                         "<img data-src='/c.jpg'></div>")
+        return Reply("", 404)
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get)
+    rows = anime_sites._generic_search("https://dead.test", "Dead", "dead", "/find?q={q}", r"/anime/", "solo")
+    assert rows and rows[0]["title"] == "Solo Leveling" and rows[0]["id"].startswith("dead:")
+
+
+def test_generic_series_decimal_and_container_episodes(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, text, status=200):
+            self.text, self.status_code = text, status
+
+    page = ("<h1>Show</h1>"
+            "<a href='/watch/show/episode-12.5'>Episode 12.5</a>"
+            "<div class='episode-list'><a href='/v/99120'>EP 13</a></div>"
+            "<a href='/watch/show/episode-1'>Episode 1</a>"
+            "<aside><a href='/watch/zzz-other/episode-1'>Episode 1</a></aside>")
+    monkeypatch.setattr(anime_sites, "_get", lambda url, base="", timeout=15, **kw: Reply(page))
+    info = anime_sites._generic_series("https://x.test", "x", "https://x.test/anime/show/")
+    nums = [e["num"] for e in info["episodes"]]
+    assert nums == ["1", "12.5", "13"]
+    assert all("zzz-other" not in e["url"] for e in info["episodes"])
+
+
+def test_wp_series_falls_back_to_generic_scan(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, text, status=200):
+            self.text, self.status_code = text, status
+
+    page = ("<h1>WpShow</h1><a href='/wpshow/episode-1/'>Episode 1</a>"
+            "<a href='/wpshow/episode-2/'>Episode 2</a>")
+    monkeypatch.setattr(anime_sites, "_get", lambda url, base="", timeout=15, **kw: Reply(page))
+    info = anime_sites._wp_anime_series("https://wp.test", "wp", "https://wp.test/anime/wpshow/")
+    assert [e["num"] for e in info["episodes"]] == ["1", "2"]
+
+
+def test_rank_sources_prefers_requested_quality():
+    from manhua import anime
+
+    items = [("https://cdn.x/v-480p.mp4", ""), ("https://cdn.x/master.m3u8", ""),
+             ("https://cdn.x/v-1080p.mp4", ""), ("https://embed.x/e/1", "")]
+    ranked = [u for u, _ in anime._rank_sources(items, "720")]
+    assert ranked[0].endswith("v-1080p.mp4")   # only direct file at/above target
+    assert ranked[1].endswith("master.m3u8")   # hint-less HLS: engine picks variant
+    assert ranked[2].endswith("v-480p.mp4")    # below target, best of those
+    assert ranked[3].endswith("/e/1")          # embed page last
+
+    best = [u for u, _ in anime._rank_sources(items, "best")]
+    assert best[0].endswith("v-1080p.mp4") and best[1].endswith("v-480p.mp4")
+
+    exact = [u for u, _ in anime._rank_sources(
+        [("https://c/x-1080.mp4", ""), ("https://c/x-720.mp4", "")], "720")]
+    assert exact[0].endswith("x-720.mp4")      # closest above target wins
+
+
+def test_expand_sources_two_level_sniff_and_referer(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        async def fake_sources(sid, ep):
+            return ["https://site.example/watch/show-ep-1"]
+
+        pages = {
+            "https://site.example/watch/show-ep-1": ["https://player.example/e/abc"],
+            "https://player.example/e/abc": ["https://cdn.example/v-720p.mp4"],
+        }
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        monkeypatch.setattr(anime, "_sniff_streams", lambda url: pages.get(url, []))
+        calls = []
+
+        def fake_blocking(url, folder, quality, headers, progress=None):
+            calls.append((url, headers.get("Referer")))
+            out = folder / "video.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 3000)
+            return out
+
+        monkeypatch.setattr(anime, "_blocking_download", fake_blocking)
+        got = await anime._download_from("ex:https://site.example/show", "1", tmp_path, "720")
+        assert got.exists()
+        assert calls[0][0] == "https://cdn.example/v-720p.mp4"   # iframe sniffed to a direct file
+        assert calls[0][1] == "https://player.example/"          # iframe page is the referer
+
+    run(tmp_path, body)
+
+
+def test_probe_media_gate(tmp_path, monkeypatch):
+    from manhua import anime, engines
+
+    path = tmp_path / "v.mp4"
+    path.write_bytes(b"x" * 3000)
+    monkeypatch.setattr(engines, "_ffprobe_json",
+                        lambda p: {"streams": [{"codec_type": "video"}], "format": {"duration": "1500.5"}})
+    assert anime._media_acceptable(engines, path) is True
+    monkeypatch.setattr(engines, "_ffprobe_json",
+                        lambda p: {"streams": [{"codec_type": "audio"}], "format": {"duration": "1500"}})
+    assert anime._media_acceptable(engines, path) is False   # audio-only "video"
+    monkeypatch.setattr(engines, "_ffprobe_json",
+                        lambda p: {"streams": [{"codec_type": "video"}], "format": {"duration": "0.4"}})
+    assert anime._media_acceptable(engines, path) is False   # truncated/fake
+    monkeypatch.setattr(engines, "_ffprobe_json", lambda p: None)
+    assert anime._media_acceptable(engines, path) is True    # unknown probe never blocks
+
+
+def test_ffmpeg_picks_hls_variant_for_quality(tmp_path, monkeypatch):
+    import requests
+
+    from manhua import engines
+
+    master = ("#EXTM3U\n"
+              "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n"
+              "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1280x720\n720.m3u8\n"
+              "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080\n1080.m3u8\n")
+
+    class Reply:
+        status_code = 200
+        text = master
+
+    monkeypatch.setattr(requests, "get", lambda url, **kw: Reply())
+    seen = {}
+
+    def fake_run_cli(cmd, out, engine, **kw):
+        seen["cmd"] = cmd
+        out.write_bytes(b"x" * 3000)
+        return out
+
+    monkeypatch.setattr(engines, "_run_cli", fake_run_cli)
+    monkeypatch.setattr(engines.shutil, "which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
+    engines.run_ffmpeg("https://cdn.x/master.m3u8", tmp_path, "720", {})
+    assert "https://cdn.x/720.m3u8" in seen["cmd"]
+
+
+def test_http_engine_parallel_range_download(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from manhua import engines
+
+    payload = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 40000  # ~10 MB > parallel threshold
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes="):
+                first, _, last = rng[6:].partition("-")
+                begin = int(first or 0)
+                end = int(last) if last else len(payload) - 1
+                end = min(end, len(payload) - 1)
+                chunk = payload[begin:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {begin}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    except OSError:
+        import pytest
+        pytest.skip("localhost sockets unavailable")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        got = engines.run_http(f"http://127.0.0.1:{server.server_address[1]}/v.mp4", tmp_path, "720", {})
+        assert got is not None and got.read_bytes() == payload
+    finally:
+        server.shutdown()
+        server.server_close()
