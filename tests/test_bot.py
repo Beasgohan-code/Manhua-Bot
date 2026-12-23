@@ -2754,3 +2754,23 @@ def test_auto_upload_button_and_subscriptions_page(tmp_path, monkeypatch):
         assert "One Piece" in shown and any(d.startswith("auf:") for d in bot.buttons(UID))
 
     run(tmp_path, body)
+
+
+def test_home_page_is_mode_aware_for_anime(tmp_path, monkeypatch):
+    from manhua import mode
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode.set_mode("anime")
+        await router.on_message(bot, message("/start"))
+        _chat, text, markup = bot.sent[-1]
+        assert "Anime search" in text and "Auto upload" in text
+        datas = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
+        assert datas[0] == "anime" and "animesubs" in datas and "animesources" in datas
+        await mode.set_mode("manga")
+        await router.on_message(bot, message("/start"))
+        _chat, text, markup = bot.sent[-1]
+        assert "sites</b> at once" in text
+
+    run(tmp_path, body)
