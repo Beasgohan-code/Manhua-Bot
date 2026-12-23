@@ -103,10 +103,38 @@ async def clear_recent(bot, query, *_):
 
 
 @button("lucky")
+@command("random", "lucky", about="Find a random title", section="Reading")
 async def surprise_me(bot, query, *_):
     words = ["solo", "love", "magic", "hero", "dragon", "reborn", "villain", "academy"]
-    await ui.toast(query, "🎲 Finding something…")
+    if hasattr(query, "answer"):
+        await ui.toast(query, "🎲 Finding something…")
     await run(bot, query, random.choice(words))
+
+
+async def _remember_view(uid: int, mid: str) -> None:
+    try:
+        viewed = [m for m in (await db.settings(uid)).get("viewed", []) if m != mid]
+        viewed.insert(0, mid)
+        await db.set_setting(uid, "viewed", viewed[:10])
+    except Exception:
+        pass
+
+
+@command("continue", "resume", about="Open the manga you viewed last", section="Reading")
+@button("continue")
+async def continue_reading(bot, target, *_):
+    uid = target.from_user.id
+    viewed = list((await db.settings(uid)).get("viewed", []))
+    mid = None
+    for candidate in viewed:
+        if await db.ref(candidate):
+            mid = candidate
+            break
+    if not mid:
+        return await ui.show(bot, target, ui.head("▶️ Continue") + ui.note(
+            "Nothing to continue yet. Open a manga and it will appear here."),
+            ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
+    await open_manga(bot, target, mid)
 
 
 async def on_text(bot, message, text: str) -> None:
@@ -354,6 +382,7 @@ async def open_manga(bot, target, mid, qid=""):
     if qid:
         _last[uid] = qid
     manga = await load(mid)
+    await _remember_view(uid, mid)
     if hasattr(target, "data"):
         await ui.toast(target, "Opening…")
     others = await siblings(uid, manga)
