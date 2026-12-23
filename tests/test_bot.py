@@ -3165,3 +3165,79 @@ def test_blocking_download_tries_engines_in_order(tmp_path, monkeypatch):
     monkeypatch.setattr(anime, "_ytdlp_opts", lambda *a, **k: {})
     out = anime._blocking_download("https://cdn.x/v.mp4", tmp_path, "best", {})
     assert out.exists() and calls[:2] == ["yt-dlp", "aria2"]
+
+
+def test_anime_page_metadata_extraction(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        status_code = 200
+        text = ("<html><head><meta property='og:description' content='A great story.'>"
+                "<script type='application/ld+json'>{\"@type\":\"TVSeries\",\"aggregateRating\":{\"ratingValue\":9.1},"
+                "\"datePublished\":\"2023-01-01\"}</script></head><body>"
+                "<h1>Solo Leveling</h1><div class='genres'><a>Action</a><a>Fantasy</a></div>"
+                "<span>217,582 views</span><span>Uncensored</span>"
+                "<a href='/anime/solo-leveling/episode-1'>Episode 1</a></body></html>")
+
+    monkeypatch.setattr(anime_sites, "_get", lambda *a, **k: Reply())
+    info = anime_sites._generic_series("https://x.test", "x", "https://x.test/anime/solo-leveling/")
+    assert info["title"] == "Solo Leveling"
+    assert info["rating"] == 9.1 and info["year"] == "2023"
+    assert "Action" in info["genres"] and "Fantasy" in info["genres"]
+    assert info["views"] == "217,582" and info["censored"] is False
+    assert info["description"].startswith("A great story")
+
+
+def test_anime_series_page_shows_metadata_and_cover(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a5555555555": {"id": "x:1", "title": "Solo Leveling", "source": "9anime"}})
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Solo Leveling", "cover": "https://cdn.x/cover.jpg",
+                    "rating": 9.1, "year": "2024", "views": "217,582", "censored": False,
+                    "genres": ["Action", "Fantasy"], "description": "A hunter rises.",
+                    "episodes": [{"num": "1", "title": "Episode 1", "url": ""},
+                                 {"num": "2", "title": "Episode 2", "url": ""}]}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        await router.on_button(bot, query("a:a5555555555:1"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "Solo Leveling" in shown and "9.1" in shown and "2024" in shown
+        assert "217,582" in shown and "Uncensored" in shown and "Action" in shown
+        assert "A hunter rises" in shown
+        datas = bot.buttons(UID)
+        assert any(d.startswith("ae:a5555555555:") for d in datas)
+        assert "aq:a5555555555" in datas and "ar:a5555555555" in datas and "af:a5555555555" in datas
+
+    run(tmp_path, body)
+
+
+def test_open_series_switches_source_when_episodes_hidden(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a6666666666": {"id": "aheaven:https://ah/x", "title": "Dragon Ball Super", "source": "AnimeHeaven"}})
+
+        async def fake_series(sid):
+            if sid.startswith("aheaven"):
+                return {"id": sid, "title": "Dragon Ball Super", "episodes": []}
+            return {"id": sid, "title": "Dragon Ball Super", "episodes": [{"num": "1", "title": "Episode 1", "url": ""}]}
+
+        async def fake_find(title, exclude=""):
+            return {"row": {"id": "9anime:https://9/x", "title": "Dragon Ball Super", "source": "9anime"},
+                    "info": await fake_series("9anime:https://9/x")}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "find_series", fake_find)
+        await router.on_button(bot, query("a:a6666666666:1"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Dragon Ball Super" in shown and "9anime" in shown
+        assert any(d.startswith("ae:") for d in bot.buttons(UID))
+
+    run(tmp_path, body)
