@@ -634,6 +634,40 @@ def _search_queries(title: str) -> list[str]:
     return unique
 
 
+async def find_series(title: str, exclude: str = "") -> dict[str, Any] | None:
+    """Find the same anime on another source that lists episodes, for empty series pages."""
+    if not title:
+        return None
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for query in _search_queries(title)[:2]:
+        try:
+            found = await search(query)
+        except Exception:
+            found = []
+        for row in found:
+            if row["id"] not in seen_ids:
+                seen_ids.add(row["id"])
+                rows.append(row)
+        if len(rows) >= 12:
+            break
+    wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
+    ranked = sorted(rows, key=lambda r: (
+        0 if r["title"].strip().lower() == title.strip().lower() else
+        1 if wanted and wanted in r["title"].lower() else
+        2 if title.split()[0].lower() in r["title"].lower() else 3))
+    for row in ranked[:10]:
+        if row["id"].split(":", 1)[0] == exclude:
+            continue
+        try:
+            info = await series(row["id"])
+        except Exception:
+            continue
+        if info and info.get("episodes"):
+            return {"row": row, "info": info}
+    return None
+
+
 async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
     """Find the same anime + episode on another site that has a real playable source."""
     if not title:
