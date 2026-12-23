@@ -20,8 +20,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 - **Anime mode:** the owner can switch the whole bot between the manga downloader and
   the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
   episodes and downloads them with yt-dlp. Searches AllAnime, AnimePahe and GogoAnime,
-  plus 18+ video sources (HAnime.tv, Hentai City, WatchHentai, HStream.moe, My Hentai Movie,
-  Hentai Ocean) when 18+ is enabled in settings.
+  plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
+  HStream.moe, My Hentai Movie, Hentai Ocean) when 18+ is enabled in settings.
+  `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
   when the main one fails or a page is missing. Per-manga options override your settings.
