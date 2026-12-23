@@ -2471,7 +2471,7 @@ def test_anime_episode_download_handler(tmp_path, monkeypatch):
         bot.send_video = fake_video
         await db.seen(UID, "Test", "testuser")
         await db.put_refs({"a1234567890": {"id": "show1", "title": "Solo Leveling"}})
-        async def fake_download(sid, ep, quality="720", title=""):
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
             sent.append(("quality", quality, ""))
             return tmp_path / "ep.mp4"
         monkeypatch.setattr(anime, "download_episode", fake_download)
@@ -2610,7 +2610,7 @@ def test_auto_anime_uploader_follows_and_sends_new_episodes(tmp_path, monkeypatc
         async def fake_series(sid):
             return {"id": sid, "title": "Solo Leveling", "episodes": list(state["eps"])}
 
-        async def fake_download(sid, ep, quality="720", title=""):
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
             return tmp_path / f"ep{ep}.mp4"
 
         monkeypatch.setattr(anime, "series", fake_series)
@@ -2727,7 +2727,7 @@ def test_anime_default_quality_saved_and_used(tmp_path, monkeypatch):
         await db.put_refs({"a4444444444": {"id": "show1", "title": "Solo", "source": "AllAnime"}})
         chosen = []
 
-        async def fake_download(sid, ep, quality="720", title=""):
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
             chosen.append(quality)
             return tmp_path / "ep.mp4"
 
@@ -2934,7 +2934,7 @@ def test_anime_download_falls_back_to_another_site(tmp_path, monkeypatch):
         async def fake_sources(sid, ep):
             return ["https://bad.example/x.mp4"] if sid.startswith("bad") else ["https://good.example/1.mp4"]
 
-        async def fake_dl(sid, ep, folder, quality):
+        async def fake_dl(sid, ep, folder, quality, progress=None):
             if sid.startswith("bad"):
                 raise RuntimeError("no stream")
             return tmp_path / "ep1.mp4"
@@ -3028,5 +3028,77 @@ def test_fallback_episode_skips_sites_without_real_streams(tmp_path, monkeypatch
         monkeypatch.setattr(anime, "episode_sources", fake_sources)
         other = await anime._fallback_episode("Overflow (Uncensored)", "1", "junk")
         assert other == "aheaven:https://ah/x"
+
+    run(tmp_path, body)
+
+
+def test_anime_multi_engine_fallback_and_progress(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        import asyncio as _a
+        calls = []
+        events = []
+
+        def fake_ytdlp(url, folder, quality, headers, progress=None):
+            calls.append(("yt-dlp", url))
+            if progress:
+                progress({"engine": "yt-dlp", "done": 5, "total": 10, "pct": 50, "speed": 2048, "eta": 2})
+            raise RuntimeError("yt-dlp failed")
+
+        def fake_aria2(url, folder, headers, out_name, progress=None, timeout=1200):
+            calls.append(("aria2", url))
+            if progress:
+                progress({"engine": "aria2", "done": 10, "total": 10, "pct": 100, "speed": 0, "eta": 0})
+            out = folder / out_name
+            folder.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"x" * 2048)
+            return out
+
+        monkeypatch.setattr(anime, "_ytdlp_opts", lambda *a, **k: {})
+        # patch yt_dlp import path used inside _blocking_download
+        import types, sys
+        fake_mod = types.ModuleType("yt_dlp")
+
+        class YDL:
+            def __init__(self, opts): self.opts = opts
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def extract_info(self, url, download=True):
+                raise RuntimeError("yt-dlp failed")
+
+        fake_mod.YoutubeDL = YDL
+        monkeypatch.setitem(sys.modules, "yt_dlp", fake_mod)
+        monkeypatch.setattr(anime, "_blocking_aria2", fake_aria2)
+        path = await _a.to_thread(anime._blocking_download, "https://cdn.x/v.mp4", tmp_path, "best",
+                                  {}, lambda p: events.append(p))
+        assert path.exists() and calls[0][0] == "aria2"
+        assert events and events[-1]["pct"] == 100.0
+
+    run(tmp_path, body)
+
+
+def test_anime_range_parser_and_progress_html(tmp_path):
+    from manhua.text import parse_picks
+    from manhua.handlers import anime as anime_h
+
+    assert parse_picks("1-3, 7") == [(1.0, 3.0), (7.0, 7.0)]
+    html = anime_h._progress_html("Overflow", "1", "best",
+                                  {"engine": "aria2", "done": 5 * 1024 * 1024, "total": 10 * 1024 * 1024,
+                                   "pct": 50.0, "speed": 2 * 1024 * 1024, "eta": 3})
+    assert "Overflow" in html and "aria2" in html and "2.0 MB/s" in html and "50%" in html and "3s" in html
+    assert anime_h._speed_text(2048) == "2 KB/s"
+    assert anime_h._eta_text(65) == "1m 05s"
+    assert anime_h._size_text(1536) == "1.5 KB"
+
+
+def test_anime_engines_command(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/animeengines"))
+        shown = bot.text_sent_to(UID)
+        assert "Anime download engines" in shown and "HTTP fallback" in shown
+        assert any(d == "anime" for d in bot.buttons(UID))
 
     run(tmp_path, body)
