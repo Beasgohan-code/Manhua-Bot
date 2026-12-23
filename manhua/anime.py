@@ -155,21 +155,22 @@ from . import anime_sites  # noqa: E402
 async def _extra_search(query: str) -> list[dict[str, Any]]:
     """AllAnime + AnimePahe (best effort; blocked/empty just return nothing)."""
     out: list[dict[str, Any]] = []
-    for part in await asyncio.gather(_timed(_search_allanime(query)),
-                                     _timed(asyncio.to_thread(_blocking_pahe_search, query)),
+    for part in await asyncio.gather(_timed(_search_allanime(query), 5.0),
+                                     _timed(asyncio.to_thread(_blocking_pahe_search, query), 5.0),
                                      return_exceptions=True):
         if isinstance(part, list):
             out.extend(part)
     return out
 
 
-async def search(query: str, adult: bool = False, progress=None) -> list[dict[str, Any]]:
+async def search(query: str, adult: bool = False, progress=None, on_found=None) -> list[dict[str, Any]]:
     """Search every configured anime/hanime source; partial results come back in time."""
-    parts = await asyncio.gather(
-        anime_sites.search_all(query, adult=adult, progress=progress, deadline=12.0),
-        _timed(_extra_search(query), 12.0),
+    results = await asyncio.gather(
+        anime_sites.search_all(query, adult=adult, progress=progress, deadline=10.0, on_found=on_found),
+        _timed(_extra_search(query), 6.0),
         return_exceptions=True,
     )
+    parts = list(results)
     out, seen = [], set()
     for part in parts:
         if not isinstance(part, list):
