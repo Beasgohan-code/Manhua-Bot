@@ -1705,14 +1705,20 @@ PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "
 
 
 async def search_all(query: str, adult: bool = False, progress=None,
-                     deadline: float = 12.0, on_found=None) -> list[dict[str, Any]]:
+                     deadline: float = 12.0, on_found=None, keys=None) -> list[dict[str, Any]]:
     """Search every configured site in parallel and return partial results in time.
 
     Sites that failed twice recently are skipped for a while (health cooldown).
     Each site has its own timeout and the whole search has a deadline, so slow or
-    dead sites never block the results that are already available.
+    dead sites never block the results that are already available. When `keys`
+    is given, only those sites are searched (the user's picked sources).
     """
     sites = all_sites(adult=adult)
+    if keys:
+        wanted = set(keys)
+        sites = [s for s in sites if s.key in wanted]
+        if not sites:
+            return []
     active = [s for s in sites if not is_down(s.key)] or sites
     active.sort(key=lambda s: PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY))
     gate = asyncio.Semaphore(SEARCH_LANES)

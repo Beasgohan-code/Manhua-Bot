@@ -168,7 +168,8 @@ async def _anime_results(qid: str, page="1"):
     adult = bool(data.get("adult"))
     markup = ui.kb(*ui.rows(buttons, 1),
                    ui.pager(place, pages, lambda n: f"anr:{qid}:{n}"),
-                   [ui.btn("Search again", "anime", "🔍"), ui.btn("Choose site", "as", "🌐")],
+                   [ui.btn("Search again", "anime", "🔍"), ui.btn("Choose site", "as", "🌐"),
+                    ui.btn("🎛 Sources", "asmf:1:all")],
                    [ui.btn("18+: on" if adult else "18+: off", "a18", "🔞", "red" if adult else None),
                     ui.btn("Recent", "arecent", "🕘"), ui.btn("Home", "home", "🏠")])
     return text, markup, picture
@@ -219,8 +220,13 @@ async def anime_group(bot, query, qid, index="0", page="1"):
          ui.btn("Home", "home", "🏠")]), picture)
 
 
-async def run_search(bot, target, query: str, site_key: str = "") -> None:
-    """Search anime with a live thinking draft/update, streaming results as sites answer."""
+async def run_search(bot, target, query: str, site_key: str = "", scope: str = "") -> None:
+    """Search anime with a live thinking draft/update, streaming results as sites answer.
+
+    scope="" uses the saved scope ("all" sources or the user's picked "mine"
+    subset); "all"/"mine" override it for this search only. A site_key always
+    searches just that site and is remembered as the last site.
+    """
     uid = target.from_user.id
     query = (query or "").strip()
     if len(query) < 2:
@@ -228,10 +234,17 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
     from .. import prefs
     choice = await prefs.load(uid)
     adult = bool(choice.get("adult"))
+    mine = [k for k in (choice.get("anime_sites") or []) if isinstance(k, str)]
+    eff_scope = (scope or str(choice.get("anime_scope") or "all")).lower()
+    keys = (mine or None) if eff_scope == "mine" else None
     if site_key:
         from .. import anime_sites
         site = anime_sites.SITES.get(site_key)
         site_name = site.name if site else site_key
+        try:
+            await db.set_setting(uid, "anime_last_site", site_key)
+        except Exception:
+            pass
         status = await ui.send(bot, uid, ui.head(f"🎬 {esc(site_name)}") + ui.note(
             f"Searching <b>{esc(cut(query, 80))}</b> on {esc(site_name)}…"))
         started_at = time.monotonic()
@@ -297,7 +310,8 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
     await live.start(ui.head(f"🎬 {esc(cut(query, 80))}") + "<tg-thinking>Starting search…</tg-thinking>")
     started[0] = __import__("time").monotonic()
     try:
-        found = await anime.search(query, adult=adult, progress=progress, on_found=on_found)
+        search_kw = {"keys": keys} if keys else {}
+        found = await anime.search(query, adult=adult, progress=progress, on_found=on_found, **search_kw)
     except Exception as exc:
         log.debug("anime search failed: %r", exc)
         found = []
@@ -311,10 +325,17 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
         text = ui.head("🎬 Anime search") + ui.note(
             f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name, "
             "or toggle 18+ if it is an adult title.")
-        await live.finish(text, ui.kb([ui.btn("Try again", "anime", "🔄"), ui.btn("Home", "home", "🏠")]))
+        buttons = [[ui.btn("Try again", "anime", "🔄")]]
+        if keys:
+            text += ui.note(f"Only your {len(keys)} picked sources were searched — "
+                            f"<code>/anime all {esc(cut(query, 40))}</code> tries every site.")
+            buttons.append([ui.btn("🎛 My sources", "asmf:1:all"), ui.btn("🌐 One site", "as")])
+        buttons.append([ui.btn("Home", "home", "🏠")])
+        await live.finish(text, ui.kb(*buttons))
         return
     took = int(time.monotonic() - started[0]) if started[0] else 0
-    qid = await _store_anime_results(uid, query, found, took=took, adult=adult)
+    qid = await _store_anime_results(uid, query, found, took=took, adult=adult,
+                                     only=f"your {len(keys)} sources" if keys else "")
     text, markup, picture = await _anime_results(qid, 1)
     await live.finish(text, markup, picture=picture)
 
@@ -322,7 +343,9 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
 async def anime_sources(bot, message, _):
     from .. import prefs
-    adult = bool((await prefs.load(message.from_user.id)).get("adult"))
+    choice = await prefs.load(message.from_user.id)
+    adult = bool(choice.get("adult"))
+    mine = {k for k in (choice.get("anime_sites") or []) if isinstance(k, str)}
     from .. import anime_sites
     rows = anime.sources(adult=adult)
     healthy, down = anime_sites.health_summary()
@@ -330,16 +353,18 @@ async def anime_sources(bot, message, _):
     for key, name, is_adult in rows:
         site = anime_sites.SITES.get(key)
         status = "🔴" if site is not None and anime_sites.is_down(site.key) else "✅"
-        lines.append((f"{status} {esc(name)}", "🔞 18+" if is_adult else "Anime"))
+        star = "⭐ " if key in mine else ""
+        lines.append((f"{star}{status} {esc(name)}", "🔞 18+" if is_adult else "Anime"))
     text = ui.head("🎬 Anime sources") + ui.note(
         f"I search <b>{len(rows)}</b> sources at once. "
-        f"✅ {healthy} healthy · 🔴 {down} cooling down." +
-        ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines[:80])
+        f"✅ {healthy} healthy · 🔴 {down} cooling down."
+        + (f" ⭐ <b>{len(mine)}</b> in your sources." if mine else "")
+        + ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines[:80])
     if len(lines) > 80:
         text += ui.foot(f"and {len(lines) - 80} more")
-    await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
-                                                      ui.btn("Search one site", "as", "🌐"),
-                                                      ui.btn("Settings", "s:look", "⚙️")]))
+    await ui.send(bot, message.chat.id, text, ui.kb(
+        [ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Search one site", "as", "🌐")],
+        [ui.btn("🎛 My sources", "asmf:1:all"), ui.btn("Settings", "s:look", "⚙️")]))
 
 
 @command("animecheck", about="Check which anime sources answer right now", level=OWNER, section="Owner")
@@ -409,16 +434,23 @@ async def anime_site_command(bot, message, args):
 
 @button("as")
 async def anime_site_picker(bot, target, page="1", lang="all"):
-    """Site-wise anime search: pick a source, then search it."""
+    """Site-wise anime search: pick a source, then search it.
+
+    ⭐ = in your picked sources, 📌 = last site searched; picked sites sort
+    first so the usual ones are one tap away."""
     from .. import anime_sites
-    from ..text import parse_picks  # noqa: F401
+    uid = target.from_user.id
+    choice = await prefs.load(uid)
+    mine = {k for k in (choice.get("anime_sites") or []) if isinstance(k, str)}
+    last_key = str(choice.get("anime_last_site") or "")
+    scope = str(choice.get("anime_scope") or "all")
     sites = list(anime_sites.SITES.values())
     tabs = [("all", "🌐 All"), ("sfw", "🎬 Anime"), ("adult", "🔞 18+")]
     if lang == "sfw":
         sites = [s for s in sites if not s.adult]
     elif lang == "adult":
         sites = [s for s in sites if s.adult]
-    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.name.lower()))
+    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.key not in mine, s.name.lower()))
     per_page = 21
     pages = max(1, -(-len(sites) // per_page))
     place = max(1, min(int(page or 1), pages))
@@ -426,54 +458,204 @@ async def anime_site_picker(bot, target, page="1", lang="all"):
     buttons = []
     for site in part:
         dot = "🔴 " if anime_sites.is_down(site.key) else "✅ "
-        buttons.append(ui.btn(dot + cut(site.name, 24), f"ass:{site.key}"))
+        mark = "📌 " if site.key == last_key else "⭐ " if site.key in mine else ""
+        buttons.append(ui.btn(dot + mark + cut(site.name, 24), f"ass:{site.key}"))
     healthy, down = anime_sites.health_summary()
     text = ui.head("🌐 Search one anime site") + ui.note(
-        f"<b>{len(sites)}</b> sites · ✅ {healthy} healthy · 🔴 {down} cooling down. "
-        "Tap a site to search only that site, then pick what to download.")
+        f"<b>{len(sites)}</b> sites · ✅ {healthy} healthy · 🔴 {down} cooling down."
+        + (f" ⭐ {len(mine)} in your sources." if mine else "")
+        + " Tap a site to search only that site, then pick what to download.")
+    search_label = f"🔍 My sources ({len(mine)})" if scope == "mine" and mine else "🔍 Search anime"
     await ui.show(bot, target, text, ui.kb(
         [ui.btn(label, f"as:{place}:{code}", color="blue" if code == lang else None) for code, label in tabs],
         *ui.rows(buttons, 3), ui.pager(place, pages, lambda n: f"as:{n}:{lang}"),
-        [ui.btn("Search all sites", "anime", "🔍", "green"), ui.btn("Home", "home", "🏠")]))
+        [ui.btn(search_label, "anime", "🔍", "green"), ui.btn("🎛 My sources", "asmf:1:all")],
+        [ui.btn("Home", "home", "🏠")]))
 
 
-@button("ass")
-async def anime_site_search_prompt(bot, target, site_key):
+def _anime_tab_sites(tab: str):
+    """Sites for a picker tab (all / sfw / adult), healthiest first."""
     from .. import anime_sites
-    from ..router import ask
-    site = anime_sites.SITES.get(site_key)
+    sites = list(anime_sites.SITES.values())
+    if tab == "sfw":
+        sites = [s for s in sites if not s.adult]
+    elif tab == "adult":
+        sites = [s for s in sites if s.adult]
+    sites.sort(key=lambda s: (anime_sites.is_down(s.key), s.name.lower()))
+    return sites
+
+
+async def _my_sites(uid: int) -> list[str]:
+    choice = await prefs.load(uid)
+    return [k for k in (choice.get("anime_sites") or []) if isinstance(k, str)]
+
+
+@button("asmf")
+async def my_sources_page(bot, target, page="1", tab="all"):
+    """Pick the subset of anime sources searched when the scope is 'mine'."""
+    from .. import anime_sites
+    uid = target.from_user.id
+    tab = tab if tab in ("all", "sfw", "adult") else "all"
+    mine = set(await _my_sites(uid))
+    scope = str((await prefs.load(uid)).get("anime_scope") or "all")
+    sites = _anime_tab_sites(tab)
+    per_page = 14
+    pages = max(1, -(-len(sites) // per_page))
+    try:
+        place = max(1, min(int(page or 1), pages))
+    except (TypeError, ValueError):
+        place = 1
+    part = sites[(place - 1) * per_page:place * per_page]
+    buttons = []
+    for site in part:
+        mark = "⭐" if site.key in mine else "⬜"
+        dot = "🔴" if anime_sites.is_down(site.key) else "✅"
+        buttons.append(ui.btn(f"{mark} {dot} {cut(site.name, 22)}", f"asm:{site.key}:{place}:{tab}"))
+    tabs = [("all", "🌐 All"), ("sfw", "🎬 Anime"), ("adult", "🔞 18+")]
+    text = ui.head("🎛 My anime sources") + ui.note(
+        f"⭐ picked = searched when the scope is <b>My sources</b>. "
+        f"<b>{len(mine)}</b> picked · scope now: <b>{'⭐ mine' if scope == 'mine' else '🌐 all'}</b>. "
+        "Tap sites to add/remove them.")
+    await ui.show(bot, target, text, ui.kb(
+        [ui.btn(label, f"asmf:{place}:{code}", color="blue" if code == tab else None) for code, label in tabs],
+        *ui.rows(buttons, 2), ui.pager(place, pages, lambda n: f"asmf:{n}:{tab}"),
+        [ui.btn("🌐 All in tab", f"asmb:all:{tab}"), ui.btn("⬜ None in tab", f"asmb:none:{tab}", "🗑")],
+        [ui.btn("🔍 Search", "anime", "🔍", "blue"), ui.btn("🌐 One site", "as"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("asm")
+async def my_sources_toggle(bot, query, site_key, page="1", tab="all"):
+    from .. import anime_sites
+    uid = query.from_user.id
+    mine = await _my_sites(uid)
+    site = anime_sites.SITES.get(site_key or "")
     if site is None:
         raise Gone("That anime site is not configured.")
+    if site.key in mine:
+        mine = [k for k in mine if k != site.key]
+        await ui.toast(query, f"Removed {site.name}", True)
+    else:
+        mine.append(site.key)
+        await ui.toast(query, f"⭐ Added {site.name}", True)
+    await db.set_setting(uid, "anime_sites", mine)
+    return await my_sources_page(bot, query, page, tab)
+
+
+@button("asmb")
+async def my_sources_bulk(bot, query, value, tab="all"):
+    uid = query.from_user.id
+    tab = tab if tab in ("all", "sfw", "adult") else "all"
+    tab_keys = [s.key for s in _anime_tab_sites(tab)]
+    mine = await _my_sites(uid)
+    if str(value or "").lower() == "all":
+        merged = list(dict.fromkeys([*mine, *tab_keys]))
+        await db.set_setting(uid, "anime_sites", merged)
+        await ui.toast(query, f"⭐ {len(merged)} sources picked", True)
+    else:
+        kept = [k for k in mine if k not in set(tab_keys)]
+        await db.set_setting(uid, "anime_sites", kept)
+        await ui.toast(query, "Cleared this tab", True)
+    return await my_sources_page(bot, query, "1", tab)
+
+
+async def _prompt_site_title(bot, target, site) -> None:
+    """Ask for a title to search on one specific site."""
+    from .. import anime_sites
+    from ..router import ask
     status = "🔴 not answering lately" if anime_sites.is_down(site.key) else "✅ healthy"
 
     async def answer(bot, message):
         if not message.text:
             return False
-        await run_search(bot, message, message.text.strip(), site_key)
+        await run_search(bot, message, message.text.strip(), site.key)
 
     await ask(bot, target, ui.head(f"🌐 {esc(site.name)}") + ui.kv([
         ("Site", esc(site.name)), ("Health", status), ("Type", "🔞 18+" if site.adult else "🎬 Anime"),
     ]) + ui.note("Send the anime title to search on this site:"), answer, "as")
 
 
+@button("ass")
+async def anime_site_search_prompt(bot, target, site_key):
+    from .. import anime_sites
+    site = anime_sites.SITES.get(site_key)
+    if site is None:
+        raise Gone("That anime site is not configured.")
+    await _prompt_site_title(bot, target, site)
+
+
+@button("alp")
+async def anime_last_site_prompt(bot, target, *_):
+    """Re-search the site used last time (one tap from the search prompt)."""
+    from .. import anime_sites
+    choice = await prefs.load(target.from_user.id)
+    site = anime_sites.SITES.get(str(choice.get("anime_last_site") or ""))
+    if site is None:
+        raise Gone("No last site yet — pick one with 🌐 One site… first.")
+    await _prompt_site_title(bot, target, site)
+
+
 @command("anime", "an", about="Search anime and download episodes", section="Reading")
 async def anime_command(bot, message, query):
-    if not (query or "").strip():
+    text = (query or "").strip()
+    scope = ""
+    parts = text.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() in ("all", "mine"):
+        scope, text = parts[0].lower(), parts[1].strip()
+    if len(text) < 2:
         return await ui.send(bot, message.chat.id, ui.head("🎬 Anime") + ui.note(
-            "Send an anime title after the command, e.g. <code>/anime one piece</code>."))
-    await run_search(bot, message, query)
+            "Send an anime title after the command, e.g. <code>/anime one piece</code>. "
+            "Prefix with <code>all</code> or <code>mine</code> to choose the sources for this search."))
+    await run_search(bot, message, text, scope=scope)
 
 
 @button("anime")
 async def anime_button(bot, target, *_):
+    """Anime search prompt with source-scope options (all / my sources / last site)."""
+    from .. import anime_sites
     from ..router import ask
+    uid = target.from_user.id
+    choice = await prefs.load(uid)
+    mine = [k for k in (choice.get("anime_sites") or []) if isinstance(k, str)]
+    scope = "mine" if str(choice.get("anime_scope") or "all") == "mine" else "all"
+    last_site = anime_sites.SITES.get(str(choice.get("anime_last_site") or ""))
+    if scope == "mine" and mine:
+        scope_text = f"⭐ Your {len(mine)} source{'s' if len(mine) != 1 else ''}"
+    elif scope == "mine":
+        scope_text = "⭐ My sources (none picked — searching all)"
+    else:
+        scope_text = f"🌐 All sources ({len(anime.sources(adult=bool(choice.get('adult'))))})"
+    rows_data = [("Scope", scope_text)]
+    if last_site is not None:
+        rows_data.append(("Last site", esc(last_site.name)))
+    scope_rows = [
+        [ui.btn("🌐 All sources", "asc:all", color="blue" if scope == "all" else None),
+         ui.btn(f"⭐ My sources ({len(mine)})", "asc:mine", color="blue" if scope == "mine" else None)],
+    ]
+    if last_site is not None:
+        scope_rows.append([ui.btn(f"📌 {cut(last_site.name, 28)}", "alp")])
+    scope_rows.append([ui.btn("🎛 Choose sources", "asmf:1:all"), ui.btn("🌐 One site…", "as")])
 
     async def answer(bot, message):
         if not message.text:
             return False
         await run_search(bot, message, message.text.strip())
 
-    await ask(bot, target, ui.head("🎬 Anime search") + ui.note("Send the anime title you want."), answer)
+    await ask(bot, target, ui.head("🎬 Anime search") + ui.kv(rows_data)
+              + ui.note("Send the anime title you want."), answer, extra=scope_rows)
+
+
+@button("asc")
+async def anime_scope_set(bot, query, scope):
+    """Save the anime search scope: every source, or only the picked subset."""
+    uid = query.from_user.id
+    value = "mine" if str(scope or "").lower() == "mine" else "all"
+    await db.set_setting(uid, "anime_scope", value)
+    mine = await _my_sites(uid)
+    if value == "mine" and not mine:
+        await ui.toast(query, "Pick your sources ⭐", True)
+        return await my_sources_page(bot, query, "1", "all")
+    await ui.toast(query, f"Scope: your {len(mine)} sources ⭐" if value == "mine" else "Scope: all sources 🌐", True)
+    return await anime_button(bot, query)
 
 
 @button("a")

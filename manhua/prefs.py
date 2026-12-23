@@ -28,6 +28,9 @@ DEFAULTS: dict[str, Any] = {
     # searching and following
     "langs": ["en"],
     "adult": False,
+    "anime_scope": "all",  # all sources | mine (the picked subset below)
+    "anime_sites": [],     # your picked anime source keys for scope=mine
+    "anime_last_site": "",  # last single site searched (quick re-pick)
     "watch": True,
     "every": 0,  # minutes between checks, 0 = as often as the bot checks
     "classic": False,  # simple messages for old Telegram apps

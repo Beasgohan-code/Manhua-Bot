@@ -3937,3 +3937,148 @@ def test_http_engine_parallel_range_download(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_anime_search_keys_filter(monkeypatch):
+    import asyncio as _a
+
+    from manhua import anime, anime_sites
+
+    seen = {}
+
+    async def fake_all(query, adult=False, progress=None, deadline=12.0, on_found=None, **kw):
+        seen["kw"] = kw
+        return [{"id": "9anime:x", "title": "Solo", "url": "", "cover": "", "source": "9anime"}]
+
+    async def fake_extra(query, keys=None):
+        seen.setdefault("extra_keys", []).append(keys)
+        return []
+
+    real_search_all = anime_sites.search_all
+    monkeypatch.setattr(anime_sites, "search_all", fake_all)
+    monkeypatch.setattr(anime, "_extra_search", fake_extra)
+    _a.run(anime.search("solo"))
+    assert seen["kw"] == {} and seen["extra_keys"] == [None]  # default: no keys passed anywhere
+    _a.run(anime.search("solo", keys=["9anime"]))
+    assert seen["kw"] == {"keys": ["9anime"]} and seen["extra_keys"][-1] == ["9anime"]
+
+    # search_all itself filters by keys (after the adult gate)
+    monkeypatch.setattr(anime_sites, "search_all", real_search_all)
+    fake_sites = {
+        "alpha": anime_sites.Site(key="alpha", name="Alpha",
+                                  search=lambda q: [{"id": "alpha:1", "title": "A", "url": "", "cover": "", "source": "Alpha"}]),
+        "beta": anime_sites.Site(key="beta", name="Beta",
+                                 search=lambda q: [{"id": "beta:1", "title": "B", "url": "", "cover": "", "source": "Beta"}]),
+        "adult1": anime_sites.Site(key="adult1", name="Adult", adult=True,
+                                   search=lambda q: [{"id": "adult1:1", "title": "X", "url": "", "cover": "", "source": "Adult"}]),
+    }
+    monkeypatch.setattr(anime_sites, "SITES", fake_sites)
+    anime_sites._fails.clear()
+    anime_sites._down_at.clear()
+    rows = _a.run(anime_sites.search_all("q", adult=False, keys=["alpha"]))
+    assert [r["source"] for r in rows] == ["Alpha"]
+    rows = _a.run(anime_sites.search_all("q", adult=False, keys=["adult1"]))
+    assert rows == []  # adult site excluded before key filtering
+    rows = _a.run(anime_sites.search_all("q", adult=True))
+    assert {r["source"] for r in rows} == {"Alpha", "Beta", "Adult"}
+
+
+def _button_labels(bot, prefix):
+    out = []
+    for _c, _m, _t, markup in bot.edits:
+        for row in getattr(markup, "inline_keyboard", []) or []:
+            for btn in row:
+                if (getattr(btn, "callback_data", "") or "").startswith(prefix):
+                    out.append(btn.text or "")
+    return out
+
+
+def test_anime_source_scope_options(tmp_path, monkeypatch):
+    from manhua import anime, anime_sites
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+
+        # search prompt shows the source-scope options
+        await router.on_button(bot, query("anime"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "All sources" in shown
+        assert any("My sources (0)" in t for t in _button_labels(bot, "asc:"))
+        datas = bot.buttons(UID)
+        assert any(d.startswith("asc:all") for d in datas)
+        assert any(d.startswith("asc:mine") for d in datas)
+        assert any(d.startswith("asmf:") for d in datas) and any(d == "as" for d in datas)
+
+        # my-sources picker: toggle/bulk buttons exist; bulk-all on the Anime tab
+        await router.on_button(bot, query("asmf:1:all"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "My anime sources" in shown
+        assert any(d.startswith("asm:") for d in bot.buttons(UID))
+        sfw_keys = {s.key for s in anime_sites.SITES.values() if not s.adult}
+        await router.on_button(bot, query("asmb:all:sfw"))
+        picked = (await db.settings(UID)).get("anime_sites") or []
+        assert set(picked) == sfw_keys
+
+        # scope=mine: the prompt reports the picked subset
+        await router.on_button(bot, query("asc:mine"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert f"Your {len(sfw_keys)} sources" in shown
+
+        # toggling one site off in the picker updates the saved subset
+        await router.on_button(bot, query("asmf:1:all"))
+        await router.on_button(bot, query("asm:9anime:1:all"))
+        picked = (await db.settings(UID)).get("anime_sites") or []
+        assert "9anime" not in picked
+
+        # /anime mine <title> overrides the saved scope and searches only the subset
+        await db.set_setting(UID, "anime_scope", "all")
+        captured = {}
+
+        async def fake_search(q, adult=False, progress=None, on_found=None, **kw):
+            captured.update(kw)
+            return [{"id": "nosub:https://x/a", "title": "Solo", "url": "", "cover": "", "source": "AnimeNoSub"}]
+
+        monkeypatch.setattr(anime, "search", fake_search)
+        await router.on_message(bot, message("/anime mine solo"))
+        assert captured.get("keys") == picked
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert f"only on your {len(picked)} sources" in shown
+
+    run(tmp_path, body)
+
+
+def test_anime_last_site_and_picker_markers(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.set_setting(UID, "anime_sites", ["nosub"])
+
+        async def fake_site_search(key, q, adult=False):
+            return [{"id": "9anime:https://x/a", "title": "Solo", "url": "", "cover": "", "source": "9anime"}]
+
+        monkeypatch.setattr(anime, "search_site", fake_site_search)
+        await router.on_message(bot, message("/animesite 9anime solo"))
+        settings = await db.settings(UID)
+        assert settings.get("anime_last_site") == "9anime"  # remembered
+
+        # the search prompt offers the last site; alp re-opens its title prompt
+        await router.on_button(bot, query("anime"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Last site" in shown and "9anime" in shown
+        assert any(d == "alp" for d in bot.buttons(UID))
+        await router.on_button(bot, query("alp"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Send the anime title" in shown
+
+        # one-site picker: star for picked sources, pin for the last site
+        await router.on_button(bot, query("as"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "1 in your sources" in shown
+        labels = _button_labels(bot, "ass:")
+        assert any("⭐" in text and "9anime" not in text for text in labels)  # nosub starred
+        assert any(text.startswith("✅ 📌") or text.startswith("🔴 📌") for text in labels)
+
+    run(tmp_path, body)
