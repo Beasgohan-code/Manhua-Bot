@@ -72,6 +72,19 @@ async def run_search(bot, target, query: str) -> None:
         await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2), [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
 
 
+@command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
+async def anime_sources(bot, message, _):
+    from .. import prefs
+    adult = bool((await prefs.load(message.from_user.id)).get("adult"))
+    rows = anime.sources(adult=adult)
+    lines = [(esc(name), "🔞 18+" if is_adult else "✅") for _, name, is_adult in rows]
+    text = ui.head("🎬 Anime sources") + ui.note(
+        f"I search <b>{len(rows)}</b> sources at once." +
+        ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines)
+    await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
+                                                      ui.btn("Settings", "s:look", "⚙️")]))
+
+
 @command("anime", "an", about="Search anime and download episodes", section="Reading")
 async def anime_command(bot, message, query):
     if not (query or "").strip():
@@ -108,9 +121,11 @@ async def open_series(bot, query, key, page="1"):
     place = max(1, min(int(page), pages))
     part = episodes[(place - 1) * EPS_PER_PAGE:place * EPS_PER_PAGE]
     buttons = [ui.btn(f"E{cut(ep['title'].replace('Episode ', ''), 12)}", f"ae:{key}:{ep['num']}") for ep in part]
+    source = data.get("source") or "Anime"
     text = ui.head(f"🎬 {esc(cut(info['title'], 90))}") + ui.kv([
         ("Episodes", len(episodes)),
-        ("Source", "AllAnime"),
+        ("Source", esc(source)),
+        ("Download", "video via yt-dlp"),
     ]) + ui.note("Tap an episode to download and send it here.")
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
