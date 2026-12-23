@@ -27,6 +27,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   configured; `/animesources` lists them. **Auto anime upload**: tap Auto upload on any
   anime and new episodes are downloaded and posted automatically; `/animesubs` manages
   subscriptions, and `/animenews @channel` also copies new episodes to a channel.
+  Anime search results have a quick 18+ toggle, recent-anime history, and a source list.
   `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
