@@ -230,16 +230,13 @@ async def anime_check(bot, message, _):
 
 @command("animeengines", about="Which anime download engines are installed", section="Reading")
 async def anime_engines(bot, message, _):
-    import shutil
-    from .. import anime as anime_mod
-    rows = [
-        ("yt-dlp", "✅ installed" if anime_mod.has_ytdlp() else "❌ missing"),
-        ("aria2c", "✅ installed" if shutil.which("aria2c") else "❌ missing"),
-        ("ffmpeg", "✅ installed" if shutil.which("ffmpeg") else "❌ missing"),
-        ("HTTP fallback", "✅ always available"),
-    ]
+    from .. import engines as engine_registry
+    rows = engine_registry.status_rows()
+    installed = sum(1 for _, status in rows if status.startswith("✅"))
     text = ui.head("⚙️ Anime download engines") + ui.note(
-        "Each download tries every engine in order until one succeeds.") + ui.kv(rows)
+        f"<b>{installed} of {len(rows)}</b> engines installed. Every download tries the engines in "
+        "order (HLS → ffmpeg/N_m3u8DL-RE, direct files → aria2/wget2/curl/axel) until one works.") \
+        + ui.table(("Engine", "Status"), rows)
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
                                                       ui.btn("Home", "home", "🏠")]))
 
