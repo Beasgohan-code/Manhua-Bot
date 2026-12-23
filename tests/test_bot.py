@@ -5229,3 +5229,27 @@ def test_autodel_deletes_sent_episode_after_timer(tmp_path, monkeypatch):
         assert bot.deleted == [(UID, [4242])]
 
     run(tmp_path, body)
+
+
+def test_autodel_also_covers_manga_deliveries(tmp_path, monkeypatch):
+    import asyncio as _a
+
+    from manhua import jobs
+    from manhua.router import MENU
+
+    # /autodel is a both-modes command (it now covers manga files too)
+    entry = next(e for name, e in MENU if name == "autodel")
+    assert entry.mode == ""
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(jobs, "bot", bot)
+        sent = type("M", (), {"id": 777})()
+        jobs._autodel_later(UID, sent, 1)
+        await _a.sleep(1.3)
+        assert (UID, [777]) in bot.deleted
+        jobs._autodel_later(UID, sent, 0)  # timer off: nothing scheduled
+        await _a.sleep(0.05)
+        assert bot.deleted == [(UID, [777])]
+
+    run(tmp_path, body)

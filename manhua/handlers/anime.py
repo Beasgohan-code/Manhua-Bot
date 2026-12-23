@@ -964,8 +964,8 @@ async def _schedule_autodel(bot, chat, sent, uid) -> None:
     asyncio.create_task(_later())
 
 
-@command("autodel", about="Auto-delete sent episodes in this chat after N seconds: /autodel 300",
-         section="Reading", mode="anime")
+@command("autodel", about="Auto-delete sent files in this chat after N seconds: /autodel 300",
+         section="Reading")
 async def autodel_cmd(bot, message, secs=""):
     uid = message.from_user.id
     value = (secs or "").strip().lower()

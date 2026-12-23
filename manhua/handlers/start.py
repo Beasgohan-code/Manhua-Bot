@@ -183,6 +183,7 @@ async def help_page(bot, target, *_):
         from .. import anime as anime_mod
         text += ui.details("🎬 Anime mode", ui.table(None, [
             ("🔗 Paste a link", "episode links open the series right away"),
+            ("/autodel <secs>", "sent episode files vanish from this chat after N seconds"),
             ("/anime <title>", "Search anime and download episodes"),
             ("/animesubs", "Anime with auto upload on"),
             ("/animesources", "Every anime and 18+ source"),

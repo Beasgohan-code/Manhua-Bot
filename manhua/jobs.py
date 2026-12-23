@@ -651,6 +651,23 @@ def make_caption(choice: dict, values: dict, item: Ready) -> str:
     return text if len(strip_tags(text)) <= 1000 else fill(DEFAULT_CAPTION, facts)
 
 
+def _autodel_later(chat: int, sent, secs: int) -> None:
+    """Privacy timer: delete a file we sent into the user's own chat once
+    their /autodel timer runs out (channel copies are never touched)."""
+    mid = getattr(sent, "id", None)
+    if not secs or not mid:
+        return
+
+    async def _later() -> None:
+        try:
+            await asyncio.sleep(secs)
+            await bot.delete_messages(chat, [mid])
+        except Exception:
+            pass
+
+    asyncio.create_task(_later())
+
+
 async def _deliver(task: Task, ready: list[Ready], choice: dict, values: dict, chat: int, markup=None) -> list[Message]:
     """Send all files of a job to a chat."""
     sent = []
@@ -671,6 +688,8 @@ async def _deliver(task: Task, ready: list[Ready], choice: dict, values: dict, c
         if message is None:
             raise JobError("Telegram did not accept the file")
         own_posts[(chat, message.id)] = time.monotonic()
+        if chat == task.uid:
+            _autodel_later(chat, message, int(choice.get("autodel") or 0))
         if "{link}" in choice["caption"] and chat != task.uid:
             values["link"] = message.link
             try:
