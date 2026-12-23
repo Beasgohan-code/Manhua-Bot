@@ -1299,7 +1299,7 @@ def all_sites(adult: bool = True) -> list[Site]:
     return [s for s in SITES.values() if adult or not s.adult]
 
 
-SEARCH_LANES = 24  # concurrent site searches (keeps the 512 MB Render host safe)
+SEARCH_LANES = 12  # concurrent site searches (keeps the 512 MB Render host safe)
 HEALTH_COOLDOWN = 1800  # seconds a site that failed is skipped before trying again
 _fails: dict[str, int] = {}
 _down_at: dict[str, float] = {}
@@ -1397,6 +1397,11 @@ async def search_all(query: str, adult: bool = False, progress=None,
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            from . import memguard
+            await asyncio.to_thread(memguard.trim)
+        except Exception:
+            pass
     return out[:60]
 
 
