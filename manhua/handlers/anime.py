@@ -428,8 +428,9 @@ async def anime_engines(bot, message, _):
     installed = sum(1 for _, status in rows if status.startswith("✅"))
     text = ui.head("⚙️ Anime download engines") + ui.note(
         f"<b>{installed} of {len(rows)}</b> engines installed. Every download tries the engines in "
-        "order (HLS → ffmpeg/stream-downloader/N_m3u8DL-RE, direct files → aria2/wget2/curl/axel) "
-        "until one works. The sent file is always <b>MP4 or MKV</b>, with a video thumbnail.") \
+        "order (direct .m3u8 → built-in parallel HLS engine, then yt-dlp/ffmpeg; direct files → "
+        "aria2/wget2/curl/axel) until one works. The sent file is always <b>MP4 or MKV</b>, "
+        "with a video thumbnail.") \
         + ui.table(("Engine", "Status"), rows)
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
                                                       ui.btn("Home", "home", "🏠")]))
@@ -656,6 +657,13 @@ async def anime_button(bot, target, *_):
     if last_site is not None:
         scope_rows.append([ui.btn(f"📌 {cut(last_site.name, 28)}", "alp")])
     scope_rows.append([ui.btn("🎛 Choose sources", "asmf:1:all"), ui.btn("🌐 One site…", "as")])
+    try:
+        recents = list((await db.settings(uid)).get("recent_anime", []))[:4]
+    except Exception:
+        recents = []
+    for start in range(0, len(recents), 2):
+        scope_rows.append([ui.btn(f"🕘 {cut(q, 24)}", f"arq:{i}")
+                           for i, q in enumerate(recents[start:start + 2], start)])
 
     async def answer(bot, message):
         if not message.text:

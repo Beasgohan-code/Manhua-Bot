@@ -4155,3 +4155,116 @@ def test_single_site_empty_shows_related_results(tmp_path, monkeypatch):
         assert "or anywhere else" in shown
 
     run(tmp_path, body)
+
+
+def _hls_test_server(payloads):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            code, body = self.server.payloads.get(self.path.split("?")[0], (404, b"no"))
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    except OSError:
+        import pytest
+        pytest.skip("localhost sockets unavailable")
+    server.payloads = payloads
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def test_native_hls_engine_picks_variant_and_downloads(tmp_path):
+    from manhua import engines
+
+    seg = lambda tag, n: b"\x47" + tag + bytes([n]) * 4000
+    payloads = {
+        "/master.m3u8": (200, b"#EXTM3U\n"
+                              b"#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n360.m3u8\n"
+                              b"#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1280x720\n720.m3u8\n"),
+        "/360.m3u8": (200, b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n360a.ts\n#EXTINF:6.0,\n360b.ts\n#EXT-X-ENDLIST\n"),
+        "/720.m3u8": (200, b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n720a.ts\n#EXTINF:6.0,\n720b.ts\n#EXTINF:6.0,\n720c.ts\n#EXT-X-ENDLIST\n"),
+        "/360a.ts": (200, seg(b"360a", 1)), "/360b.ts": (200, seg(b"360b", 2)),
+        "/720a.ts": (200, seg(b"720a", 3)), "/720b.ts": (200, seg(b"720b", 4)), "/720c.ts": (200, seg(b"720c", 5)),
+    }
+    server, base = _hls_test_server(payloads)
+    try:
+        got = engines.run_native_hls(f"{base}/master.m3u8", tmp_path, "720", {})
+        assert got is not None
+        assert got.read_bytes() == seg(b"720a", 3) + seg(b"720b", 4) + seg(b"720c", 5)
+        got2 = engines.run_native_hls(f"{base}/360.m3u8", tmp_path / "b", "best", {})
+        assert got2 is not None and got2.read_bytes() == seg(b"360a", 1) + seg(b"360b", 2)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_native_hls_engine_decrypts_aes128(tmp_path):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    from manhua import engines
+
+    key = bytes(range(16))
+    iv = bytes(range(16, 32))
+
+    def enc(data: bytes) -> bytes:
+        pad = 16 - (len(data) % 16)
+        data = data + bytes([pad]) * pad
+        encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return encryptor.update(data) + encryptor.finalize()
+
+    plain = [b"\x47" + b"A" * 5000, b"\x47" + b"B" * 3000]
+    playlist = ("#EXTM3U\n#EXT-X-TARGETDURATION:6\n"
+                f'#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x{iv.hex()}\n'
+                "#EXTINF:6.0,\na.ts\n#EXTINF:6.0,\nb.ts\n#EXT-X-ENDLIST\n").encode()
+    payloads = {"/p.m3u8": (200, playlist), "/key.bin": (200, key),
+                "/a.ts": (200, enc(plain[0])), "/b.ts": (200, enc(plain[1]))}
+    server, base = _hls_test_server(payloads)
+    try:
+        got = engines.run_native_hls(f"{base}/p.m3u8", tmp_path, "720", {})
+        assert got is not None and got.read_bytes() == plain[0] + plain[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_native_hls_registered_and_tried_first_for_m3u8(tmp_path, monkeypatch):
+    from manhua import anime, engines
+
+    assert engines.installed("native-hls") is True
+    assert any(key == "native-hls" for key, _ in engines.available())
+    assert any(label.startswith("Native HLS") for label, _ in engines.status_rows())
+
+    calls = []
+
+    def fake_native(url, folder, quality, headers, progress=None):
+        calls.append(url)
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / "video.mp4"
+        out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 3000)
+        return out
+
+    monkeypatch.setattr(engines, "run_native_hls", fake_native)
+    monkeypatch.setattr(engines, "installed", lambda key: key == "native-hls")
+    out = anime._blocking_download("https://cdn.x/master.m3u8", tmp_path, "720", {})
+    assert calls == ["https://cdn.x/master.m3u8"] and out.exists()
+
+
+def test_anime_prompt_shows_recent_chips(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.set_setting(UID, "recent_anime", ["Naruto", "Bleach", "One Piece"])
+        await router.on_button(bot, query("anime"))
+        datas = bot.buttons(UID)
+        assert "arq:0" in datas and "arq:1" in datas and "arq:2" in datas
+
+    run(tmp_path, body)

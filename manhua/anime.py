@@ -550,8 +550,9 @@ def _media_acceptable(registry, path: Path) -> bool:
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
     """Try every available engine until one produces a file.
 
-    Order adapts to the URL: HLS/DASH goes to ffmpeg/N_m3u8DL-RE/streamlink early,
-    plain media files go to aria2/wget2/curl/axel early; yt-dlp handles the rest.
+    Order adapts to the URL: direct .m3u8 goes to the built-in parallel HLS
+    engine first (no binaries needed), DASH/pages to yt-dlp/ffmpeg/streamlink,
+    plain media files to aria2/wget2/curl/axel early; yt-dlp handles the rest.
     """
     from . import engines as engine_registry
 
@@ -560,7 +561,12 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
     is_hls = ".m3u8" in low or ".mpd" in low
     is_file = any(ext in low for ext in (".mp4", ".webm", ".mkv", ".mov", ".avi", ".flv"))
 
-    if is_hls:
+    if ".m3u8" in low:
+        # direct HLS playlist: the built-in parallel engine needs no binaries
+        # and picks the variant for the requested quality itself
+        order = ["native-hls", "yt-dlp", "ffmpeg", "stream-downloader", "N_m3u8DL-RE",
+                 "streamlink", "aria2", "wget2", "wget", "curl", "axel", "http"]
+    elif is_hls:
         order = ["yt-dlp", "ffmpeg", "stream-downloader", "N_m3u8DL-RE", "streamlink",
                  "aria2", "wget2", "wget", "curl", "axel", "http"]
     elif is_file:

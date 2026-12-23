@@ -3,9 +3,9 @@
 Each engine is detected at runtime (binary or Python module). The downloader tries
 them in a sensible order and reports which ones are available.
 
-Engines: yt-dlp, Streamlink, FFmpeg, stream-downloader (Rust HLS), N_m3u8DL-RE,
-aria2c, you-get, Lux, gallery-dl, Wget2, wget, cURL, Axel and a resumable plain
-HTTP fallback. Desktop managers (Motrix, uGet, Persepolis, pyLoad, JDownloader)
+Engines: a built-in pure-Python parallel HLS engine, yt-dlp, Streamlink, FFmpeg,
+stream-downloader (Rust HLS), N_m3u8DL-RE, aria2c, you-get, Lux, gallery-dl, Wget2,
+wget, cURL, Axel and a resumable plain HTTP fallback (parallel ranges for big files). Desktop managers (Motrix, uGet, Persepolis, pyLoad, JDownloader)
 are GUI/server apps that cannot run headless inside the bot container — and the
 popular ones are aria2 front-ends anyway, which the aria2 engine here covers.
 """
@@ -313,6 +313,229 @@ def _hls_variant_url(url: str, headers: dict[str, str], quality: str) -> str:
         pick = max(variants, key=lambda v: (v[0], v[1]))
     from urllib.parse import urljoin
     return urljoin(url, pick[2])
+
+
+def _parse_master_variants(text: str) -> list[tuple[int, int, str]]:
+    """(height, bandwidth, uri) per variant in an HLS master playlist."""
+    variants: list[tuple[int, int, str]] = []
+    pending: tuple[int, int] | None = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            res = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+            bw = re.search(r"BANDWIDTH=(\d+)", line)
+            pending = (int(res.group(2)) if res else 0, int(bw.group(1)) if bw else 0)
+        elif line and not line.startswith("#") and pending is not None:
+            variants.append((pending[0], pending[1], line))
+            pending = None
+    return variants
+
+
+def _pick_variant(variants: list[tuple[int, int, str]], quality: str) -> tuple[int, int, str]:
+    """Variant closest to the requested height (smallest at/above it, else the
+    highest available; 'best' takes the highest)."""
+    q = str(quality or "").strip().lower()
+    target = 0
+    if q not in ("best", "max", "auto", ""):
+        digits = re.sub(r"\D", "", q)
+        target = int(digits) if digits else 0
+    if target:
+        above = [v for v in variants if v[0] >= target]
+        if above:
+            return min(above, key=lambda v: (v[0], v[1]))
+    return max(variants, key=lambda v: (v[0], v[1]))
+
+
+def _parse_media_playlist(text: str, base_url: str):
+    """(init_url|None, [(segment_url, key|None, media_sequence), ...])"""
+    from urllib.parse import urljoin
+    segments: list[tuple[str, dict | None, int]] = []
+    init_url = None
+    key: dict | None = None
+    seq = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                seq = int(line.split(":", 1)[1])
+            except ValueError:
+                pass
+        elif line.startswith("#EXT-X-MAP:"):
+            m = re.search(r'URI="([^"]+)"', line)
+            if m:
+                init_url = urljoin(base_url, m.group(1))
+        elif line.startswith("#EXT-X-KEY:"):
+            if "METHOD=NONE" in line:
+                key = None
+            else:
+                km = re.search(r'URI="([^"]+)"', line)
+                ivm = re.search(r"IV=0x([0-9a-fA-F]+)", line)
+                method = re.search(r"METHOD=([^,]+)", line)
+                key = {"uri": urljoin(base_url, km.group(1)) if km else "",
+                       "iv": bytes.fromhex(ivm.group(1)) if ivm else None,
+                       "method": method.group(1).strip() if method else ""}
+        elif not line.startswith("#"):
+            segments.append((urljoin(base_url, line), key, seq))
+            seq += 1
+    return init_url, segments
+
+
+def _hls_decrypt(data: bytes, key_bytes: bytes, iv: bytes) -> bytes | None:
+    """AES-CBC decrypt one segment and strip PKCS7 padding (None on failure)."""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        dec = Cipher(algorithms.AES(key_bytes), modes.CBC(iv)).decryptor()
+        out = dec.update(data) + dec.finalize()
+    except Exception:
+        return None
+    if out:
+        pad = out[-1]
+        if 1 <= pad <= 16 and out[-pad:] == bytes([pad]) * pad:
+            out = out[:-pad]
+    return out
+
+
+def run_native_hls(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
+    """Pure-Python HLS engine: picks the playlist variant closest to the
+    requested quality, then downloads segments in parallel with retries and
+    AES-128 decryption when needed. Needs no external binaries, so direct
+    .m3u8 links work even on a bare container."""
+    import requests
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import urljoin
+
+    if ".m3u8" not in url.lower():
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    out = folder / "video.mp4"
+
+    def fetch_text(target: str) -> str | None:
+        try:
+            reply = requests.get(target, headers=headers or {}, timeout=30)
+            if reply.status_code != 200:
+                return None
+            return reply.text
+        except Exception as exc:
+            log.debug("native-hls fetch %s failed: %r", target, exc)
+            return None
+
+    text = fetch_text(url)
+    if text is None or not text.lstrip().startswith("#EXTM3U"):
+        return None
+    playlist_url = url
+    for _hop in range(2):  # master -> variant (one extra hop for nested masters)
+        variants = _parse_master_variants(text)
+        if not variants:
+            break
+        playlist_url = urljoin(playlist_url, _pick_variant(variants, quality)[2])
+        text = fetch_text(playlist_url)
+        if text is None:
+            return None
+    init_url, segments = _parse_media_playlist(text, playlist_url)
+    if not segments or len(segments) > 20000:
+        return None
+    if any((k or {}).get("method") not in (None, "AES-128") for _u, k, _s in segments):
+        return None  # SAMPLE-AES and friends: leave to ffmpeg/yt-dlp
+
+    part_paths = [folder / f"video.hls{i}.tmp" for i in range(len(segments))]
+    for p in part_paths:
+        p.unlink(missing_ok=True)
+    keys_cache: dict[str, bytes] = {}
+    key_lock = threading.Lock()
+    done_count = [0]
+    done_bytes = [0]
+    started = time.monotonic()
+    total_segments = len(segments)
+
+    def key_bytes_for(key: dict) -> bytes | None:
+        uri = key.get("uri") or ""
+        if not uri:
+            return None
+        with key_lock:
+            if uri in keys_cache:
+                return keys_cache[uri]
+        try:
+            reply = requests.get(uri, headers=headers or {}, timeout=30)
+            if reply.status_code != 200:
+                return None
+            kb = reply.content
+        except Exception:
+            return None
+        with key_lock:
+            keys_cache[uri] = kb
+        return kb
+
+    def fetch_segment(idx: int) -> None:
+        seg_url, key, seq = segments[idx]
+        data = None
+        for attempt in range(3):
+            try:
+                reply = requests.get(seg_url, headers=headers or {}, timeout=60)
+                if reply.status_code == 200 and reply.content:
+                    data = reply.content
+                    break
+            except Exception:
+                pass
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+        if data is None:
+            raise ValueError(f"segment {idx} failed after retries")
+        if key:
+            kb = key_bytes_for(key)
+            if not kb:
+                raise ValueError("hls key fetch failed")
+            iv = key.get("iv")
+            if iv is None:
+                iv = int(seq).to_bytes(16, "big")  # IV defaults to media sequence
+            plain = _hls_decrypt(data, kb, iv)
+            if plain is None:
+                raise ValueError("hls decrypt failed")
+            data = plain
+        part_paths[idx].write_bytes(data)
+        with key_lock:
+            done_count[0] += 1
+            done_bytes[0] += len(data)
+            done_n, done_b = done_count[0], done_bytes[0]
+        elapsed = max(0.001, time.monotonic() - started)
+        speed = done_b / elapsed
+        eta = ((total_segments - done_n) / (done_n / elapsed)) if done_n else 0
+        _report(progress, engine="native-hls", done=done_b, total=0,
+                pct=done_n / total_segments * 100 if total_segments else 0.0,
+                speed=speed, eta=eta)
+
+    try:
+        init_data = b""
+        if init_url:
+            reply = requests.get(init_url, headers=headers or {}, timeout=60)
+            if reply.status_code != 200:
+                return None
+            init_data = reply.content
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(fetch_segment, i) for i in range(total_segments)]
+            for fut in futures:
+                fut.result()  # first failure aborts the engine
+    except Exception as exc:
+        log.debug("native-hls failed for %s: %r", url, exc)
+        for p in part_paths:
+            p.unlink(missing_ok=True)
+        _discard(out)
+        return None
+    with open(out, "wb") as fh:
+        if init_data:
+            fh.write(init_data)
+        for p in part_paths:
+            with open(p, "rb") as src:
+                shutil.copyfileobj(src, fh, length=1024 * 1024)
+    for p in part_paths:
+        p.unlink(missing_ok=True)
+    if _valid(out):
+        _report(progress, engine="native-hls", done=_size(out), total=_size(out),
+                pct=100.0, speed=0, eta=0)
+        return out
+    _discard(out)
+    return None
 
 
 def run_ffmpeg(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path | None:
@@ -716,6 +939,7 @@ def _has_py(module: str) -> bool:
 
 ENGINES: list[tuple[str, str, object, bool]] = [
     # (key, label, runner, is_media_downloader)
+    ("native-hls", "Native HLS (parallel)", run_native_hls, True),
     ("yt-dlp", "yt-dlp", run_ytdlp, True),
     ("streamlink", "Streamlink", run_streamlink, True),
     ("ffmpeg", "FFmpeg", run_ffmpeg, True),
@@ -742,8 +966,8 @@ def installed(key: str) -> bool:
         return shutil.which("you-get") is not None or _has_py("you_get")
     if key == "gallery-dl":
         return shutil.which("gallery-dl") is not None or _has_py("gallery_dl")
-    if key == "http":
-        return True
+    if key in ("http", "native-hls"):
+        return True  # pure-Python engines: always available
     if key == "N_m3u8DL-RE":
         return shutil.which("N_m3u8DL-RE") is not None or shutil.which("nm3u8dl-re") is not None
     return shutil.which(key) is not None

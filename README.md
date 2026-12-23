@@ -19,9 +19,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   job survives a restart.
 - **Anime mode:** the owner can switch the whole bot between the manga downloader and
   the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
-  episodes and downloads them with a multi-engine layer (yt-dlp, ffmpeg, stream-downloader,
-  aria2, wget2, wget, curl, axel, streamlink… — auto-detected, tried in order, `/animeengines`
-  shows what's installed). The sent file is always MP4 or MKV with a generated thumbnail, and
+  episodes and downloads them with a multi-engine layer (a built-in parallel native HLS
+  engine, yt-dlp, ffmpeg, stream-downloader, aria2, wget2, wget, curl, axel, streamlink… —
+  auto-detected, tried in order, `/animeengines` shows what's installed). The sent file is always MP4 or MKV with a generated thumbnail, and
   the quality picker only offers qualities the episode actually has. Searches AllAnime,
   AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
@@ -29,7 +29,8 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
   and "Download all" runs with bounded parallel workers. Verified
   per-site scrapers cover
-  **142 real anime/hentai sites (144 sources with AllAnime + AnimePahe)** — each configured
+  **127 real anime/hentai sites (129 sources with AllAnime + AnimePahe)**, DNS-audited so
+  only answering domains are registered — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,
   Anikage, Animex, AniDream, AnimeSaturn, Anoboy, AnimePahe mirrors, HiAnime, HAnime.tv,
