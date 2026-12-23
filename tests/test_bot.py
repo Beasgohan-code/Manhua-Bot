@@ -2440,8 +2440,9 @@ def test_owner_mode_switch_and_anime_search(tmp_path, monkeypatch):
         assert mode.current() == "anime"
         assert "Anime downloader" in (bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID))
 
-        async def fake_search(query):
-            return [{"id": "show1", "title": "Solo Leveling", "url": "https://allmanga.to/anime/show1", "cover": ""}]
+        async def fake_search(query, adult=False):
+            return [{"id": "show1", "title": "Solo Leveling", "url": "https://allmanga.to/anime/show1",
+                     "cover": "", "source": "AllAnime"}]
         async def fake_series(sid):
             return {"id": sid, "title": "Solo Leveling", "cover": "",
                     "episodes": [{"num": "1", "title": "Episode 1", "url": ""}]}
@@ -2491,3 +2492,48 @@ def test_anime_search_aggregates_sources_offline(monkeypatch):
         {"id": "gogo:solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "GogoAnime"}])
     found = _a.run(anime.search("solo"))
     assert len(found) == 1  # deduped same title across sources
+
+
+def test_anime_adult_sources_gated_and_parsed(monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def fake_all(q):
+        return [{"id": "x1", "title": "Solo", "url": "", "cover": "", "source": "AllAnime"}]
+
+    called = {"adult": 0}
+
+    async def fake_adult(q):
+        called["adult"] += 1
+        return [{"id": "hanime:slug", "title": "Hentai Title", "url": "", "cover": "", "source": "HAnime.tv"}]
+
+    monkeypatch.setattr(anime, "_search_allanime", fake_all)
+    monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
+    monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
+    monkeypatch.setattr(anime, "_search_adult", fake_adult)
+    assert len(_a.run(anime.search("solo", adult=False))) == 1
+    assert called["adult"] == 0
+    both = _a.run(anime.search("solo", adult=True))
+    assert called["adult"] == 1 and len(both) == 2
+    assert any(x["id"].startswith("hanime:") for x in both)
+
+    # offline parsing of hanime search response
+    class Reply:
+        status_code = 200
+        def json(self):
+            return {"hits": '[{"slug":"abc","name":"Test Hentai","cover_url":"https://x/c.jpg"}]'}
+
+    monkeypatch.setattr(anime.requests, "post", lambda *a, **k: Reply())
+    rows = anime._blocking_hanime_search("test")
+    assert rows and rows[0]["id"] == "hanime:abc" and rows[0]["source"] == "HAnime.tv"
+
+    # offline parsing of a tube site HTML
+    class GetReply:
+        status_code = 200
+        text = "<div class='video-block'><a href='/v/one/'><img src='/c.jpg'></a><span class='title'>One</span></div>"
+    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: GetReply())
+    tubes = anime._blocking_tube_search("hcity", "Hentai City", "https://hentaicity.com", ["/search/{q}/"], "one")
+    assert tubes and tubes[0]["id"].startswith("hcity:") and tubes[0]["title"] == "One"
+    # every adult tube entry has a unique prefix and base URL
+    assert len({t[0] for t in anime.ADULT_TUBES}) == len(anime.ADULT_TUBES)
+    assert all(t[2].startswith("https://") for t in anime.ADULT_TUBES)
