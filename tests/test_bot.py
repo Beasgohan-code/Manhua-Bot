@@ -2865,3 +2865,31 @@ def test_animecheck_command(tmp_path, monkeypatch):
         assert "Anime source check" in shown and "Working" in shown
 
     run(tmp_path, body)
+
+
+def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
+    import config
+    from manhua import anime, anime_watch, ownerlog
+
+    async def body():
+        monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+        episode = tmp_path / "anime" / "show_1" / "ep.mp4"
+        episode.parent.mkdir(parents=True)
+        episode.write_bytes(b"video")
+        anime.cleanup(episode)
+        assert not episode.exists() and not episode.parent.exists()
+
+        old = tmp_path / "anime" / "old_show" / "ep.mp4"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"x")
+        import os, time as _t
+        past = _t.time() - 48 * 3600
+        os.utime(old.parent, (past, past))
+        assert anime.cleanup_old(12) >= 1 and not old.parent.exists()
+
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        page = await ownerlog.report(bot, "💚 Bot health")
+        assert "Anime" in page and "100 sources" in page and "Mode" in page
+
+    run(tmp_path, body)
