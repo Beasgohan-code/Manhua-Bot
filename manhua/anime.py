@@ -135,16 +135,38 @@ def _blocking_gogo_search(query: str) -> list[dict[str, Any]]:
     return out
 
 
+SEARCH_TIMEOUT = 18.0   # seconds a single search may take before returning partial results
+SEARCH_LANES = 16       # concurrent source requests (keeps the 512 MB host safe)
+
+
+async def _timed(coro, seconds: float | None = None):
+    """Run one source lookup with a timeout; failures and timeouts become []."""
+    try:
+        return await asyncio.wait_for(coro, timeout=SEARCH_TIMEOUT if seconds is None else seconds)
+    except Exception:
+        return []
+
+
 async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
-    """Search AllAnime, AnimePahe and GogoAnime (plus 18+ sources when allowed)."""
+    """Search every anime source in parallel with a per-source timeout.
+
+    Slow or dead sites never hold the whole search: whatever answers in time is
+    returned, fastest sources included.
+    """
+    gate = asyncio.Semaphore(SEARCH_LANES)
+
+    async def guarded(coro):
+        async with gate:
+            return await _timed(coro)
+
     jobs = [
-        _search_allanime(query),
-        asyncio.to_thread(_blocking_pahe_search, query),
-        asyncio.to_thread(_blocking_gogo_search, query),
-        _search_wp(query),
+        guarded(_search_allanime(query)),
+        guarded(asyncio.to_thread(_blocking_pahe_search, query)),
+        guarded(asyncio.to_thread(_blocking_gogo_search, query)),
+        guarded(_search_wp(query)),
     ]
     if adult:
-        jobs.append(_search_adult(query))
+        jobs.append(guarded(_search_adult(query)))
     parts = await asyncio.gather(*jobs, return_exceptions=True)
     out, seen = [], set()
     for part in parts:
@@ -156,7 +178,7 @@ async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
                 continue
             seen.add(key)
             out.append(item)
-    return out[:40]
+    return out[:60]
 
 
 async def series(sid: str) -> dict[str, Any] | None:
@@ -626,9 +648,15 @@ async def _tube_series(sf: str, base: str, url: str) -> dict[str, Any] | None:
 
 
 async def _search_adult(query: str) -> list[dict[str, Any]]:
-    jobs = [asyncio.to_thread(_blocking_hanime_search, query)]
+    gate = asyncio.Semaphore(12)
+
+    async def one(coro):
+        async with gate:
+            return await _timed(coro)
+
+    jobs = [one(asyncio.to_thread(_blocking_hanime_search, query))]
     for sf, name, base, paths in ADULT_TUBES:
-        jobs.append(asyncio.to_thread(_blocking_tube_search, sf, name, base, paths, query))
+        jobs.append(one(asyncio.to_thread(_blocking_tube_search, sf, name, base, paths, query)))
     parts = await asyncio.gather(*jobs, return_exceptions=True)
     out = []
     for part in parts:
