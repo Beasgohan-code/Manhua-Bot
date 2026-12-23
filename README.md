@@ -21,7 +21,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
   episodes and downloads them with yt-dlp. Searches AllAnime, AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
-  HStream.moe, My Hentai Movie, Hentai Ocean) when 18+ is enabled in settings.
+  HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
+  is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
+  and "Download all" runs with bounded parallel workers.
   `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
