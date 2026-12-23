@@ -261,6 +261,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             await sender(uid, str(path), caption=caption, supports_streaming=True)
         else:
             await bot.send_document(uid, str(path), caption=caption)
+        anime.cleanup(path)
         if status:
             await ui.edit(bot, status, ui.note(f"✅ Episode {esc(str(ep))} sent above."),
                           ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
@@ -312,6 +313,7 @@ async def download_all(bot, query, key, _ep, quality="720"):
                     await sender(uid, str(path), caption=caption, supports_streaming=True)
                 else:
                     await bot.send_document(uid, str(path), caption=caption)
+                anime.cleanup(path)
                 done += 1
             except Exception as exc:
                 log.info("anime batch %s %s failed: %r", data.get("id"), ep.get("num"), exc)
