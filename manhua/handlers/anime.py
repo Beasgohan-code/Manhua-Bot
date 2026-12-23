@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from .. import anime, db, mode, ui
@@ -10,6 +11,8 @@ from ..text import cut, digest, esc
 
 log = logging.getLogger("anime.handler")
 EPS_PER_PAGE = 24
+QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "✨ Best")]
+BATCH_WORKERS = 2  # episodes downloaded at once for "all episodes"
 
 
 @command("mode", about="Owner: switch between manga and anime downloader", level=OWNER, section="Owner")
@@ -129,29 +132,110 @@ async def open_series(bot, query, key, page="1"):
     ]) + ui.note("Tap an episode to download and send it here.")
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
+        [ui.btn(f"Download all ({len(episodes)})", f"aq:{key}", "📥", "green")],
         [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
 
 
+def _quality_kb(key: str, ep: str, prefix: str = "ae") -> object:
+    buttons = [ui.btn(label, f"{prefix}:{key}:{ep}:{q}") for q, label in QUALITIES]
+    return ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:1", "🔙")])
+
+
 @button("ae")
-async def download_episode(bot, query, key, ep):
+async def pick_quality(bot, query, key, ep, quality=""):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    if not quality:
+        return await ui.show(bot, query, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.kv([
+            ("Episode", esc(str(ep))),
+            ("Source", esc(data.get("source") or "Anime")),
+        ]) + ui.note("Pick a download quality:"), _quality_kb(key, str(ep)))
+    await _download_one(bot, query, key, str(ep), quality)
+
+
+async def _download_one(bot, query, key, ep, quality) -> None:
     data = await db.ref(key)
     if not data:
         raise Gone("This anime result is too old. Search again.")
     uid = query.from_user.id
     status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.note(
-        f"Downloading episode <b>{esc(str(ep))}</b>… this can take a minute."))
+        f"Downloading episode <b>{esc(str(ep))}</b> ({esc(quality)})… this can take a minute."))
     try:
-        path = await anime.download_episode(data["id"], str(ep))
-        caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep))}"
+        path = await anime.download_episode(data["id"], str(ep), quality=quality)
+        caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
         sender = getattr(bot, "send_video", None)
         if sender is not None:
             await sender(uid, str(path), caption=caption, supports_streaming=True)
         else:
             await bot.send_document(uid, str(path), caption=caption)
         if status:
-            await ui.edit(bot, status, ui.note("✅ Episode sent above."))
+            await ui.edit(bot, status, ui.note(f"✅ Episode {esc(str(ep))} sent above."),
+                          ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
         log.info("anime episode %s %s failed: %r", data.get("id"), ep, exc)
         if status:
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(str(exc)[:250])),
                           ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("aq")
+async def pick_batch_quality(bot, query, key):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    info = await anime.series(data["id"])
+    total = len((info or {}).get("episodes") or [])
+    if not total:
+        raise Gone("No episodes found for this anime.")
+    await ui.show(bot, query, ui.head(f"📥 Download all — {esc(cut(data['title'], 70))}") + ui.kv([
+        ("Episodes", total), ("At once", BATCH_WORKERS),
+    ]) + ui.note("Pick a quality for every episode:"), _quality_kb(key, "all", prefix="aa"))
+
+
+@button("aa")
+async def download_all(bot, query, key, _ep, quality="720"):
+    data = await db.ref(key)
+    if not data:
+        raise Gone("This anime result is too old. Search again.")
+    info = await anime.series(data["id"])
+    episodes = (info or {}).get("episodes") or []
+    if not episodes:
+        raise Gone("No episodes found for this anime.")
+    uid = query.from_user.id
+    status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(data['title'], 70))}") + ui.note(
+        f"Downloading <b>{len(episodes)}</b> episodes ({esc(quality)}) with {BATCH_WORKERS} workers…"))
+    sem = asyncio.Semaphore(BATCH_WORKERS)
+    done = 0
+    failed = 0
+
+    async def one(ep: dict) -> None:
+        nonlocal done, failed
+        async with sem:
+            try:
+                path = await anime.download_episode(data["id"], str(ep["num"]), quality=quality)
+                caption = f"🎬 <b>{esc(data['title'])}</b>\nEpisode {esc(str(ep['num']))} · {esc(quality)}"
+                sender = getattr(bot, "send_video", None)
+                if sender is not None:
+                    await sender(uid, str(path), caption=caption, supports_streaming=True)
+                else:
+                    await bot.send_document(uid, str(path), caption=caption)
+                done += 1
+            except Exception as exc:
+                log.info("anime batch %s %s failed: %r", data.get("id"), ep.get("num"), exc)
+                failed += 1
+            if status:
+                try:
+                    await ui.edit(bot, status, ui.head(f"📥 {esc(cut(data['title'], 70))}") + ui.kv([
+                        ("Progress", f"{done + failed} / {len(episodes)}"),
+                        ("Sent", done), ("Failed", failed or None), ("Quality", esc(quality)),
+                    ]) + ui.note(f"Working on {done + failed} of {len(episodes)}…"))
+                except Exception:
+                    pass
+
+    await asyncio.gather(*(one(ep) for ep in episodes))
+    if status:
+        await ui.edit(bot, status, ui.head("✅ Download finished") + ui.kv([
+            ("Title", esc(cut(data["title"], 70))), ("Sent", done),
+            ("Failed", failed or None), ("Quality", esc(quality)),
+        ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
