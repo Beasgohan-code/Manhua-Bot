@@ -32,3 +32,8 @@ cryptography  # AES-GCM chapter pages (sources/scrapers/mangahub.py)
 # Anime mode downloads
 # yt-dlp handles HLS/embed streams for the anime downloader.
 yt-dlp
+
+# Extra anime download engines (CLI entrypoints installed by pip)
+streamlink
+you-get
+gallery-dl
