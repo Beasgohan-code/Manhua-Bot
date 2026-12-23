@@ -189,7 +189,7 @@ def _wp_anime_sources(prefix: str, ep_url: str) -> list[str]:
 
 # ------------------------------------------------------------------ AnimeHeaven (cookie gate → direct mp4)
 def _ah_search(query: str) -> list[dict[str, Any]]:
-    r = _get("https://animeheaven.me/", base="https://animeheaven.me/", params={"s": query})
+    r = _get("https://animeheaven.me/search.php", base="https://animeheaven.me/", params={"s": query})
     if not r or r.status_code != 200:
         return []
     soup = _soup(r.text)
@@ -198,13 +198,13 @@ def _ah_search(query: str) -> list[dict[str, Any]]:
         href = urljoin("https://animeheaven.me/", a["href"])
         if href in seen:
             continue
-        seen.add(href)
-        title = _clean(a.get("title") or a.get_text())
+        img = a.select_one("img[alt]")
+        title = _clean(img.get("alt")) if img and img.get("alt") else ""
         if not title:
-            img = a.select_one("img[alt]")
-            title = _clean(img.get("alt")) if img else ""
-        if not title:
+            title = _clean(a.get("title") or a.get_text())
+        if not title or title.isdigit():
             continue
+        seen.add(href)
         out.append({"id": f"aheaven:{href}", "title": title, "url": href, "cover": "", "source": "AnimeHeaven"})
         if len(out) >= 15:
             break
@@ -218,25 +218,24 @@ def _ah_series(url: str) -> dict[str, Any] | None:
     soup = _soup(r.text)
     node = soup.select_one("h1, .infoname")
     title = _clean(node.get_text()) if node else url.split("=")[-1]
-    episodes = []
-    # episode rows carry a hash in onclick='gatea("hash")' and a label
-    for row in soup.select(".linetitle2, .watchb, a[onclick*='gatea']"):
-        m = re.search(r"gatea\(\s*[\"']([a-f0-9]+)[\"']", row.get("onclick") or (row.find_parent() or {}).get("onclick", "") if hasattr(row, "find_parent") else "")
+    episodes, seen = [], set()
+    for a in soup.select("a[onclick*='gatea']"):
+        m = re.search(r"gatea\(\s*[\"']([a-f0-9]+)[\"']", a.get("onclick") or "")
         if not m:
             continue
         hash_ = m.group(1)
-        label = _clean(row.get_text()) or "Episode"
-        num = re.search(r"(\d+(?:\.\d+)?)", label)
-        episodes.append({"num": num.group(1) if num else str(len(episodes) + 1),
-                         "title": label, "url": f"https://animeheaven.me/gate.php", "hash": hash_})
-    # dedupe by hash
-    seen, unique = set(), []
-    for ep in episodes:
-        if ep["hash"] in seen:
+        if hash_ in seen:
             continue
-        seen.add(ep["hash"])
-        unique.append(ep)
-    episodes = unique
+        seen.add(hash_)
+        num_node = a.select_one(".watch2")
+        label = _clean(a.get_text())
+        num = _clean(num_node.get_text()) if num_node else ""
+        if not num:
+            m2 = re.search(r"(\d+(?:\.\d+)?)", label)
+            num = m2.group(1) if m2 else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}",
+                         "url": "https://animeheaven.me/gate.php", "hash": hash_})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
     return {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": episodes}
@@ -849,7 +848,9 @@ def _generic_search(base: str, name: str, prefix: str, search_path: str,
                "anime", "anime list", "anime lists", "anime series", "series", "sections",
                "new hentai", "this season", "upcoming season", "anime movies", "random pick",
                "surprise me", "home", "login", "register", "trending", "popular", "latest",
-               "sub", "dub", "tv", "movie", "ova", "ona", "special", "episodes", "browse"}
+               "sub", "dub", "tv", "movie", "ova", "ona", "special", "episodes", "browse",
+               "top airing", "trending anime", "new releases", "new release", "english subbed",
+               "uncensored", "categories", "search", "most popular", "latest episodes"}
     for a in soup.select("a[href]"):
         href = a.get("href") or ""
         if not rx.search(href):
@@ -920,17 +921,29 @@ def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
     og = soup.select_one('meta[property="og:image"]')
     cover = og.get("content", "") if og else ""
+    # Only links belonging to THIS series count: compare against the page slug
+    # so sidebar/related episodes from other anime are never listed.
+    page_parts = [part for part in urlsplit(url).path.split("/") if part]
+    slug = ""
+    for part in reversed(page_parts):
+        if not re.fullmatch(r"(?:ep|episode)[-_]?\d+", part, re.I) and not re.fullmatch(r"\d+", part):
+            slug = part.lower()
+            break
+    slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
     episodes, seen = [], set()
     for a in soup.select("a[href]"):
         href = a.get("href") or ""
-        if not re.search(r"(episode[-_/]?\d+|/ep-?\d+|\?ep=\d+|/watch/|/episode/|/ep/\d+)", href, re.I):
+        if not re.search(r"(episode[-_/]?\d+|/ep-?\d+|\?ep=\d+|/watch/|/episode/|/ep/\d+|/ep/\d+|/e/\d+)", href, re.I):
             continue
         full = urljoin(base + "/", href)
         if full in seen or full.rstrip("/") == url.rstrip("/"):
             continue
+        low = full.lower()
+        if slug and slug not in low and (not slug_stem or slug_stem not in low):
+            continue  # belongs to another anime (sidebar/recommendation)
         seen.add(full)
         label = _clean(a.get("title") or a.get_text())
-        m = re.search(r"(?:episode|ep)[-_/ ]?(\d+)", href, re.I) or re.search(r"(\d+(?:\.\d+)?)", label)
+        m = re.search(r"(?:episode|ep)[-_/ ]?(\d+)", full, re.I) or re.search(r"(\d+(?:\.\d+)?)", label)
         num = m.group(1) if m else str(len(episodes) + 1)
         episodes.append({"num": num, "title": f"Episode {num}" if num else (label[:80] or "Episode"), "url": full})
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
