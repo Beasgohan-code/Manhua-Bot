@@ -5039,3 +5039,12 @@ def test_anime_site_link_paste_routing(tmp_path, monkeypatch):
         await mode_mod.set_mode("manga")
 
     run(tmp_path, body)
+
+
+def test_announce_problem_explains_forbidden_channel():
+    import bot as botmod
+
+    forbidden = Exception("Telegram says: [403 CHAT_WRITE_FORBIDDEN] - no rights to send")
+    msg = botmod._announce_problem(forbidden)
+    assert "UPDATE_CHANNEL=off" in msg and "admin" in msg
+    assert botmod._announce_problem(Exception("FloodWait 30")) == "FloodWait 30"

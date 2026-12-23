@@ -12,11 +12,20 @@ from wzgram.enums import ChatType
 from wzgram.errors import FloodWait, RPCError
 
 import config
-from manhua import anime_watch, app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
+from manhua import anime_sites, anime_watch, app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
 from manhua import restart as restarter
 from manhua.handlers import admin, anime, channels, posts, search, settings, start, system, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
 log = logging.getLogger("bot")
+
+
+def _announce_problem(exc: Exception) -> str:
+    """One-line explanation when the start post cannot be delivered."""
+    text = f"{getattr(exc, 'error_message', '')} {exc}"
+    if "CHAT_WRITE_FORBIDDEN" in text or "403" in text:
+        return ("the bot cannot post there (make the bot an admin in that channel "
+                "with permission to post, or set UPDATE_CHANNEL=off)")
+    return str(exc)
 
 
 def _serve_port() -> None:
@@ -113,8 +122,9 @@ async def _run(bot) -> None:
         keep_alive.set_ready(True)
     except Exception:
         log.debug("keep-alive ready hook failed", exc_info=True)
-    log.info("ready: @%s, %s sites, %s engines%s", bot.me.username, len(engine.SITES),
-             engine.engine_count(), f", {restored} queued jobs brought back" if restored else "")
+    log.info("ready: @%s, %s sites, %s engines, %s anime sites%s", bot.me.username, len(engine.SITES),
+             engine.engine_count(), len(anime_sites.SITES),
+             f", {restored} queued jobs brought back" if restored else "")
     await ownerlog.startup(bot, restored)
 
     pending = restarter.take()
@@ -128,12 +138,16 @@ async def _run(bot) -> None:
 
     if config.UPDATE_CHANNEL:
         try:
-            await ui.send(bot, config.UPDATE_CHANNEL,
-                          ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
-                              "Manga, manhwa and anime — search, download and follow new chapters here."),
-                          ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+            sent = await ui.send(bot, config.UPDATE_CHANNEL,
+                                 ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
+                                     "Manga, manhwa and anime — search, download and follow new chapters here."),
+                                 ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+            if sent is None:
+                log.warning("could not announce in the update channel %s: send returned nothing",
+                            config.UPDATE_CHANNEL)
         except RPCError as exc:
-            log.warning("could not announce in the update channel: %s", exc)
+            log.warning("could not announce in the update channel %s: %s",
+                        config.UPDATE_CHANNEL, _announce_problem(exc))
         except Exception:
             log.warning("could not announce in the update channel", exc_info=True)
 
