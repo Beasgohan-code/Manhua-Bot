@@ -166,12 +166,13 @@ async def run_search(bot, target, query: str) -> None:
     await db.put_refs(refs)
     text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(
         f"Found <b>{len(found)}</b> anime" + (" (18+ sources included)" if adult else "") + ". Tap one to see episodes.")
+    cover = next((item.get("cover") for item in found if str(item.get("cover", "")).startswith("http")), None)
     await live.finish(text, ui.kb(*ui.rows(buttons, 2),
         [ui.btn("Search again", "anime", "🔍"),
          ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
                 "red" if adult else None)],
         [ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Sources", "animesources", "🌐"),
-         ui.btn("Home", "home", "🏠")]))
+         ui.btn("Home", "home", "🏠")]), picture=cover)
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
@@ -271,6 +272,18 @@ async def open_series(bot, query, key, page="1"):
         raise Gone("This anime could not be loaded right now.")
     episodes = info.get("episodes") or []
     if not episodes:
+        # this source hides episodes behind JS — switch to another source that has them
+        other = await anime.find_series(info.get("title") or data.get("title") or "", data["id"].split(":", 1)[0])
+        if other:
+            new_row = other["row"]
+            new_key = "a" + digest(new_row["id"], 10)
+            await db.put_refs({new_key: new_row})
+            await ui.toast(query, f"Switched to {new_row.get('source', 'another source')}")
+            data = new_row
+            key = new_key
+            info = other["info"]
+            episodes = info.get("episodes") or []
+    if not episodes:
         return await ui.show(bot, query, ui.head(f"🎬 {esc(info['title'])}") + ui.note("No episodes listed."),
                              ui.kb([ui.btn("Back", "anime", "🔙"), ui.btn("Home", "home", "🏠")]))
     pages = -(-len(episodes) // EPS_PER_PAGE)
@@ -278,19 +291,35 @@ async def open_series(bot, query, key, page="1"):
     part = episodes[(place - 1) * EPS_PER_PAGE:place * EPS_PER_PAGE]
     buttons = [ui.btn(f"E{cut(ep['title'].replace('Episode ', ''), 12)}", f"ae:{key}:{ep['num']}") for ep in part]
     source = data.get("source") or "Anime"
-    text = ui.head(f"🎬 {esc(cut(info['title'], 90))}") + ui.kv([
-        ("Episodes", len(episodes)),
-        ("Source", esc(source)),
-        ("Download", "multi-engine: yt-dlp · aria2 · ffmpeg"),
-    ]) + ui.note("Tap an episode to download and send it here.")
+    title = info.get("title") or data.get("title") or "Anime"
+    facts = [("Episodes", f"{len(episodes)}"), ("Source", esc(source))]
+    if info.get("rating"):
+        facts.append(("Rating", f"⭐ {info['rating']}"))
+    if info.get("year"):
+        facts.append(("Year", esc(str(info["year"]))))
+    if info.get("status"):
+        facts.append(("Status", esc(str(info["status"]))))
+    if info.get("views"):
+        facts.append(("Views", esc(str(info["views"]))))
+    if info.get("censored") is not None:
+        facts.append(("Censored", "🔒 Yes" if info["censored"] else "🔓 Uncensored"))
+    if info.get("genres"):
+        facts.append(("Genres", esc(", ".join(str(g) for g in info["genres"][:6]))))
+    facts.append(("Download", "multi-engine · yt-dlp / aria2 / ffmpeg"))
+    text = ui.head(f"🎬 {esc(cut(title, 90))}") + ui.kv(facts)
+    if info.get("description"):
+        text += ui.details("📝 Synopsis", f"<p>{esc(cut(str(info['description']), 900))}</p>", opened=False)
+    text += ui.note("Tap an episode to pick quality & download, or use the buttons below.")
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
+    picture = info.get("cover") if info.get("cover", "").startswith("http") else None
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
-        [ui.btn(f"Download all ({len(episodes)})", f"aq:{key}", "📥", "green"),
-         ui.btn("Range", f"ar:{key}", "🔢")],
-        [ui.btn("Auto upload: on" if following else "Auto upload", f"af:{key}", "🔔",
-                "green" if following else None)],
-        [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
+        [ui.btn(f"⬇️ Download all ({len(episodes)})", f"aq:{key}", "📥", "green"),
+         ui.btn("🔢 Episode range", f"ar:{key}")],
+        [ui.btn("🔔 Auto upload: on" if following else "🔔 Auto upload", f"af:{key}",
+                "green" if following else None),
+         ui.btn("🌐 Other sites", "anime", "🔍")],
+        [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]), picture)
 
 
 def _quality_kb(key: str, ep: str, prefix: str = "ae") -> object:
@@ -308,7 +337,7 @@ async def pick_quality(bot, query, key, ep, quality=""):
         if saved in QUALITY_LABELS:
             return await _download_one(bot, query, key, str(ep), saved)
         heights = await anime.probe_qualities(data["id"], str(ep))
-        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "detecting on download"
+        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "detected automatically"
         choices = [(str(h), f"🔥 {h}p") for h in heights if h in (360, 480, 720, 1080, 1440, 2160)]
         choices.append(("best", "✨ Best available"))
         seen_q, unique = set(), []
@@ -316,13 +345,16 @@ async def pick_quality(bot, query, key, ep, quality=""):
             if q not in seen_q:
                 seen_q.add(q)
                 unique.append((q, label))
-        return await ui.show(bot, query, ui.head(f"🎬 {esc(cut(data['title'], 80))}") + ui.kv([
+        text = ui.head(f"⬇️ Download — {esc(cut(data['title'], 70))}") + ui.kv([
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
             ("Available", esc(detected)),
-        ]) + ui.note("Pick a download quality (or set a default below):"),
+            ("Engines", "yt-dlp · aria2 · ffmpeg · wget2"),
+        ]) + ui.note("Choose a download quality:")
+        return await ui.show(bot, query, text,
             ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in unique], 2),
-                  [ui.btn("Set default quality", f"adq:{key}:{ep}", "⚙️")],
+                  [ui.btn("⚙️ Set default quality", f"adq:{key}:{ep}")],
+                  [ui.btn("⬇️ Download all episodes", f"aq:{key}", "📥", "green")],
                   [ui.btn("Back", f"a:{key}:1", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
 
