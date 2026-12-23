@@ -182,6 +182,7 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
         done += 1
         if tick:
             tick(done, len(urls))
+        await asyncio.to_thread(memguard.trim)
         return pages
 
     found = list(await asyncio.gather(*(one(i, url) for i, url in enumerate(urls))))
@@ -189,6 +190,7 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
         if pages is None:
             await asyncio.sleep(0.5)
             found[index] = await one(index, urls[index], 3)
+    await asyncio.to_thread(memguard.trim)
     missing = sum(pages is None for pages in found)
     return [page for pages in found if pages for page in pages], missing
 
@@ -231,6 +233,12 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None)
     """Check one downloaded page and store it as JPEG. Very long strips become several pages."""
     with Image.open(io.BytesIO(data)) as image:
         kind, turned = image.format, image.getexif().get(0x0112, 1) not in (0, 1)
+        if image.width * image.height > 120_000_000:
+            # absurdly large scan: let JPEG draft pick a smaller decode before loading
+            if kind == "JPEG":
+                image.draft("RGB", (min(image.width, 1600), min(image.height, 20000)))
+            else:
+                raise ValueError("page is too large to decode safely")
         image.load()  # also finds files that were cut off on the way
         if min(image.size) < 40:
             return []  # tracking pixels and spacers
