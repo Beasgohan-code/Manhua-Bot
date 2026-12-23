@@ -2987,3 +2987,46 @@ def test_rich_edit_remembers_unsupported_block(monkeypatch):
     ru._block_rich_edit(Exception("other error"))
     assert ru._rich_edit_blocked() is True  # unrelated errors do not change the state
     ru._RICH_EDIT_BLOCKED_UNTIL = 0.0
+
+
+def test_anime_download_quality_and_playable_helpers():
+    from manhua import anime
+
+    assert anime._quality_format("best") == "bv*+ba/b"
+    assert anime._quality_format("720") == "bv*[height<=720]+ba/b[height<=720]/b"
+    assert anime._quality_format("1080") == "bv*[height<=1080]+ba/b[height<=1080]/b"
+    assert anime._looks_playable("https://cdn.x/v.mp4") is True
+    assert anime._looks_playable("https://cdn.x/master.m3u8") is True
+    assert anime._looks_playable("https://player.x/embed/1") is True
+    assert anime._looks_playable("https://site.x/watch/ep-1", "https://site.x/watch/ep-1") is False
+    assert anime._looks_playable("https://site.x/watch/ep-1") is False
+    assert anime._search_queries("Overflow (Uncensored)")[:2] == ["Overflow (Uncensored)", "Overflow"]
+
+
+def test_fallback_episode_skips_sites_without_real_streams(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime
+
+    async def body():
+        async def fake_search(query, adult=False, progress=None):
+            if query == "Overflow":
+                return [{"id": "aheaven:https://ah/x", "title": "Overflow", "url": "", "cover": "", "source": "AnimeHeaven"}]
+            return [{"id": "junk:https://junk/x", "title": "Overflow (Uncensored)", "url": "", "cover": "", "source": "Junk"}]
+
+        async def fake_series(sid):
+            if sid.startswith("aheaven"):
+                return {"id": sid, "title": "Overflow", "episodes": [{"num": "1", "title": "Episode 1", "url": "https://ah/gate", "hash": "abc"}]}
+            return {"id": sid, "title": "Junk", "episodes": [{"num": "1", "title": "E1", "url": "https://junk/x"}]}
+
+        async def fake_sources(sid, ep):
+            if sid.startswith("aheaven"):
+                return ["https://ct.animeheaven.me/video.mp4?hash=abc"]
+            return ["https://junk/x"]
+
+        monkeypatch.setattr(anime, "search", fake_search)
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        other = await anime._fallback_episode("Overflow (Uncensored)", "1", "junk")
+        assert other == "aheaven:https://ah/x"
+
+    run(tmp_path, body)
