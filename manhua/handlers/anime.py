@@ -41,9 +41,13 @@ async def run_search(bot, target, query: str) -> None:
     query = (query or "").strip()
     if len(query) < 2:
         return await ui.send(bot, uid, ui.note("Send a longer anime title to search for."))
-    status = await ui.send(bot, uid, ui.head("🎬 Anime search") + ui.note(f"Looking for <b>{esc(cut(query, 80))}</b>…"))
+    from .. import prefs
+    choice = await prefs.load(uid)
+    adult = bool(choice.get("adult"))
+    status = await ui.send(bot, uid, ui.head("🎬 Anime search") + ui.note(
+        f"Looking for <b>{esc(cut(query, 80))}</b>…" + (" (including 18+ sources)" if adult else "")))
     try:
-        found = await anime.search(query)
+        found = await anime.search(query, adult=adult)
     except Exception as exc:
         log.debug("anime search failed: %r", exc)
         found = []
@@ -57,9 +61,13 @@ async def run_search(bot, target, query: str) -> None:
     for index, item in enumerate(found[:18], 1):
         key = "a" + digest(item["id"], 10)
         refs[key] = item
-        buttons.append(ui.btn(f"{index}. {cut(item['title'], 42)}", f"a:{key}:1"))
+        label = f"{index}. {cut(item['title'], 36)}"
+        if item.get("source"):
+            label += f" · {cut(item['source'], 12)}"
+        buttons.append(ui.btn(label, f"a:{key}:1"))
     await db.put_refs(refs)
-    text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(f"Found <b>{len(found)}</b> anime. Tap one to see episodes.")
+    text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(
+        f"Found <b>{len(found)}</b> anime" + (" (18+ sources included)" if adult else "") + ". Tap one to see episodes.")
     if status:
         await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2), [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]))
 
