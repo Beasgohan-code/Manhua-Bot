@@ -163,10 +163,10 @@ async def _extra_search(query: str) -> list[dict[str, Any]]:
     return out
 
 
-async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
+async def search(query: str, adult: bool = False, progress=None) -> list[dict[str, Any]]:
     """Search every verified anime/hanime source in parallel with timeouts."""
     parts = await asyncio.gather(
-        _timed(anime_sites.search_all(query, adult=adult)),
+        _timed(anime_sites.search_all(query, adult=adult, progress=progress)),
         _timed(_extra_search(query)),
         return_exceptions=True,
     )
