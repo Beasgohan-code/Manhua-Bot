@@ -1,0 +1,319 @@
+"""Anime downloader mode: search AllAnime and download episodes with yt-dlp."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import requests
+
+import config
+
+log = logging.getLogger("anime")
+
+API = "https://api.allanime.day/api"
+BASE = "https://allmanga.to"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+    "Referer": BASE + "/",
+    "Accept": "application/json, text/plain, */*",
+}
+SEARCH_QUERY = """
+query($search: SearchInput, $limit: Int, $page: Int) {
+  shows(search: $search, limit: $limit, page: $page) {
+    edges { _id name thumbnail availableEpisodes }
+  }
+}"""
+SHOW_QUERY = """
+query($showId: String!) {
+  show(_id: $showId) {
+    _id name thumbnail availableEpisodesDetail
+  }
+}"""
+EPISODE_QUERY = """
+query($showId: String!, $episodeString: String!) {
+  episode(showId: $showId, episodeString: $episodeString) {
+    episodeString
+    sourceUrls { sourceName sourceUrl }
+  }
+}"""
+
+
+def _blocking_gql(query: str, variables: dict[str, Any]) -> dict | None:
+    import json
+
+    try:
+        reply = requests.get(API, params={"variables": json.dumps(variables), "query": query},
+                             headers=HEADERS, timeout=20)
+        if reply.status_code != 200:
+            return None
+        data = reply.json()
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        log.debug("allanime gql failed: %r", exc)
+        return None
+
+
+async def _gql(query: str, variables: dict[str, Any]) -> dict | None:
+    return await asyncio.to_thread(_blocking_gql, query, variables)
+
+
+async def _search_allanime(query: str) -> list[dict[str, Any]]:
+    data = await _gql(SEARCH_QUERY, {
+        "search": {"allowAdult": False, "allowUnknown": False, "query": query},
+        "limit": 20, "page": 1,
+    })
+    payload = ((data or {}).get("data") or {}).get("shows") or {}
+    edges = payload.get("edges") if isinstance(payload, dict) else None
+    out = []
+    for show in (edges if isinstance(edges, list) else []):
+        if not isinstance(show, dict) or not show.get("_id"):
+            continue
+        sid = str(show["_id"])
+        out.append({
+            "id": sid,
+            "title": " ".join(str(show.get("name") or sid).split()),
+            "url": f"{BASE}/anime/{sid}",
+            "cover": show.get("thumbnail") or "",
+            "source": "AllAnime",
+        })
+    return out
+
+
+def _blocking_pahe_search(query: str) -> list[dict[str, Any]]:
+    try:
+        reply = requests.get("https://animepahe.ru/api", params={"m": "search", "q": query},
+                             headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
+                             timeout=15)
+        data = reply.json() if reply.status_code == 200 else {}
+    except Exception as exc:
+        log.debug("animepahe search failed: %r", exc)
+        return []
+    out = []
+    for item in (data.get("data") or [])[:15]:
+        sess = item.get("session")
+        if not sess:
+            continue
+        out.append({"id": f"pahe:{sess}", "title": " ".join(str(item.get("title") or sess).split()),
+                    "url": f"https://animepahe.ru/anime/{sess}", "cover": item.get("poster") or "",
+                    "source": "AnimePahe"})
+    return out
+
+
+def _blocking_gogo_search(query: str) -> list[dict[str, Any]]:
+    from bs4 import BeautifulSoup
+    from urllib.parse import quote_plus, urljoin
+
+    base = "https://anitaku.io"
+    try:
+        reply = requests.get(f"{base}/search.html", params={"keyword": query}, headers=HEADERS, timeout=15)
+        if reply.status_code != 200:
+            return []
+        soup = BeautifulSoup(reply.text, "html.parser")
+    except Exception as exc:
+        log.debug("gogo search failed: %r", exc)
+        return []
+    out = []
+    for card in soup.select(".items li, .last_episodes li")[:15]:
+        link = card.select_one("a")
+        if not link or not link.get("href"):
+            continue
+        href = urljoin(base + "/", link["href"])
+        slug = href.rstrip("/").split("/")[-1]
+        title_node = card.select_one(".name, p.name")
+        title = " ".join((title_node.get_text() if title_node else link.get("title") or link.get_text()).split())
+        if not title:
+            continue
+        out.append({"id": f"gogo:{slug}", "title": title, "url": href, "cover": "", "source": "GogoAnime"})
+    return out
+
+
+async def search(query: str) -> list[dict[str, Any]]:
+    """Search AllAnime, AnimePahe and GogoAnime together."""
+    parts = await asyncio.gather(
+        _search_allanime(query),
+        asyncio.to_thread(_blocking_pahe_search, query),
+        asyncio.to_thread(_blocking_gogo_search, query),
+        return_exceptions=True,
+    )
+    out, seen = [], set()
+    for part in parts:
+        if isinstance(part, Exception):
+            continue
+        for item in part:
+            key = item["title"].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(item)
+    return out[:30]
+
+
+async def series(sid: str) -> dict[str, Any] | None:
+    if sid.startswith("pahe:"):
+        return await _pahe_series(sid[5:])
+    if sid.startswith("gogo:"):
+        return await asyncio.to_thread(_gogo_series, sid[5:])
+    data = await _gql(SHOW_QUERY, {"showId": sid})
+    show = (((data or {}).get("data") or {}).get("show") or {})
+    if not show:
+        return None
+    detail = show.get("availableEpisodesDetail") or {}
+    nums = detail.get("sub") or detail.get("dub") or detail.get("raw") or []
+
+    def order(value: str):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    episodes = [{"num": str(n), "title": f"Episode {n}", "url": f"{BASE}/watch/{sid}/{n}"}
+                for n in sorted(nums, key=order)]
+    return {"id": sid, "title": " ".join(str(show.get("name") or sid).split()),
+            "cover": show.get("thumbnail") or "", "episodes": episodes}
+
+
+async def _pahe_series(sid: str) -> dict[str, Any] | None:
+    def fetch():
+        episodes = []
+        title = sid
+        for page in range(1, 6):
+            try:
+                reply = requests.get("https://animepahe.ru/api", params={"m": "release", "id": sid,
+                                     "sort": "episode_asc", "page": page},
+                                     headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
+                                     timeout=15)
+                data = reply.json() if reply.status_code == 200 else {}
+            except Exception:
+                break
+            if not data.get("data"):
+                break
+            for ep in data["data"]:
+                num = str(ep.get("episode"))
+                sess = ep.get("session")
+                episodes.append({"num": num, "title": f"Episode {num}", "url": f"https://animepahe.ru/play/{sid}/{sess}",
+                                 "session": sess})
+            if page >= (data.get("last_page") or 1):
+                break
+        return {"id": f"pahe:{sid}", "title": title, "cover": "", "episodes": episodes}
+
+    return await asyncio.to_thread(fetch)
+
+
+def _gogo_series(slug: str) -> dict[str, Any] | None:
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+
+    base = "https://anitaku.io"
+    try:
+        reply = requests.get(f"{base}/category/{slug}", headers=HEADERS, timeout=15)
+        if reply.status_code != 200:
+            return None
+        soup = BeautifulSoup(reply.text, "html.parser")
+    except Exception as exc:
+        log.debug("gogo series failed: %r", exc)
+        return None
+    heading = soup.select_one("h1")
+    title = " ".join(heading.get_text().split()) if heading else slug
+    episodes = []
+    for link in soup.select("#episode_page a, .episode_page a, ul.episodios li a, .eplister li a"):
+        href = link.get("href")
+        if not href:
+            continue
+        url = urljoin(base + "/", href)
+        m = re.search(r"(\d+(?:\.\d+)?)", link.get_text() or url)
+        num = m.group(1) if m else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}", "url": url})
+    episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
+    return {"id": f"gogo:{slug}", "title": title, "cover": "", "episodes": episodes}
+
+
+def _decode_source(url: str) -> str:
+    if isinstance(url, str) and url.startswith("--"):
+        try:
+            return bytes.fromhex(url[2:]).decode("utf-8", "ignore")
+        except ValueError:
+            return url
+    return url or ""
+
+
+async def episode_sources(sid: str, ep: str) -> list[str]:
+    if sid.startswith("pahe:") or sid.startswith("gogo:"):
+        info = await series(sid)
+        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
+        return [match["url"]] if match and match.get("url") else []
+    data = await _gql(EPISODE_QUERY, {"showId": sid, "episodeString": str(ep)})
+    episode = (((data or {}).get("data") or {}).get("episode") or {})
+    urls = []
+    for item in (episode.get("sourceUrls") or []):
+        if not isinstance(item, dict):
+            continue
+        decoded = _decode_source(str(item.get("sourceUrl") or ""))
+        if decoded.startswith("http") and decoded not in urls:
+            urls.append(decoded)
+    page = f"{BASE}/watch/{sid}/{ep}"
+    if page not in urls:
+        urls.append(page)
+    return urls
+
+
+def has_ytdlp() -> bool:
+    try:
+        import yt_dlp  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str]) -> Path:
+    import yt_dlp
+
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        height = int(re.sub(r"\D", "", str(quality)) or 720)
+    except ValueError:
+        height = 720
+    opts = {
+        "format": f"bv*[height<={height}]+ba/b[height<={height}]/b",
+        "outtmpl": str(folder / "%(title).80s.%(ext)s"),
+        "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
+        "retries": 5, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
+        "http_headers": headers or {}, "merge_output_format": "mp4",
+        "geo_bypass": True, "nocheckcertificate": True,
+    }
+    if not shutil.which("ffmpeg"):
+        opts["format"] = "b"
+        opts.pop("merge_output_format", None)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if info and info.get("entries"):
+            info = info["entries"][0]
+        path = Path(ydl.prepare_filename(info or {}))
+    if not path.exists():
+        candidates = [p for p in folder.glob("*") if p.is_file() and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp")]
+        if not candidates:
+            raise RuntimeError("download produced no file")
+        path = max(candidates, key=lambda p: p.stat().st_mtime)
+    return path
+
+
+async def download_episode(sid: str, ep: str, quality: str = "720") -> Path:
+    if not has_ytdlp():
+        raise RuntimeError("yt-dlp is not installed on the server yet")
+    sources = await episode_sources(sid, ep)
+    folder = config.DATA_DIR / "anime" / re.sub(r"[^A-Za-z0-9_.-]", "_", f"{sid}_{ep}")
+    last: Exception | None = None
+    for url in sources:
+        try:
+            return await asyncio.to_thread(_blocking_download, url, folder, quality, HEADERS)
+        except Exception as exc:
+            last = exc
+            log.debug("anime download %s failed: %r", url, exc)
+    raise RuntimeError(str(last) if last else "no playable source found")
