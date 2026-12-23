@@ -162,6 +162,14 @@ async def help_page(bot, target, *_):
         icon = SECTION_ICONS.get(title, "")
         label = f"{icon} <b>{esc(title)}</b>" if icon else f"<b>{esc(title)}</b>"
         text += ui.details(label, ui.table(None, sorted(rows)), index == 0)
+    if mode.current() == "anime":
+        from .. import anime as anime_mod
+        text += ui.details("🎬 Anime mode", ui.table(None, [
+            ("/anime <title>", "Search anime and download episodes"),
+            ("/animesubs", "Anime with auto upload on"),
+            ("/animesources", "Every anime and 18+ source"),
+            ("/random", "Surprise me with a title"),
+        ]), True)
     if await prefs.is_admin(uid):
         text += ui.foot("Admin commands are only shown to admins.")
     picture = config.HELP_PIC if ui.usable_picture(config.HELP_PIC) else None
