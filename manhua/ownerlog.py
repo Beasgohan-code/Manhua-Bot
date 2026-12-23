@@ -24,9 +24,10 @@ STARTED = time.monotonic()
 
 def _memory() -> str:
     rss = memguard.rss_mb()
+    limit = config.MEMORY_LIMIT or 512
     if rss <= 0:
         return "—"
-    return f"{rss:.0f} MB of {config.MEMORY_LIMIT} MB ({rss * 100 // config.MEMORY_LIMIT}%)"
+    return f"{rss:.0f} MB of {limit} MB ({rss * 100 // limit}%)"
 
 
 async def report(bot, title: str) -> str:
