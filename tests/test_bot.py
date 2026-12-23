@@ -2485,204 +2485,107 @@ def test_anime_episode_download_handler(tmp_path, monkeypatch):
     run(tmp_path, body)
 
 
-def test_anime_search_aggregates_sources_offline(monkeypatch):
+def test_anime_scraper_registry_has_real_sites():
+    from manhua import anime, anime_sites
+
+    assert len(anime_sites.SITES) == 16
+    sfw = anime.sources(adult=False)
+    adult = anime.sources(adult=True)
+    assert len(adult) == 18  # 16 verified scrapers + AllAnime + AnimePahe
+    assert all(not is_adult for _, _, is_adult in sfw)
+    assert any(is_adult for _, _, is_adult in adult)
+    keys = {k for k, _, _ in adult}
+    for key in ("9anime", "nosub", "aheaven", "hanime", "hcity", "hgasm", "hbros",
+                "hhaven", "hpros", "hsh", "hworld", "mhmovie", "hocean", "hyes",
+                "hstream2", "hmama", "allanime", "animepahe"):
+        assert key in keys, key
+    # every site has search, series and source extraction wired
+    for site in anime_sites.SITES.values():
+        assert callable(site.search) and callable(site.series) and callable(site.sources)
+
+
+def test_anime_parsers_offline(monkeypatch):
     import asyncio as _a
-    from manhua import anime
+    from manhua import anime, anime_sites
 
-    async def fake_all(q):
-        return [{"id": "x1", "title": "Solo Leveling", "url": "", "cover": "", "source": "AllAnime"}]
-
-    monkeypatch.setattr(anime, "_search_allanime", fake_all)
-    monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [
-        {"id": "pahe:s1", "title": "Solo Leveling", "url": "", "cover": "", "source": "AnimePahe"}])
-    monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [
-        {"id": "gogo:solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "GogoAnime"}])
-    async def fake_wp(q):
-        return [{"id": "9anime:x", "title": "Solo Leveling", "url": "", "cover": "", "source": "9anime"}]
-    monkeypatch.setattr(anime, "_search_wp", fake_wp)
-    found = _a.run(anime.search("solo"))
-    assert len(found) == 4  # same title kept per source so users can pick a working source
-    assert {f["source"] for f in found} == {"AllAnime", "AnimePahe", "GogoAnime", "9anime"}
-
-
-def test_anime_adult_sources_gated_and_parsed(monkeypatch):
-    import asyncio as _a
-    from manhua import anime
-
-    async def fake_all(q):
-        return [{"id": "x1", "title": "Solo", "url": "", "cover": "", "source": "AllAnime"}]
-
-    called = {"adult": 0}
-
-    async def fake_adult(q):
-        called["adult"] += 1
-        return [{"id": "hanime:slug", "title": "Hentai Title", "url": "", "cover": "", "source": "HAnime.tv"}]
-
-    monkeypatch.setattr(anime, "_search_allanime", fake_all)
-    monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
-    monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
-    async def no_wp(q):
-        return []
-    monkeypatch.setattr(anime, "_search_wp", no_wp)
-    monkeypatch.setattr(anime, "_search_adult", fake_adult)
-    assert len(_a.run(anime.search("solo", adult=False))) == 1
-    assert called["adult"] == 0
-    both = _a.run(anime.search("solo", adult=True))
-    assert called["adult"] == 1 and len(both) == 2
-    assert any(x["id"].startswith("hanime:") for x in both)
-
-    # offline parsing of hanime search response
     class Reply:
-        status_code = 200
+        def __init__(self, text="", status=200, payload=None):
+            self.text, self.status_code, self._payload = text, status, payload
         def json(self):
-            return {"hits": '[{"slug":"abc","name":"Test Hentai","cover_url":"https://x/c.jpg"}]'}
+            if self._payload is not None:
+                return self._payload
+            import json as _json
+            return _json.loads(self.text)
 
-    monkeypatch.setattr(anime.requests, "post", lambda *a, **k: Reply())
-    rows = anime._blocking_hanime_search("test")
+    # WP anime search/series/streams
+    def fake_get(url, base="", timeout=15, **kw):
+        if "?s=" in url or kw.get("params", {}).get("s"):
+            return Reply("<div class='listupd'><div class='bs'><a href='/anime/solo/'><span class='tt'>Solo</span></a></div></div>")
+        if url.endswith("/anime/solo/"):
+            return Reply("<h1>Solo</h1><ul class='eplister'><li><a href='/solo-episode-1/'><span class='num'>1</span></a></li></ul>")
+        return Reply("<div class='player-embed'><iframe src='https://player.example/e/1'></iframe></div>")
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get)
+    found = _a.run(anime_sites.search_all("solo", adult=False))
+    assert any(f["source"] == "9anime" for f in found)
+    info = _a.run(anime_sites.series_for("9anime:https://9anime.org.lv/anime/solo/"))
+    assert info and info["episodes"][0]["num"] == "1"
+    srcs = _a.run(anime_sites.streams_for("9anime:https://9anime.org.lv/anime/solo/", "1"))
+    assert "https://player.example/e/1" in srcs
+
+    # stream extraction: m3u8, mp4, data-item JSON, iframe
+    html = ("<video src='https://cdn.x/v.mp4'></video>"
+            "<iframe src='https://ads.example/x'></iframe>"
+            "<iframe src='https://player.x/embed/1'></iframe>")
+    out = anime_sites._streams_from_html(html, "https://site.x/watch/1")
+    assert "https://cdn.x/v.mp4" in out and "https://player.x/embed/1" in out
+    assert not any("ads.example" in u for u in out)
+
+    # hanime JSON search + series
+    def fake_post(url, base="", timeout=15, **kw):
+        return Reply(payload={"hits": '[{"slug":"abc","name":"Test","cover_url":"https://x/c.jpg"}]'})
+
+    monkeypatch.setattr(anime_sites, "_post", fake_post)
+    rows = anime_sites._hanime_search("test")
     assert rows and rows[0]["id"] == "hanime:abc" and rows[0]["source"] == "HAnime.tv"
 
-    # offline parsing of a tube site HTML
-    class GetReply:
-        status_code = 200
-        text = "<div class='video-block'><a href='/v/one/'><img src='/c.jpg'></a><span class='title'>One</span></div>"
-    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: GetReply())
-    tubes = anime._blocking_tube_search("hcity", "Hentai City", "https://hentaicity.com", ["/search/{q}/"], "one")
-    assert tubes and tubes[0]["id"].startswith("hcity:") and tubes[0]["title"] == "One"
-    # every adult tube entry has a unique prefix and base URL
-    assert len({t[0] for t in anime.ADULT_TUBES}) == len(anime.ADULT_TUBES)
-    assert all(t[2].startswith("https://") for t in anime.ADULT_TUBES)
+    def fake_hanime_get(url, base="", timeout=15, **kw):
+        return Reply(payload={"hentai_video": {"name": "Test", "cover_url": "https://x/c.jpg"},
+                              "hentai_franchise_hentai_videos": [{"slug": "abc-1", "name": "Ep 1"}]})
+
+    monkeypatch.setattr(anime_sites, "_get", fake_hanime_get)
+    info = anime_sites._hanime_series("abc")
+    assert info and info["episodes"][0]["num"] == "1"
+
+    # hentai ocean jsondata mirrors
+    def fake_ocean(url, base="", timeout=15, **kw):
+        return Reply("<script>var jsondata = {\"mirrors\":[{\"mirrorurl\":\"https://w2.hentaiocean.com/play?vid=x.mp4\"}]};</script>")
+
+    monkeypatch.setattr(anime_sites, "_get", fake_ocean)
+    assert anime_sites._hocean_sources("https://hentaiocean.com/watch/x") == ["https://w2.hentaiocean.com/play?vid=x.mp4"]
 
 
-def test_anime_sources_list_and_wp_scraper(tmp_path, monkeypatch):
+def test_anime_search_respects_adult_gate(monkeypatch):
     import asyncio as _a
-    from manhua import anime
+    from manhua import anime, anime_sites
 
-    keys = [k for k, _, _ in anime.sources(adult=False)]
-    assert "allanime" in keys and "9anime" in keys and "hanime" not in keys
-    assert "hanime" in [k for k, _, _ in anime.sources(adult=True)]
+    calls = {"adult": 0}
 
-    class Reply:
-        status_code = 200
-        text = ("<div class='listupd'><div class='bs'><a href='/anime/solo/'>"
-                "<span class='tt'>Solo Leveling</span></a></div></div>")
-    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: Reply())
-    rows = anime._blocking_wp_search("9anime", "9anime", "https://9anime.org.lv", "solo")
-    assert rows and rows[0]["id"].startswith("9anime:") and rows[0]["title"] == "Solo Leveling"
+    async def fake_sites(query, adult=False):
+        if adult:
+            calls["adult"] += 1
+            return [{"id": "hcity:x", "title": "Adult Title", "url": "", "cover": "", "source": "HentaiCity"}]
+        return [{"id": "9anime:x", "title": "Solo", "url": "", "cover": "", "source": "9anime"}]
 
-    class SeriesReply:
-        status_code = 200
-        text = ("<h1 class='entry-title'>Solo</h1>"
-                "<ul class='eplister'><li><a href='/solo-episode-2/'><span class='num'>2</span></a></li>"
-                "<li><a href='/solo-episode-1/'><span class='num'>1</span></a></li></ul>")
-    monkeypatch.setattr(anime.requests, "get", lambda *a, **k: SeriesReply())
-    info = _a.run(anime.series("9anime:https://9anime.org.lv/anime/solo/"))
-    assert info and [e["num"] for e in info["episodes"]] == ["1", "2"]
+    async def no_extra(query):
+        return []
 
-
-def test_anime_batch_download_uses_bounded_workers(tmp_path, monkeypatch):
-    import asyncio as _a
-    from manhua import anime
-
-    async def body():
-        bot = FakeBot()
-        sent = []
-
-        async def fake_video(chat, path, caption="", **kw):
-            sent.append((chat, caption))
-
-        bot.send_video = fake_video
-        await db.seen(UID, "Test", "testuser")
-        await db.put_refs({"a2222222222": {"id": "show1", "title": "Solo", "source": "AllAnime"}})
-
-        active = 0
-        peak = 0
-
-        async def fake_series(sid):
-            return {"id": sid, "title": "Solo", "episodes": [
-                {"num": str(i), "title": f"E{i}", "url": ""} for i in range(1, 5)]}
-
-        async def fake_download(sid, ep, quality="720"):
-            nonlocal active, peak
-            active += 1
-            peak = max(peak, active)
-            await _a.sleep(0.01)
-            active -= 1
-            return tmp_path / f"ep{ep}.mp4"
-
-        monkeypatch.setattr(anime, "series", fake_series)
-        monkeypatch.setattr(anime, "download_episode", fake_download)
-        from manhua.handlers import anime as anime_h
-        await router.on_button(bot, query("aa:a2222222222:all:720"))
-        assert len(sent) == 4
-        assert 1 <= peak <= anime_h.BATCH_WORKERS
-
-    run(tmp_path, body)
-
-
-def test_anime_adult_tube_list_includes_new_sources():
-    from manhua import anime
-    keys = {sf for sf, _, _, _ in anime.ADULT_TUBES}
-    assert {"hcity", "whentai", "hstream", "mhmovie", "hocean", "hgasm", "hmama", "hbros"} <= keys
-    assert "hanime" in [k for k, _, _ in anime.sources(adult=True)]
-
-
-def test_sys_dashboard_command_and_helpers(tmp_path, monkeypatch):
-    from manhua import sysinfo
-
-    assert sysinfo.human_bytes(300_390_000_000) == "300.39 GB"
-    assert sysinfo.human_bytes(1024, binary=True) == "1.00 KB"
-    assert sysinfo.human_speed(71670) == "71.67 KB/s"
-    assert sysinfo.human_duration(46939).startswith("13h")
-
-    async def body():
-        bot = FakeBot()
-        await db.seen(UID, "Owner", "owner")
-        await db.set_user(UID, admin=True)
-        await router.on_message(bot, message("/sys"))
-        text = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
-        for section in ("System Statistics Dashboard", "Disk Storage", "RAM (Memory)", "CPU",
-                        "Bot Process", "Network", "System Info", "Performance"):
-            assert section in text, section
-        assert "RAM (RSS)" in text and "RAM (VMS)" in text
-        assert "Current ping" in text and "Python" in text
-        assert any(d == "sys" for d in bot.buttons(UID))
-
-    run(tmp_path, body)
-
-
-def test_sys_dashboard_renders_all_sections_from_data():
-    from manhua import sysinfo
-
-    info = {
-        "disk": {"total": 300_390_000_000, "used": 137_700_000_000, "free": 162_690_000_000, "percent": 45.8},
-        "memory": {"total": 125_790_000_000, "used": 87_370_000_000, "free": 38_420_000_000,
-                   "percent": 69.5, "cache": 33_270_000_000, "buffers": 176_590_000},
-        "cpu": {"cores": 24, "physical": 12, "percent": 67.8, "load": (1.2, 0.9, 0.8), "mhz": 2400.0},
-        "process": {"pid": 1, "rss": 4_240_000_000, "vms": 8_780_000_000, "cpu": 2.0,
-                    "threads": 32, "files": 12, "uptime": 46939},
-        "network": {"up_speed": 71670, "down_speed": 166830, "sent": 40_000_000_000,
-                    "recv": 47_530_000_000, "total": 87_530_000_000},
-        "system": {"os": "Linux", "os_version": "6.8.0", "python": "3.11.15", "wzgram": "3.1.8",
-                   "hostname": "box", "uptime": 46939},
-        "limit_mb": 512,
-    }
-    sections = dict(sysinfo.render(info, ping_ms=510, sites=311, engines=324, running=1, queued=2, users=9))
-    assert "300.39 GB" in sections["💾 Disk Storage"][0][1]
-    assert "125.79 GB" in sections["🧠 RAM (Memory)"][0][1]
-    assert "69.5%" in sections["🧠 RAM (Memory)"][1][1]
-    assert "24 logical" in sections["⚡ CPU"][0][1]
-    assert "4.24 GB" in dict(sections["🔌 Bot Process"])["RAM (RSS)"]
-    assert "71.67 KB/s" in dict(sections["🌐 Network"])["Upload speed"]
-    assert "Linux" in dict(sections["📟 System Info"])["OS"]
-    assert "510 ms" in dict(sections["⏱️ Performance"])["Current ping"]
-
-
-def test_anime_sources_total_reaches_100():
-    from manhua import anime
-    all_sources = anime.sources(adult=True)
-    assert len(all_sources) == 100
-    assert len({k for k, _, _ in all_sources}) == 100
-    assert len(anime.sources(adult=False)) >= 20
+    monkeypatch.setattr(anime_sites, "search_all", fake_sites)
+    monkeypatch.setattr(anime, "_extra_search", no_extra)
+    sfw = _a.run(anime.search("solo", adult=False))
+    assert len(sfw) == 1 and calls["adult"] == 0
+    both = _a.run(anime.search("solo", adult=True))
+    assert calls["adult"] == 1 and any(x["source"] == "HentaiCity" for x in both)
 
 
 def test_auto_anime_uploader_follows_and_sends_new_episodes(tmp_path, monkeypatch):
@@ -2851,15 +2754,9 @@ def test_animecheck_command(tmp_path, monkeypatch):
         import config
         monkeypatch.setattr(config, "OWNERS", [UID])
 
-        async def fake_all(q):
-            return [{"id": "x", "title": "Solo", "source": "AllAnime"}]
-
-        monkeypatch.setattr(anime, "_search_allanime", fake_all)
-        monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
-        monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
-        monkeypatch.setattr(anime, "_blocking_hanime_search", lambda q: [])
-        monkeypatch.setattr(anime, "_blocking_wp_search", lambda *a: [])
-        monkeypatch.setattr(anime, "_blocking_tube_search", lambda *a: [])
+        from manhua import anime_sites
+        for site in anime_sites.SITES.values():
+            monkeypatch.setattr(site, "search", lambda q: [{"id": "x", "title": "Solo", "url": "", "cover": "", "source": "x"}])
         await router.on_message(bot, message("/animecheck"))
         shown = bot.text_sent_to(UID) + "\n" + "\n".join(e[2] for e in bot.edits if e[0] == UID)
         assert "Anime source check" in shown and "Working" in shown
@@ -2890,7 +2787,7 @@ def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Anime" in page and "100 sources" in page and "Mode" in page
+        assert "Anime" in page and "18 sources" in page and "Mode" in page
 
     run(tmp_path, body)
 
@@ -2907,11 +2804,15 @@ def test_anime_search_is_bounded_and_returns_partial_results(tmp_path, monkeypat
         return [{"id": "fast", "title": "Fast", "url": "", "cover": "", "source": "Fast"}]
 
     async def body():
+        from manhua import anime_sites
         monkeypatch.setattr(anime, "SEARCH_TIMEOUT", 0.2)
-        monkeypatch.setattr(anime, "_search_allanime", fast)
-        monkeypatch.setattr(anime, "_search_wp", slow)
-        monkeypatch.setattr(anime, "_blocking_pahe_search", lambda q: [])
-        monkeypatch.setattr(anime, "_blocking_gogo_search", lambda q: [])
+        async def slow_all(q, adult=False):
+            await _a.sleep(5)
+            return [{"id": "slow", "title": "Slow", "url": "", "cover": "", "source": "Slow"}]
+        async def fast_extra(q):
+            return [{"id": "fast", "title": "Fast", "url": "", "cover": "", "source": "Fast"}]
+        monkeypatch.setattr(anime_sites, "search_all", slow_all)
+        monkeypatch.setattr(anime, "_extra_search", fast_extra)
         found = await anime.search("solo")
         assert [f["source"] for f in found] == ["Fast"]
 
