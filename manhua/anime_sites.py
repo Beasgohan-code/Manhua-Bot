@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import quote_plus, urljoin, urlsplit
@@ -1299,19 +1300,71 @@ def all_sites(adult: bool = True) -> list[Site]:
 
 
 SEARCH_LANES = 24  # concurrent site searches (keeps the 512 MB Render host safe)
+HEALTH_COOLDOWN = 1800  # seconds a site that failed is skipped before trying again
+_fails: dict[str, int] = {}
+_down_at: dict[str, float] = {}
 
 
-async def search_all(query: str, adult: bool = False) -> list[dict[str, Any]]:
-    """Search every configured site in parallel with bounded concurrency."""
+def mark_good(key: str) -> None:
+    _fails.pop(key, None)
+    _down_at.pop(key, None)
+
+
+def mark_bad(key: str) -> None:
+    _fails[key] = _fails.get(key, 0) + 1
+    _down_at[key] = time.monotonic()
+
+
+def is_down(key: str) -> bool:
+    return _fails.get(key, 0) >= 2 and time.monotonic() - _down_at.get(key, 0) < HEALTH_COOLDOWN
+
+
+def health_summary() -> tuple[int, int]:
+    """(healthy, down) counts for the source health page."""
+    total = len(SITES)
+    down = sum(1 for k in SITES if is_down(k))
+    return total - down, down
+
+
+async def search_all(query: str, adult: bool = False, progress=None) -> list[dict[str, Any]]:
+    """Search every configured site in parallel with bounded concurrency.
+
+    Sites that failed twice recently are skipped for a while (health cooldown),
+    so repeated searches stay fast. ``progress(done, total)`` is awaited as
+    each site finishes, for live search updates.
+    """
     sites = all_sites(adult=adult)
+    active = [s for s in sites if not is_down(s.key)]
+    if not active:
+        active = sites  # everything was marked down: try all again
     gate = asyncio.Semaphore(SEARCH_LANES)
+    out, seen = [], set()
+    done = 0
 
     async def one(site: Site):
+        nonlocal done
         async with gate:
-            return await asyncio.to_thread(site.search, query)
+            try:
+                rows = await asyncio.to_thread(site.search, query)
+            except Exception:
+                mark_bad(site.key)
+                rows = []
+            else:
+                if rows:
+                    mark_good(site.key)
+                else:
+                    mark_bad(site.key)
+            done += 1
+            if progress:
+                try:
+                    res = progress(done, len(active))
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    pass
+            return rows
 
-    results = await asyncio.gather(*(one(s) for s in sites), return_exceptions=True)
-    out, seen = [], set()
+    results = await asyncio.gather(*(one(s) for s in active), return_exceptions=True)
     for part in results:
         if isinstance(part, Exception):
             continue
