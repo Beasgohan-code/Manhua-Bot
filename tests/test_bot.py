@@ -947,7 +947,7 @@ def test_new_madara_sites_wired():
         assert key in engine.SITES, key
     for key in ("apollcomics", "barmanga", "dragontranslation"):
         assert engine.SITES[key].lang == "es", key
-    assert len(engine.SITES) == 316
+    assert len(engine.SITES) == 321
     assert engine._load("S:madara/madaradex").base == "https://madaradex.org/"
     assert engine._load("S:madara/apollcomics").base == "https://apollcomics.es/"
 
@@ -1154,7 +1154,7 @@ def test_new_sites_wired_batch2():
         assert key in engine.SITES, key
     assert engine.SITES["bloomscans"].lang == "es"
     assert engine.SITES["mangasnosekai"].lang == "es"
-    assert len(engine.SITES) == 316
+    assert len(engine.SITES) == 321
     assert engine.engine_count() == len(
         {e for s in engine.SITES.values() for e in s.engines})
     assert engine._load("S:mangathemesia/rizzcomic").base == "https://rizzfables.com/"
@@ -1239,7 +1239,7 @@ def test_new_sites_wired_batch3():
                 "manhwagalaxy", "manhwaddict"):
         assert key in engine.SITES, key
     assert engine.SITES["richtoscan"].lang == "es"
-    assert len(engine.SITES) == 316
+    assert len(engine.SITES) == 321
     assert engine._load("S:yiimanga/manhwabuddy").base == "https://manhwabuddy.com/"
     assert engine._load("S:yiimanga/toongodcc").base == "https://www.toongod.org/"
 
@@ -1742,8 +1742,8 @@ def test_retarget_url_moves_series_to_current_domain():
 def test_adult_sites_added_and_wired():
     from manhua import engine
 
-    assert len(engine.SITES) == 316
-    assert len([s for s in engine.SITES.values() if s.adult]) == 80
+    assert len(engine.SITES) == 321
+    assert len([s for s in engine.SITES.values() if s.adult]) == 83
     for key in ("manhwa68", "manga18x", "wildtoon", "myreadingcomic", "mundomanhwa", "lectorhentai"):
         assert engine.SITES[key].adult
     assert engine.SITES["mundomanhwa"].lang == "es"
@@ -1768,7 +1768,7 @@ def test_sources_updated_and_dead_sites_removed():
     # Old saved data naming a removed site shows the key instead of crashing.
     assert engine.site_name("comick") == "comick"
     assert engine.site_name("asura") == engine.SITES["asura"].name
-    assert engine.engine_count() == 329
+    assert engine.engine_count() == 334
 
 
 def test_theme_directory_and_param_overrides():
@@ -1984,7 +1984,7 @@ def test_search_all_caps_concurrent_sites(tmp_path, monkeypatch):
     run(tmp_path, body)
 
 
-def test_health_reports_316_sites_and_329_engines(tmp_path, monkeypatch):
+def test_health_reports_321_sites_and_334_engines(tmp_path, monkeypatch):
     import config
 
     from manhua import ownerlog
@@ -1993,8 +1993,8 @@ def test_health_reports_316_sites_and_329_engines(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert f"{len(engine.SITES)} sites" in page and "316 sites" in page
-        assert "329 engines" in page
+        assert f"{len(engine.SITES)} sites" in page and "321 sites" in page
+        assert "334 engines" in page
 
     run(tmp_path, body)
 
@@ -2324,7 +2324,7 @@ def test_health_source_summary_and_source_command(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Sources" in page and "healthy" in page and "316 sites" in page
+        assert "Sources" in page and "healthy" in page and "321 sites" in page
 
         async def fake_check(key):
             return key, True, "3 results", 0.2
@@ -2357,3 +2357,17 @@ def test_recent_search_history_and_replay(tmp_path, monkeypatch):
         assert (await db.settings(UID)).get("recent") == []
 
     run(tmp_path, body)
+
+
+def test_new_curated_sources_and_domain_updates():
+    from manhua import engine
+    for key in ("manhwaclub", "hentai20", "hentaidesi", "topmanhuafan", "heavenmanga"):
+        assert key in engine.SITES, key
+        for name in engine.SITES[key].engines:
+            assert name in engine._OPTIONS, name
+    assert engine.SITES["manhwaclub"].adult and engine.SITES["hentai20"].adult and engine.SITES["hentaidesi"].adult
+    assert engine.SITES["heavenmanga"].lang == "es"
+    assert engine._OPTIONS["S:madara/mangahot"]["base_url"] == "https://mangafast.to"
+    assert engine._OPTIONS["S:madara/mangafree"]["base_url"] == "https://eggplants.net"
+    assert engine._OPTIONS["S:madara/topcomicporno"]["base_url"] == "https://topcomicporno.com"
+    assert engine._OPTIONS["S:yiimanga/manhwaonline"]["base_url"] == "https://manhwa-online.com"
