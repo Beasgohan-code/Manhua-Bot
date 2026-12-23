@@ -968,6 +968,8 @@ def installed(key: str) -> bool:
         return shutil.which("gallery-dl") is not None or _has_py("gallery_dl")
     if key in ("http", "native-hls"):
         return True  # pure-Python engines: always available
+    if key == "aria2":
+        return shutil.which("aria2c") is not None  # the binary is aria2c, not aria2
     if key == "N_m3u8DL-RE":
         return shutil.which("N_m3u8DL-RE") is not None or shutil.which("nm3u8dl-re") is not None
     return shutil.which(key) is not None

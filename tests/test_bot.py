@@ -4268,3 +4268,18 @@ def test_anime_prompt_shows_recent_chips(tmp_path):
         assert "arq:0" in datas and "arq:1" in datas and "arq:2" in datas
 
     run(tmp_path, body)
+
+
+def test_aria2_engine_detected_via_aria2c_binary(monkeypatch):
+    from manhua import engines
+
+    # the aria2 package ships the `aria2c` binary; `which aria2` finds nothing,
+    # so detection must look up aria2c (it previously never matched)
+    monkeypatch.setattr(engines.shutil, "which",
+                        lambda name: "/usr/bin/aria2c" if name == "aria2c" else None)
+    assert engines.installed("aria2") is True
+    assert any(key == "aria2" for key, _ in engines.available())
+    assert ("aria2c", "✅ installed") in engines.status_rows()
+
+    monkeypatch.setattr(engines.shutil, "which", lambda name: None)
+    assert engines.installed("aria2") is False
