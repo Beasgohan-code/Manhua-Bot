@@ -76,11 +76,7 @@ async def set_news(value: str | None) -> None:
 async def _send(bot, chat: int, path, title: str, ep: str, quality: str) -> bool:
     caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
     try:
-        sender = getattr(bot, "send_video", None)
-        if sender is not None:
-            await sender(chat, str(path), caption=caption, supports_streaming=True)
-        else:
-            await bot.send_document(chat, str(path), caption=caption)
+        await anime.send_episode(bot, chat, path, caption)
         return True
     except Exception as exc:
         log.info("auto anime upload to %s failed: %r", chat, exc)

@@ -3499,3 +3499,85 @@ def test_http_engine_resumes_with_range(tmp_path, monkeypatch):
     monkeypatch.setattr(requests, "get", lambda url, headers=None, **kw: HtmlReply())
     assert engines.run_http("https://x.test/v.mp4", folder, "720", {}) is None
     assert not out.exists()
+
+
+def test_ensure_mp4_or_mkv_policy(tmp_path, monkeypatch):
+    from manhua import engines
+
+    monkeypatch.setattr(engines.shutil, "which", lambda name: None)  # no ffmpeg: rename path only
+    mp4 = tmp_path / "video.webm"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 3000)
+    assert engines.ensure_mp4_or_mkv(mp4) == tmp_path / "video.mp4"
+    assert (tmp_path / "video.mp4").exists()
+
+    ebml = tmp_path / "show.mp4"
+    ebml.write_bytes(b"\x1a\x45\xdf\xa3" + b"x" * 3000)
+    assert engines.ensure_mp4_or_mkv(ebml) == tmp_path / "show.mkv"
+
+    mkv = tmp_path / "keep.mkv"
+    mkv.write_bytes(b"\x1a\x45\xdf\xa3" + b"x" * 3000)
+    assert engines.ensure_mp4_or_mkv(mkv) == mkv
+
+    junk = tmp_path / "junk.mp4"
+    junk.write_bytes(b"x" * 3000)
+    assert engines.ensure_mp4_or_mkv(junk) == tmp_path / "junk.mkv"
+
+    html = tmp_path / "err.mp4"
+    html.write_bytes(b"<html>blocked</html>" + b"x" * 3000)
+    assert engines.ensure_mp4_or_mkv(html) is None and not html.exists()
+
+
+def test_extract_thumbnail_with_fake_ffmpeg(tmp_path, monkeypatch):
+    from manhua import engines
+
+    script = tmp_path / "ffmpeg"
+    script.write_text("#!/usr/bin/env python3\nimport sys\n"
+                      "open(sys.argv[-1], 'wb').write(b'\\xff\\xd8\\xff\\xe0' + b'x' * 200)\n")
+    script.chmod(0o755)
+    video = tmp_path / "ep.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 2000)
+
+    monkeypatch.setattr(engines.shutil, "which", lambda name: str(script) if name == "ffmpeg" else None)
+    thumb = engines.extract_thumbnail(video)
+    assert thumb is not None and thumb.name == "ep.thumb.jpg"
+    assert thumb.read_bytes()[:2] == b"\xff\xd8"
+
+    monkeypatch.setattr(engines.shutil, "which", lambda name: None)
+    assert engines.extract_thumbnail(video) is None
+
+
+def test_quality_choices_and_picker_shows_only_available(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+    from manhua.handlers.anime import QUALITIES, _quality_choices
+
+    assert [q for q, _ in _quality_choices([720, 480, 720, "1080", 0, 99999])] == ["480", "720", "1080", "best"]
+    assert _quality_choices([]) == list(QUALITIES)
+    assert _quality_choices(None) == list(QUALITIES)
+    assert _quality_choices([360])[0][1].endswith("360p")
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"tkey": {"id": "9anime:x", "title": "Test Show", "source": "9anime"}})
+
+        async def fake_probe(sid, ep):
+            return [480, 720]
+
+        monkeypatch.setattr(anime_mod, "probe_qualities", fake_probe)
+        bot = FakeBot()
+        await router.on_button(bot, query("ae:tkey:5"))
+        datas = [b.callback_data for e in bot.edits + bot.sent for m in [e[-1]] if m
+                 for row in m.inline_keyboard for b in row if b.callback_data]
+        assert "ae:tkey:5:480" in datas and "ae:tkey:5:720" in datas and "ae:tkey:5:best" in datas
+        assert "ae:tkey:5:1080" not in datas  # not offered by this source: not shown
+
+        async def no_probe(sid, ep):
+            return []
+
+        monkeypatch.setattr(anime_mod, "probe_qualities", no_probe)
+        bot2 = FakeBot()
+        await router.on_button(bot2, query("ae:tkey:5"))
+        datas2 = [b.callback_data for e in bot2.edits + bot2.sent for m in [e[-1]] if m
+                  for row in m.inline_keyboard for b in row if b.callback_data]
+        assert "ae:tkey:5:1080" in datas2  # probe failed: standard list as fallback
+
+    run(tmp_path, body)

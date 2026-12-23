@@ -270,7 +270,8 @@ async def anime_engines(bot, message, _):
     installed = sum(1 for _, status in rows if status.startswith("✅"))
     text = ui.head("⚙️ Anime download engines") + ui.note(
         f"<b>{installed} of {len(rows)}</b> engines installed. Every download tries the engines in "
-        "order (HLS → ffmpeg/N_m3u8DL-RE, direct files → aria2/wget2/curl/axel) until one works.") \
+        "order (HLS → ffmpeg/stream-downloader/N_m3u8DL-RE, direct files → aria2/wget2/curl/axel) "
+        "until one works. The sent file is always <b>MP4 or MKV</b>, with a video thumbnail.") \
         + ui.table(("Engine", "Status"), rows)
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
                                                       ui.btn("Home", "home", "🏠")]))
@@ -438,6 +439,33 @@ def _quality_kb(key: str, ep: str, prefix: str = "ae") -> object:
     return ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:1", "🔙")])
 
 
+def _quality_choices(heights) -> list[tuple[str, str]]:
+    """Picker entries for the qualities this episode actually offers.
+
+    Detected heights are shown as-is (deduped, sane range); when probing
+    failed the standard list is used so the user can still choose.
+    """
+    def label(height: int) -> str:
+        icon = "📱" if height <= 480 else "💾" if height <= 720 else "🔥"
+        return f"{icon} {height}p"
+
+    seen: set[int] = set()
+    clean: list[int] = []
+    for value in heights or []:
+        try:
+            height = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 144 <= height <= 4320 and height not in seen:
+            seen.add(height)
+            clean.append(height)
+    if not clean:
+        return list(QUALITIES)
+    choices = [(str(h), label(h)) for h in sorted(clean)[:7]]
+    choices.append(("best", "✨ Best available"))
+    return choices
+
+
 @button("ae")
 async def pick_quality(bot, query, key, ep, quality=""):
     data = await db.ref(key)
@@ -447,23 +475,20 @@ async def pick_quality(bot, query, key, ep, quality=""):
         saved = (await prefs.load(query.from_user.id)).get("anime_quality")
         if saved in QUALITY_LABELS:
             return await _download_one(bot, query, key, str(ep), saved)
-        heights = await anime.probe_qualities(data["id"], str(ep))
-        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "detected automatically"
-        choices = [(str(h), f"🔥 {h}p") for h in heights if h in (360, 480, 720, 1080, 1440, 2160)]
-        choices.append(("best", "✨ Best available"))
-        seen_q, unique = set(), []
-        for q, label in choices:
-            if q not in seen_q:
-                seen_q.add(q)
-                unique.append((q, label))
+        try:
+            heights = await asyncio.wait_for(anime.probe_qualities(data["id"], str(ep)), timeout=12)
+        except Exception:
+            heights = []
+        choices = _quality_choices(heights)
+        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "couldn't probe this source — full list"
         text = ui.head(f"⬇️ Download — {esc(cut(data['title'], 70))}") + ui.kv([
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
             ("Available", esc(detected)),
-            ("Engines", "yt-dlp · aria2 · ffmpeg · wget2"),
+            ("Format", "MP4/MKV with thumbnail"),
         ]) + ui.note("Choose a download quality:")
         return await ui.show(bot, query, text,
-            ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in unique], 2),
+            ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in choices], 2),
                   [ui.btn("⚙️ Set default quality", f"adq:{key}:{ep}")],
                   [ui.btn("⬇️ Download all episodes", f"aq:{key}", "📥", "green")],
                   [ui.btn("Back", f"a:{key}:1", "🔙")]))
@@ -516,11 +541,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         state["finished"] = True
         watcher.cancel()
         caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(str(ep))} · {esc(quality)}"
-        sender = getattr(bot, "send_video", None)
-        if sender is not None:
-            await sender(uid, str(path), caption=caption, supports_streaming=True)
-        else:
-            await bot.send_document(uid, str(path), caption=caption)
+        await anime.send_episode(bot, uid, path, caption)
         anime.cleanup(path)
         if status:
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
@@ -610,11 +631,7 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
                 path = await anime.download_episode(data["id"], ep, quality=quality, title=title,
                                                      progress=progress)
                 caption = f"🎬 <b>{esc(title)}</b>\nEpisode {esc(ep)} · {esc(quality)}"
-                sender = getattr(bot, "send_video", None)
-                if sender is not None:
-                    await sender(uid, str(path), caption=caption, supports_streaming=True)
-                else:
-                    await bot.send_document(uid, str(path), caption=caption)
+                await anime.send_episode(bot, uid, path, caption)
                 anime.cleanup(path)
                 done += 1
             except Exception as exc:

@@ -487,7 +487,9 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
                 path = engine_registry.run_ytdlp(url, folder, quality, headers, progress,
                                                   opts=_ytdlp_opts(url, folder, quality, headers))
                 if path and engine_registry._valid(path):
-                    return path
+                    done = engine_registry.ensure_mp4_or_mkv(path)
+                    if done:
+                        return done
             except Exception as exc:
                 last = exc
                 log.debug("yt-dlp failed for %s: %r", url, exc)
@@ -504,7 +506,9 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
         try:
             path = runner(url, folder, quality, headers, progress)
             if path and engine_registry._valid(path):
-                return path
+                done = engine_registry.ensure_mp4_or_mkv(path)
+                if done:
+                    return done
         except Exception as exc:
             last = exc
             log.debug("%s failed for %s: %r", key, url, exc)
@@ -513,7 +517,9 @@ def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, 
                   and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8", ".tmp", ".aria2")
                   and engine_registry._valid(p)]
     if candidates:
-        return max(candidates, key=lambda p: p.stat().st_size)
+        done = engine_registry.ensure_mp4_or_mkv(max(candidates, key=lambda p: p.stat().st_size))
+        if done:
+            return done
     raise RuntimeError(str(last) if last else "download produced no file")
 
 
@@ -734,6 +740,25 @@ async def download_episode(sid: str, ep: str, quality: str = "720", title: str =
         except Exception as exc:
             last = exc
     raise RuntimeError(str(last) if last else "no playable source found")
+
+
+async def send_episode(bot, chat, path, caption) -> None:
+    """Send a downloaded episode as a streaming video with a generated thumbnail."""
+    from . import engines as engine_registry
+
+    thumb = await asyncio.to_thread(engine_registry.extract_thumbnail, Path(path))
+    sender = getattr(bot, "send_video", None)
+    if sender is None:
+        await bot.send_document(chat, str(path), caption=caption)
+        return
+    kwargs: dict[str, Any] = {"caption": caption, "supports_streaming": True}
+    if thumb:
+        kwargs["thumb"] = str(thumb)
+    try:
+        await sender(chat, str(path), **kwargs)
+    except TypeError:
+        kwargs.pop("thumb", None)  # older clients without thumbnail support
+        await sender(chat, str(path), **kwargs)
 
 
 def sources(adult: bool = False) -> list[tuple[str, str, bool]]:

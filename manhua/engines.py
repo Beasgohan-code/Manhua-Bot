@@ -201,6 +201,8 @@ def run_ytdlp(url: str, folder: Path, quality: str, headers: dict[str, str], pro
     options.setdefault("retries", 5)
     options.setdefault("fragment_retries", 5)
     options.setdefault("socket_timeout", 30)
+    if "merge_output_format" not in options and shutil.which("ffmpeg"):
+        options["merge_output_format"] = "mp4"  # sent files are MP4/MKV only
     options["progress_hooks"] = [hook]
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -406,6 +408,119 @@ def run_http(url: str, folder: Path, quality: str, headers: dict[str, str], prog
         return out
     if _looks_like_error_page(out):
         _discard(out)
+    return None
+
+
+def _container(path: Path) -> str:
+    """Sniff the real container from the header bytes (extensions lie)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return "unknown"
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return "mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "ebml"   # mkv / webm
+    if head.startswith(b"RIFF"):
+        return "riff"   # avi / wav
+    if head[:1] == b"\x47":
+        return "ts"
+    return "unknown"
+
+
+def _convert_to_mp4(path: Path, allow_transcode: bool) -> Path | None:
+    """ffmpeg-convert a file to a real .mp4 (copy first, transcode if allowed)."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return None
+    tmp = path.with_name(path.stem + ".fix.mp4")
+    final = path.with_suffix(".mp4")
+    for transcode in (False, True):
+        if transcode and not allow_transcode:
+            break
+        cmd = [exe, "-y", "-v", "error", "-i", str(path)]
+        if transcode:
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "128k"]
+        else:
+            cmd += ["-c", "copy"]
+        cmd += [str(tmp)]
+        _run_quiet(cmd, timeout=1800)
+        if _valid(tmp):
+            tmp.replace(final)
+            return final
+        _discard(tmp)
+    return None
+
+
+def ensure_mp4_or_mkv(path: Path) -> Path | None:
+    """Make a downloaded file sendable: users only ever receive MP4 or MKV.
+
+    MP4 bytes keep/get a .mp4 name. Matroska/WebM bytes are remuxed to MP4
+    when ffmpeg can do it with stream copy, otherwise honestly renamed .mkv
+    (a full transcode of an episode is too slow for this host). Anything
+    else (avi/ts/unknown) is converted with ffmpeg, transcoding if needed.
+    Returns None (and deletes the file) when nothing playable was downloaded.
+    """
+    if not _valid(path):
+        _discard(path)
+        return None
+    kind = _container(path)
+    suffix = path.suffix.lower()
+    if kind == "mp4":
+        if suffix == ".mp4":
+            return path
+        target = path.with_suffix(".mp4")
+        path.replace(target)
+        return target
+    if kind == "ebml":
+        if suffix == ".mkv":
+            return path
+        converted = _convert_to_mp4(path, allow_transcode=False)
+        if converted:
+            _discard(path)
+            return converted
+        target = path.with_suffix(".mkv")
+        path.replace(target)
+        return target
+    converted = _convert_to_mp4(path, allow_transcode=True)
+    if converted:
+        if converted != path:
+            _discard(path)
+        return converted
+    if suffix != ".mkv":
+        target = path.with_suffix(".mkv")
+        path.replace(target)
+        return target
+    return path
+
+
+def extract_thumbnail(video: Path, at: float = 10.0) -> Path | None:
+    """Grab a small JPEG frame from a downloaded episode (for send_video's thumb)."""
+    exe = shutil.which("ffmpeg")
+    if not exe or not video.exists():
+        return None
+    thumb = video.with_name(video.stem + ".thumb.jpg")
+    vf = "scale=min(640\\,iw):-2"
+    attempts = [
+        [exe, "-y", "-v", "error", "-ss", str(at), "-i", str(video),
+         "-frames:v", "1", "-vf", vf, "-q:v", "3", str(thumb)],
+        [exe, "-y", "-v", "error", "-i", str(video),
+         "-frames:v", "1", "-vf", vf, "-q:v", "3", str(thumb)],
+    ]
+    for cmd in attempts:
+        try:
+            thumb.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _run_quiet(cmd, timeout=60)
+        try:
+            with open(thumb, "rb") as fh:
+                magic = fh.read(2)
+        except OSError:
+            continue
+        if magic == b"\xff\xd8" and _size(thumb) > 0:
+            return thumb
     return None
 
 
