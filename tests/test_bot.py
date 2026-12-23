@@ -889,9 +889,23 @@ def test_keep_alive_server(monkeypatch):
             break
         except Exception:
             clock.sleep(0.3)
-    assert "ʀᴜɴɴɪɴɢ" in body
+    assert "running" in body.lower()
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/live", timeout=5) as reply:
+        assert reply.status == 200 and '"status":"live"' in reply.read().decode()
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/selftest?format=json", timeout=5) as reply:
+        assert reply.status == 200 and '"ok"' in reply.read().decode()
+    keep_alive.beat({"database": True})
+    keep_alive.set_ready(True)
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as reply:
-        assert reply.read().decode().strip() == "OK"
+        data = reply.read().decode()
+        assert '"ok":true' in data and '"status":"ok"' in data
+    keep_alive.set_ready(False)
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/ready", timeout=5)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 503
+    else:
+        raise AssertionError("not-ready service must answer 503")
 
 
 def test_madara_scraper_parsing():
@@ -2371,3 +2385,38 @@ def test_new_curated_sources_and_domain_updates():
     assert engine._OPTIONS["S:madara/mangafree"]["base_url"] == "https://eggplants.net"
     assert engine._OPTIONS["S:madara/topcomicporno"]["base_url"] == "https://topcomicporno.com"
     assert engine._OPTIONS["S:yiimanga/manhwaonline"]["base_url"] == "https://manhwa-online.com"
+
+
+def test_keep_alive_selftest_and_stale_heartbeat(monkeypatch):
+    import keep_alive
+
+    keep_alive.set_selftest({"sites_loaded": 321, "engines_loaded": 334, "db_ready": True,
+                             "recorded_at": "2026-12-23T00:00:00Z"})
+    snap = keep_alive._selftest_snapshot()
+    assert snap["ok"] is True and snap["sites_loaded"] == 321
+    assert keep_alive._selftest_verdict(snap)[0] == "ok"
+    keep_alive.set_selftest({"sites_loaded": 0, "engines_loaded": 0, "db_ready": False})
+    assert keep_alive._selftest_verdict(keep_alive._selftest_snapshot())[0] == "warning"
+
+
+def test_continue_and_random_commands(tmp_path, monkeypatch):
+    from manhua.handlers import search as search_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        m = engine.Manga("asura", "W:asurascans", "Solo Leveling", "https://x/1", None, {})
+        await db.put_refs({m.id: m.dump()})
+        await db.set_setting(UID, "viewed", [m.id])
+        await router.on_message(bot, message("/continue"))
+        assert any(e[2] and "Solo Leveling" in e[2] for e in bot.edits) or "Solo Leveling" in bot.text_sent_to(UID)
+
+        called = []
+
+        async def fake_run(bot_, target, q, sites=None):
+            called.append(q)
+        monkeypatch.setattr(search_h, "run", fake_run)
+        await router.on_message(bot, message("/random"))
+        assert called and isinstance(called[0], str)
+
+    run(tmp_path, body)
