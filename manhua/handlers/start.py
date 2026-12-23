@@ -28,9 +28,19 @@ def ordered_sections(sections: dict) -> list:
     return sorted(sections.items(), key=lambda item: (rank.get(item[0], len(rank)), item[0]))
 
 
-def home_keyboard():
-    """The start page buttons: search first, then your manga, links paired at the end."""
+def home_keyboard(mode: str | None = None):
+    """The start page buttons: search first, then your library, links paired at the end."""
     updates = ui.channel_url(config.UPDATE_CHANNEL)
+    mode = mode or "manga"
+    if mode == "anime":
+        return ui.kb(
+            [ui.btn("Anime search", "anime", "🎬", "blue")],
+            [ui.btn("My anime", "animesubs", "🔔"), ui.btn("Sources", "animesources", "🌐")],
+            [ui.btn("Channels", "ch", "📢"), ui.btn("Settings", "s", "⚙️")],
+            [ui.btn("My plan", "plan", "💎"), ui.btn("Help", "help", "❓")],
+            [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬"),
+             updates and ui.btn("Updates", url=updates, icon="📣")],
+        )
     return ui.kb(
         [ui.btn("Search", "find", "🔍", "blue")],
         [ui.btn("My manga", "l:1", "🔔"), ui.btn("Queue", "queue", "📋")],
@@ -84,26 +94,39 @@ async def home(bot, target, *_):
     user = target.from_user
     uid = user.id
     tracks = await db.user_tracks(uid)
-    text = (
-        ui.head(f"✨ {esc(bot.me.first_name)}", 2)
-        + f"<p>Hi {person(user)}! 👋</p>"
-        + ui.table(None, [
+    current = mode.current()
+    if current == "anime":
+        from .. import anime, anime_watch
+        auto = len(await anime_watch.user_tracks(uid))
+        features = [
+            ("🎬 <b>Anime search</b>", f"send any anime title — I check <b>{len(anime.sources(adult=False))}+ sources</b>"),
+            ("📥 <b>Download</b>", "episodes in 480p / 720p / 1080p / best"),
+            ("🔔 <b>Auto upload</b>", "new episodes download and arrive automatically"),
+            ("📢 <b>Channels</b>", "link yours and I post there"),
+        ]
+        stats = [("Mode", mode.label()), ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
+                 ("Auto upload", auto), ("Uptime", duration(db.now() - STARTED))]
+        prompt = "Send an anime title to begin, or tap Anime search."
+    else:
+        features = [
             ("🔍 <b>Search</b>", f"send any title — I check <b>{len(engine.SITES)} sites</b> at once"),
             ("📥 <b>Download</b>", "chapters as PDF or CBZ, one chapter or all of them"),
             ("🔔 <b>Follow</b>", "new chapters land in your DMs automatically"),
             ("📢 <b>Channels</b>", "link yours and I post new chapters there"),
-        ])
-        + ui.note("Just send a title to begin.")
-        + ui.kv([
-            ("Mode", mode.label()),
-            ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
-            ("Following", len(tracks)),
-            ("Waiting now", len(jobs.of_user(uid))),
-            ("Uptime", duration(db.now() - STARTED)),
-        ])
+        ]
+        stats = [("Mode", mode.label()), ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
+                 ("Following", len(tracks)), ("Waiting now", len(jobs.of_user(uid))),
+                 ("Uptime", duration(db.now() - STARTED))]
+        prompt = "Just send a title to begin."
+    text = (
+        ui.head(f"✨ {esc(bot.me.first_name)}", 2)
+        + f"<p>Hi {person(user)}! 👋</p>"
+        + ui.table(None, features)
+        + ui.note(prompt)
+        + ui.kv(stats)
     )
-    rows = [list(row) for row in home_keyboard().inline_keyboard]
-    if tracks:
+    rows = [list(row) for row in home_keyboard(current).inline_keyboard]
+    if tracks and current == "manga":
         try:  # the series checked most recently, one tap back in
             manga = engine.Manga.load(max(tracks, key=lambda r: r.get("checked") or 0)["manga"])
             await db.put_refs({manga.id: manga.dump()})
