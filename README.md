@@ -31,7 +31,8 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   You can save a default download quality so episodes start with one tap, and the owner
   can run `/animecheck` to see which anime sources are answering. Temp episode files are
   cleaned up after sending and old leftovers are removed at startup; `/health` shows anime
-  source/auto-upload counts and the current mode.
+  source/auto-upload counts and the current mode. Anime search has per-source timeouts and
+  bounded concurrency, so slow sites return partial results instead of hanging.
   `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
