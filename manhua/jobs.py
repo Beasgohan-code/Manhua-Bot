@@ -38,7 +38,7 @@ from wzgram.types import InlineKeyboardMarkup, Message
 
 import config
 
-from . import db, engine, files, prefs, ui
+from . import db, engine, files, memguard, prefs, ui
 from .engine import Chapter, Manga, SourceError
 from .text import (
     DEFAULT_CAPTION,
@@ -163,6 +163,8 @@ _served: dict[tuple[int, bool], float] = {}
 _wake: asyncio.Condition | None = None
 _loops: list[asyncio.Task] = []
 _closing = False
+_grace_until = 0.0
+_active_marker: dict | None = None
 
 
 # ------------------------------------------------------------------ queue
@@ -250,13 +252,28 @@ def _count_stop(task: Task) -> None:
         batch.stopped += 1
 
 
+def record_crash_now() -> None:
+    """Called just before a watchdog restart so the next boot knows a job was active."""
+    marker = _active_marker
+    if marker:
+        marker["crashed"] = True
+
+
 async def _worker() -> None:
+    global _active_marker
+    while time.monotonic() < _grace_until:
+        await asyncio.sleep(min(1.0, max(0.05, _grace_until - time.monotonic())))
     while True:
         async with _wake:
             task = _pick()
             while task is None:
                 await _wake.wait()
                 task = _pick()
+        _active_marker = {"id": task.id, "uid": task.uid, "title": task.manga.title}
+        try:
+            await db.put("active_job", _active_marker)
+        except Exception:
+            log.debug("could not store active job marker", exc_info=True)
         task.job = asyncio.create_task(_process(task))
         problem: str | None = None
         try:
@@ -276,6 +293,12 @@ async def _worker() -> None:
             running.pop(task.id, None)
             task.finished.set()
             shutil.rmtree(_folder(task), ignore_errors=True)
+            if not _closing:
+                _active_marker = None
+                try:
+                    await db.put("active_job", None)
+                except Exception:
+                    pass
         if _closing:
             return  # keep the row: the job runs again after the restart
         await db.del_task(task.id)
@@ -421,6 +444,7 @@ async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, v
     for index, chapter in enumerate(task.chapters):
         pages, missing = await _pages(task, chapter, folder / f"{index:03d}", choice["quality"], mark)
         parts.append(files.Part(f"Chapter {num(chapter.number)}" if chapter.number is not None else chapter.title, pages))
+        await asyncio.to_thread(memguard.trim)
         lost += missing
     if lost:
         batch = batches.get(task.batch)
@@ -1078,10 +1102,46 @@ async def _show(batch: Batch, html: str) -> None:
 # ------------------------------------------------------------------ start and stop
 async def start(client) -> int:
     """Bring back what was queued before the restart and start the workers."""
-    global bot, _wake, _closing
+    global bot, _wake, _closing, _grace_until
     bot, _wake, _closing = client, asyncio.Condition(), False
+    _grace_until = time.monotonic() + config.STARTUP_GRACE_SECONDS
     shutil.rmtree(config.DATA_DIR / "tmp", ignore_errors=True)
+    # Crash-loop guard: if a job was active when the previous process died, count it.
+    now = db.now()
+    marker = db.get("active_job")
+    crashes = dict(db.get("job_crashes") or {})
+    blocked: dict[int, dict] = {}
+    if isinstance(marker, dict) and marker.get("id"):
+        key = str(marker["id"])
+        seen = [t for t in (crashes.get(key) or []) if now - t < config.JOB_CRASH_WINDOW_SECONDS]
+        seen.append(now)
+        crashes[key] = seen
+        if len(seen) >= config.JOB_CRASH_LIMIT:
+            blocked[int(marker["id"])] = marker
+            crashes.pop(key, None)
+    crashes = {k: v for k, v in crashes.items() if v and now - v[-1] < config.JOB_CRASH_WINDOW_SECONDS}
+    await db.put("job_crashes", crashes or None)
+    await db.put("active_job", None)
+    restored = 0
     for row in await db.all_tasks():
+        if row["id"] in blocked:
+            info = blocked[row["id"]]
+            await db.del_task(row["id"])
+            log.warning("paused job %s after repeated crashes: %s", row["id"], info.get("title"))
+            try:
+                await _tell(int(row["user_id"]), ui.head("⚠️ Download paused") + ui.note(
+                    f"<b>{esc(info.get('title') or 'Your download')}</b> was stopped after "
+                    f"{config.JOB_CRASH_LIMIT} restarts. Please try again, or pick a lower quality / fewer chapters."))
+            except Exception:
+                pass
+            for uid in config.OWNERS:
+                try:
+                    await _tell(uid, ui.note(
+                        f"⚠️ Job {row['id']} ({esc(info.get('title') or '')}) crash-looped "
+                        f"{config.JOB_CRASH_LIMIT} times and was paused to keep the bot online."))
+                except Exception:
+                    pass
+            continue
         try:
             data = row["payload"]
             info = data["batch"]
@@ -1094,11 +1154,12 @@ async def start(client) -> int:
                 row["id"], row["user_id"], row["chat_id"], row["prio"], Manga.load(data["manga"]),
                 [Chapter.load(c) for c in data["chapters"]], [Manga.load(m) for m in data["backups"]],
                 row["track_id"], info["id"]))
+            restored += 1
         except (KeyError, TypeError) as exc:
             log.warning("dropped an unreadable job: %r", exc)
             await db.del_task(row["id"])
     _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board())]
-    return len(waiting)
+    return restored
 
 
 async def stop() -> None:
