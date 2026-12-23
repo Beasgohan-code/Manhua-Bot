@@ -14,7 +14,7 @@ from wzgram.errors import FloodWait
 import config
 from manhua import app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
 from manhua import restart as restarter
-from manhua.handlers import admin, anime, channels, posts, search, settings, start, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
+from manhua.handlers import admin, anime, channels, posts, search, settings, start, system, tracks, downloads  # noqa: F401  (importing registers the handlers)  # noqa: F401
 
 log = logging.getLogger("bot")
 
