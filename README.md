@@ -37,7 +37,8 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
 - **Your design:** file names and captions are templates (`{manga}`, `{num}`, `{link}`, …),
   your own first/last pages, watermark, preview picture, before/after posts, promos,
   update-channel messages with buttons — everything editable in `/settings`.
-- **Admin:** `/stats`, `/dbstats`, site health (`/sites`), bans, premium (time-limited or
+- **Admin:** `/stats`, `/sys` (full system dashboard: disk, RAM, CPU, bot process, network,
+  system info, ping), `/dbstats`, site health (`/sites`), bans, premium (time-limited or
   forever), broadcasts (copy/forward, pinned or not), `/usettings`, `/emoji` to restyle the
   bot from an emoji pack or switch premium emojis off, daily database backup to your log
   chat, health reports to the owner on start and going offline (`/health`), `/export` +
