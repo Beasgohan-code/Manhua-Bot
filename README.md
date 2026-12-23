@@ -29,7 +29,9 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   subscriptions, and `/animenews @channel` also copies new episodes to a channel.
   Anime search results have a quick 18+ toggle, recent-anime history, and a source list.
   You can save a default download quality so episodes start with one tap, and the owner
-  can run `/animecheck` to see which anime sources are answering.
+  can run `/animecheck` to see which anime sources are answering. Temp episode files are
+  cleaned up after sending and old leftovers are removed at startup; `/health` shows anime
+  source/auto-upload counts and the current mode.
   `/animesources` lists every anime source.
 - **Follow** a manga for yourself or for a channel: new chapters are checked every
   15 minutes (configurable) and posted automatically. Up to five backup sites are tried
