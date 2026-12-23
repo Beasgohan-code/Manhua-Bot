@@ -407,6 +407,11 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
         info = await series(sid)
         match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
         return [match["url"]] if match and match.get("url") else []
+    if ":" in sid:
+        # A site-scoped id ("9anime:https://...") that streams_for could not
+        # resolve: never query AllAnime with it or invent a watch URL —
+        # return nothing so the cross-source fallback can take over.
+        return []
     data = await _gql(EPISODE_QUERY, {"showId": sid, "episodeString": str(ep)})
     episode = (((data or {}).get("data") or {}).get("episode") or {})
     urls = []
@@ -659,15 +664,59 @@ async def probe_qualities(sid: str, ep: str) -> list[int]:
     return heights
 
 
+def _headers_for(url: str) -> dict[str, str]:
+    """Request headers for a source URL, with Referer from the URL's own origin
+    (the module HEADERS carry an AllAnime referer that foreign CDNs reject)."""
+    headers = dict(HEADERS)
+    try:
+        parts = urlsplit(url)
+        if parts.scheme and parts.netloc:
+            headers["Referer"] = f"{parts.scheme}://{parts.netloc}/"
+    except Exception:
+        pass
+    return headers
+
+
+def _sniff_streams(url: str) -> list[str]:
+    """Fetch a watch/embed page and pull out direct mp4/m3u8/iframe URLs."""
+    try:
+        reply = requests.get(url, headers=_headers_for(url), timeout=15)
+        if reply.status_code != 200:
+            return []
+        return anime_sites._streams_from_html(reply.text, url)
+    except Exception as exc:
+        log.debug("stream sniff %s failed: %r", url, exc)
+        return []
+
+
+async def _expand_sources(sources: list[str]) -> list[str]:
+    """Put direct streams sniffed from page HTML ahead of the raw page URLs,
+    so engines get real media URLs first and embed pages only as fallback."""
+    out: list[str] = []
+    for url in sources:
+        if not isinstance(url, str) or not url.startswith("http"):
+            continue
+        low = url.lower()
+        if not any(ext in low for ext in (".mp4", ".m3u8", ".webm", ".mkv")):
+            for found in await asyncio.to_thread(_sniff_streams, url):
+                if found not in out:
+                    out.append(found)
+        if url not in out:
+            out.append(url)
+    return out[:8]
+
+
 async def _download_from(sid: str, ep: str, folder: Path, quality: str, progress=None) -> Path:
-    sources = await episode_sources(sid, ep)
+    sources = await _expand_sources(await episode_sources(sid, ep))
     last: Exception | None = None
     for url in sources:
         try:
-            return await asyncio.to_thread(_blocking_download, url, folder, quality, HEADERS, progress)
+            return await asyncio.to_thread(_blocking_download, url, folder, quality,
+                                           _headers_for(url), progress)
         except Exception as exc:
             last = exc
             log.debug("anime download %s failed: %r", url, exc)
+    log.info("anime %s ep %s: all %d source URL(s) failed (last: %r)", sid, ep, len(sources), last)
     raise RuntimeError(str(last) if last else "no playable source found")
 
 
@@ -790,7 +839,8 @@ async def download_episode(sid: str, ep: str, quality: str = "720", title: str =
                            progress=None) -> Path:
     """Download one episode with every engine; fall back to other sites when needed."""
     if not has_ytdlp():
-        raise RuntimeError("yt-dlp is not installed on the server yet")
+        # Not fatal: direct-file/HLS sources still download via ffmpeg/aria2/etc.
+        log.info("yt-dlp not installed; relying on the other download engines")
     folder = config.DATA_DIR / "anime" / re.sub(r"[^A-Za-z0-9_.-]", "_", f"{sid}_{ep}")
     last: Exception | None = None
     try:

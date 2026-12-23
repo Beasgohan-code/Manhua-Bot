@@ -655,8 +655,13 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         await anime.send_episode(bot, uid, path, caption)
         anime.cleanup(path)
         if status:
+            try:
+                size_text = f"{_size_text(path.stat().st_size)} · {path.suffix.upper().lstrip('.')}"
+            except Exception:
+                size_text = "—"
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
                 ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))), ("Quality", esc(quality)),
+                ("File", esc(size_text)),
                 ("Engine", esc(str((state.get("p") or {}).get("engine") or "yt-dlp"))),
             ]), ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
@@ -664,8 +669,14 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         watcher.cancel()
         log.info("anime episode %s %s failed: %r", data.get("id"), ep, exc)
         if status:
-            await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(str(exc)[:250])),
-                          ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+            message = str(exc)[:250]
+            if "no playable" in message:
+                message = ("No source could give me a downloadable stream for this episode. "
+                           "The same anime usually works from another site — go back and try a different one.")
+            await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(message)),
+                          ui.kb([ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
+                                 ui.btn("🌐 Other sites", "anime", "🔍")],
+                                [ui.btn("Home", "home", "🏠")]))
 
 
 @button("aq")

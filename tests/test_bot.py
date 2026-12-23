@@ -3638,3 +3638,77 @@ def test_anime_search_results_are_grouped_like_manga(tmp_path, monkeypatch):
         assert "2 titles · 3 results" in shown
 
     run(tmp_path, body)
+
+
+def test_episode_sources_never_invent_allanime_urls_for_site_sids(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        async def no_streams(sid, ep, hash_=""):
+            return []
+
+        async def forbidden_gql(*a, **kw):
+            raise AssertionError("AllAnime must not be queried with a site-scoped id")
+
+        monkeypatch.setattr(anime.anime_sites, "streams_for", no_streams)
+        monkeypatch.setattr(anime, "_gql", forbidden_gql)
+        assert await anime.episode_sources("9anime:https://x/anime/y", "1") == []
+
+        # bare AllAnime show ids still resolve through GraphQL
+        async def fake_gql(query, variables):
+            return {"data": {"episode": {"sourceUrls": [
+                {"sourceUrl": "https://allanime.day/api/v1/media/abc"},
+                {"sourceUrl": "--68656c6c6f"},  # hex-encoded "hello"
+                "junk", {"nope": 1}]}}}
+
+        monkeypatch.setattr(anime, "_gql", fake_gql)
+        urls = await anime.episode_sources("show123", "1")
+        assert urls[0] == "https://allanime.day/api/v1/media/abc"
+        assert urls[-1] == f"{anime.BASE}/watch/show123/1"
+
+    run(tmp_path, body)
+
+
+def test_download_from_sniffs_page_for_direct_streams_first(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        async def fake_sources(sid, ep):
+            return ["https://site.example/watch/naruto-episode-1"]
+
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        monkeypatch.setattr(anime, "_sniff_streams",
+                            lambda url: ["https://cdn.example/v.mp4", "https://embed.example/player/1"])
+        calls = []
+
+        def fake_blocking(url, folder, quality, headers, progress=None):
+            calls.append((url, headers.get("Referer")))
+            out = folder / "video.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 3000)
+            return out
+
+        monkeypatch.setattr(anime, "_blocking_download", fake_blocking)
+        got = await anime._download_from("9anime:https://x/naruto", "1", tmp_path, "720")
+        assert got.exists()
+        assert calls[0][0] == "https://cdn.example/v.mp4"      # sniffed direct stream tried first
+        assert calls[0][1] == "https://cdn.example/"           # per-URL referer, not AllAnime's
+
+    run(tmp_path, body)
+
+
+def test_download_episode_without_ytdlp_still_tries_other_engines(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        monkeypatch.setattr(anime, "has_ytdlp", lambda: False)
+        target = tmp_path / "video.mp4"
+        target.write_bytes(b"x" * 3000)
+
+        async def fake_download_from(sid, ep, folder, quality, progress=None):
+            return target
+
+        monkeypatch.setattr(anime, "_download_from", fake_download_from)
+        got = await anime.download_episode("9anime:x", "1", "720")
+        assert got == target
+
+    run(tmp_path, body)
