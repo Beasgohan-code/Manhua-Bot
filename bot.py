@@ -9,7 +9,7 @@ import time
 
 from wzgram import idle
 from wzgram.enums import ChatType
-from wzgram.errors import FloodWait
+from wzgram.errors import FloodWait, RPCError
 
 import config
 from manhua import anime_watch, app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
@@ -126,10 +126,12 @@ async def _run(bot) -> None:
         try:
             await ui.send(bot, config.UPDATE_CHANNEL,
                           ui.head(f"✨ {bot.me.first_name} is alive") + ui.note(
-                              "Manga, manhwa and manhua — search, download and follow new chapters here."),
+                              "Manga, manhwa and anime — search, download and follow new chapters here."),
                           ui.kb([ui.btn("Open the bot", url=f"https://t.me/{bot.me.username}", icon="🤖", color="blue")]))
+        except RPCError as exc:
+            log.warning("could not announce in the update channel: %s", exc)
         except Exception:
-            log.exception("could not announce in the update channel")
+            log.warning("could not announce in the update channel", exc_info=True)
 
     guardian = asyncio.create_task(ownerlog.watchdog(bot))
     guard = asyncio.create_task(memguard.watch(bot))
