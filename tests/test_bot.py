@@ -3296,9 +3296,8 @@ def test_anime_site_picker_and_site_command(tmp_path, monkeypatch):
         monkeypatch.setattr(anime, "search_site", fake_site)
         await router.on_message(bot, message("/animesite 9anime solo leveling"))
         shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
-        assert "9anime" in shown and "Found <b>1</b> anime" in shown
+        assert "9anime" in shown and "1 title" in shown and "only on 9anime" in shown
         assert any(d.startswith("a:") for d in bot.buttons(UID))
-        assert any(d.startswith("ass:9anime") for d in bot.buttons(UID))
 
     run(tmp_path, body)
 
@@ -3579,5 +3578,63 @@ def test_quality_choices_and_picker_shows_only_available(tmp_path, monkeypatch):
         datas2 = [b.callback_data for e in bot2.edits + bot2.sent for m in [e[-1]] if m
                   for row in m.inline_keyboard for b in row if b.callback_data]
         assert "ae:tkey:5:1080" in datas2  # probe failed: standard list as fallback
+
+    run(tmp_path, body)
+
+
+def test_anime_group_results_merges_duplicate_titles():
+    from manhua import anime
+
+    rows = [
+        {"id": "pahe:abc", "title": "Naruto (Dub)", "source": "AnimePahe", "cover": "", "url": ""},
+        {"id": "9anime:https://x/naruto", "title": "Naruto", "source": "9anime", "cover": "", "url": ""},
+        {"id": "gogoanime3:https://x/naruto", "title": "Naruto [1080p]", "source": "GogoAnime3", "cover": "", "url": ""},
+        {"id": "9anime:https://x/shippuden", "title": "Naruto Shippuden", "source": "9anime", "cover": "", "url": ""},
+        {"id": "9anime:https://x/boruto", "title": "Boruto: Naruto Next Generations", "source": "9anime", "cover": "", "url": ""},
+        {"id": "junk", "title": "", "source": "x"},
+        {"id": "9anime:https://x/naruto-dupesource", "title": "Naruto", "source": "9anime", "cover": "", "url": ""},
+    ]
+    groups = anime.group_results("naruto", rows)
+    assert groups[0]["key"] == "naruto"
+    # same anime from 3 distinct sources merged; the same-source duplicate is dropped
+    assert [r["source"] for r in groups[0]["rows"]] == ["9anime", "AnimePahe", "GogoAnime3"]
+    assert groups[0]["title"] == "Naruto"  # cleanest/exact display title wins
+    keys = [g["key"] for g in groups]
+    assert "naruto shippuden" in keys and keys.index("naruto shippuden") < keys.index("boruto naruto next generations")
+    assert anime.title_key("Solo Leveling (Dub) [2024]") == "solo leveling"
+
+
+def test_anime_search_results_are_grouped_like_manga(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+
+        async def fake_search(query, adult=False, progress=None, on_found=None):
+            if progress:
+                await progress(1, 1)
+            return [
+                {"id": "pahe:abc", "title": "Naruto (Dub)", "source": "AnimePahe", "cover": "https://img.example/n.jpg", "url": ""},
+                {"id": "9anime:https://x/naruto", "title": "Naruto", "source": "9anime", "cover": "", "url": ""},
+                {"id": "9anime:https://x/shippuden", "title": "Naruto Shippuden", "source": "9anime", "cover": "", "url": ""},
+            ]
+
+        monkeypatch.setattr(anime, "search", fake_search)
+        bot = FakeBot()
+        await router.on_message(bot, message("/anime naruto"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "2 titles · 3 results" in shown and "9anime, AnimePahe" in shown
+        datas = bot.buttons(UID)
+        group_cb = next(d for d in datas if d.startswith("ang:"))
+        assert any(d.startswith("a:") for d in datas)  # single-source title opens directly
+
+        await router.on_button(bot, query(group_cb))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "2</b> sources have this anime" in shown
+        assert any(d.startswith("a:") for d in bot.buttons(UID))
+        back_cb = next(d for d in bot.buttons(UID) if d.startswith("anr:"))
+        await router.on_button(bot, query(back_cb))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "2 titles · 3 results" in shown
 
     run(tmp_path, body)

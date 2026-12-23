@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
 
 import config
 from .. import anime, anime_watch, db, mode, prefs, ui
@@ -12,6 +14,8 @@ from ..text import cut, digest, esc
 
 log = logging.getLogger("anime.handler")
 EPS_PER_PAGE = 36
+RESULTS_PER_PAGE = 10   # grouped anime titles per results page (like manga search)
+GROUP_PER_PAGE = 12     # sources per page on a title's group page
 QUALITIES = [("480", "📱 480p"), ("720", "💾 720p"), ("1080", "🔥 1080p"), ("best", "✨ Best")]
 QUALITY_LABELS = dict(QUALITIES)
 BATCH_WORKERS = 2  # episodes downloaded at once for "all episodes"
@@ -95,6 +99,126 @@ async def mode_command(bot, target, value=""):
         [ui.btn("Home", "home", "🏠")]))
 
 
+def _pretty_title(title: str) -> str:
+    """Display title without site decorations like (Dub) / [1080p]."""
+    text = re.sub(r"\s*\([^)]*\)|\s*\[[^\]]*\]", "", str(title or ""))
+    return " ".join(text.split()).strip() or str(title or "Anime")
+
+
+async def _store_anime_results(uid: int, query: str, rows: list, took: int = 0,
+                               adult: bool = False, only: str = "") -> str:
+    """Group rows into distinct anime and store refs (like manga search). Returns the search key."""
+    groups = anime.group_results(query, rows)
+    refs, grouped, titles = {}, [], []
+    for group in groups:
+        member_keys = []
+        for item in group["rows"]:
+            key = "a" + digest(item["id"], 10)
+            refs[key] = item
+            if key not in member_keys:
+                member_keys.append(key)
+        grouped.append(member_keys)
+        titles.append(group["title"])
+    qid = "aq" + digest(f"{query.lower()}|{uid}", 10)
+    refs[qid] = {"q": query, "groups": grouped, "titles": titles,
+                 "took": int(took or 0), "adult": bool(adult), "only": only}
+    await db.put_refs(refs)
+    return qid
+
+
+async def _anime_results(qid: str, page="1"):
+    """One page of grouped anime results: (text, markup, picture). Same shape as manga's."""
+    data = await db.ref(qid)
+    if not data:
+        raise Gone("This anime search is too old. Send the title again.")
+    groups = data["groups"]
+    titles = data.get("titles") or []
+    pages = -(-len(groups) // RESULTS_PER_PAGE) or 1
+    try:
+        place = max(1, min(int(page), pages))
+    except (TypeError, ValueError):
+        place = 1
+    page_groups = groups[(place - 1) * RESULTS_PER_PAGE:place * RESULTS_PER_PAGE]
+    loaded = await db.batch_refs([i for g in page_groups for i in g])
+    lines, buttons, picture = [], [], None
+    total = sum(len(g) for g in groups)
+    for index, keys in enumerate(page_groups, (place - 1) * RESULTS_PER_PAGE + 1):
+        rows = [loaded[k] for k in keys if k in loaded]
+        if not rows:
+            continue
+        title = _pretty_title(titles[index - 1] if index - 1 < len(titles)
+                              else str(rows[0].get("title", "Anime")))
+        sources = list(dict.fromkeys(str(r.get("source") or "Anime") for r in rows))
+        shown = ", ".join(sources[:3]) + (f" +{len(sources) - 3}" if len(sources) > 3 else "")
+        lines.append((index, f"<b>{esc(cut(title, 80))}</b>", esc(shown)))
+        callback = f"a:{keys[0]}:1" if len(keys) == 1 else f"ang:{qid}:{index - 1}:1"
+        buttons.append(ui.btn(f"{index}. {cut(title, 45)}", callback))
+        if picture is None:
+            picture = next((r.get("cover") for r in rows
+                            if str(r.get("cover", "")).startswith("http")), None)
+    text = ui.head(f"🎬 {esc(cut(data['q'], 80))}") + ui.table(("#", "Title", "Sources"), lines)
+    foot = f"{len(groups)} title{'s' if len(groups) != 1 else ''} · {total} result{'s' if total != 1 else ''}"
+    if data.get("only"):
+        foot += f" · only on {data['only']}"
+    if data.get("adult"):
+        foot += " · 18+ included"
+    if data.get("took"):
+        foot += f" · searched in {data['took']}s"
+    text += ui.foot(foot)
+    adult = bool(data.get("adult"))
+    markup = ui.kb(*ui.rows(buttons, 1),
+                   ui.pager(place, pages, lambda n: f"anr:{qid}:{n}"),
+                   [ui.btn("Search again", "anime", "🔍"), ui.btn("Choose site", "as", "🌐")],
+                   [ui.btn("18+: on" if adult else "18+: off", "a18", "🔞", "red" if adult else None),
+                    ui.btn("Recent", "arecent", "🕘"), ui.btn("Home", "home", "🏠")])
+    return text, markup, picture
+
+
+@button("anr")
+async def anime_results_page(bot, query, qid, page="1"):
+    text, markup, picture = await _anime_results(qid, page)
+    await ui.show(bot, query, text, markup, picture)
+
+
+@button("ang")
+async def anime_group(bot, query, qid, index="0", page="1"):
+    """One anime, every source that has it — pick a source to open it."""
+    data = await db.ref(qid)
+    if not data:
+        raise Gone("This anime search is too old. Send the title again.")
+    try:
+        idx = int(index)
+    except (TypeError, ValueError):
+        idx = 0
+    groups = data["groups"]
+    if not 0 <= idx < len(groups):
+        raise Gone("This anime group is too old. Search again.")
+    loaded = await db.batch_refs(groups[idx])
+    pairs = [(k, loaded[k]) for k in groups[idx] if k in loaded]
+    if not pairs:
+        raise Gone("This anime group is too old. Search again.")
+    pages = -(-len(pairs) // GROUP_PER_PAGE) or 1
+    try:
+        place = max(1, min(int(page), pages))
+    except (TypeError, ValueError):
+        place = 1
+    part = pairs[(place - 1) * GROUP_PER_PAGE:place * GROUP_PER_PAGE]
+    titles = data.get("titles") or []
+    title = _pretty_title(titles[idx] if idx < len(titles) else str(pairs[0][1].get("title", "Anime")))
+    buttons = [ui.btn(f"{cut(str(r.get('source') or 'Anime'), 20)} · {cut(_pretty_title(str(r.get('title', ''))), 36)}",
+                      f"a:{k}:1") for k, r in part]
+    picture = next((r.get("cover") for _k, r in pairs
+                    if str(r.get("cover", "")).startswith("http")), None)
+    text = ui.head(f"🎬 {esc(cut(title, 80))}") + ui.note(
+        f"<b>{len(pairs)}</b> sources have this anime — same episodes everywhere, pick any. "
+        "The first one is usually the most reliable.")
+    await ui.show(bot, query, text, ui.kb(
+        *ui.rows(buttons, 1),
+        ui.pager(place, pages, lambda n: f"ang:{qid}:{idx}:{n}"),
+        [ui.btn("⬅️ All results", f"anr:{qid}:{idx // RESULTS_PER_PAGE + 1}", "🔙"),
+         ui.btn("Home", "home", "🏠")]), picture)
+
+
 async def run_search(bot, target, query: str, site_key: str = "") -> None:
     """Search anime with a live thinking draft/update, streaming results as sites answer."""
     uid = target.from_user.id
@@ -110,6 +234,7 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
         site_name = site.name if site else site_key
         status = await ui.send(bot, uid, ui.head(f"🎬 {esc(site_name)}") + ui.note(
             f"Searching <b>{esc(cut(query, 80))}</b> on {esc(site_name)}…"))
+        started_at = time.monotonic()
         try:
             found = await anime.search_site(site_key, query, adult=adult)
         except Exception as exc:
@@ -122,19 +247,12 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
                 await ui.edit(bot, status, text, ui.kb([ui.btn("Search all sites", "anime", "🔍", "blue"),
                                                         ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
             return
-        refs, buttons = {}, []
-        for index, item in enumerate(found[:18], 1):
-            key = "a" + digest(item["id"], 10)
-            refs[key] = item
-            buttons.append(ui.btn(f"{index}. {cut(item['title'], 40)}", f"a:{key}:1"))
-        await db.put_refs(refs)
-        text = ui.head(f"🎬 {esc(site_name)} · {esc(cut(query, 80))}") + ui.note(
-            f"Found <b>{len(found)}</b> anime on {esc(site_name)}. Tap one to see episodes.")
+        qid = await _store_anime_results(uid, query, found,
+                                         took=int(time.monotonic() - started_at),
+                                         adult=adult, only=site_name)
+        text, markup, _picture = await _anime_results(qid, 1)
         if status:
-            await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2),
-                [ui.btn("Search this site again", f"ass:{site_key}", "🔍"),
-                 ui.btn("Search all sites", "anime", "🌍", "blue")],
-                [ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
+            await ui.edit(bot, status, text, markup)
         return
     live = ui.Live(bot, uid)
     answered = [0]
@@ -148,7 +266,14 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
         head = ui.head(f"🎬 {esc(cut(query, 80))}")
         thinking = f"<tg-thinking>Searching {answered[0]} of {total_sites[0] or '…'} sites · {elapsed}s</tg-thinking>"
         if found_so_far:
-            top = found_so_far[:5]
+            top, seen_keys = [], set()
+            for r in found_so_far:
+                k = anime.title_key(str(r.get("title", "")))
+                if k and k not in seen_keys:
+                    seen_keys.add(k)
+                    top.append(r)
+                if len(top) >= 5:
+                    break
             table = ui.table(None, [(esc(cut(r["title"], 55)), esc(r.get("source", ""))) for r in top])
             return head + thinking + table
         return head + thinking
@@ -188,24 +313,10 @@ async def run_search(bot, target, query: str, site_key: str = "") -> None:
             "or toggle 18+ if it is an adult title.")
         await live.finish(text, ui.kb([ui.btn("Try again", "anime", "🔄"), ui.btn("Home", "home", "🏠")]))
         return
-    refs, buttons = {}, []
-    for index, item in enumerate(found[:18], 1):
-        key = "a" + digest(item["id"], 10)
-        refs[key] = item
-        label = f"{index}. {cut(item['title'], 36)}"
-        if item.get("source"):
-            label += f" · {cut(item['source'], 12)}"
-        buttons.append(ui.btn(label, f"a:{key}:1"))
-    await db.put_refs(refs)
-    text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(
-        f"Found <b>{len(found)}</b> anime" + (" (18+ sources included)" if adult else "") + ". Tap one to see episodes.")
-    cover = next((item.get("cover") for item in found if str(item.get("cover", "")).startswith("http")), None)
-    await live.finish(text, ui.kb(*ui.rows(buttons, 2),
-        [ui.btn("Search again", "anime", "🔍"),
-         ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
-                "red" if adult else None)],
-        [ui.btn("Search one site", "as", "🌐"),
-         ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Home", "home", "🏠")]), picture=cover)
+    took = int(time.monotonic() - started[0]) if started[0] else 0
+    qid = await _store_anime_results(uid, query, found, took=took, adult=adult)
+    text, markup, picture = await _anime_results(qid, 1)
+    await live.finish(text, markup, picture=picture)
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")

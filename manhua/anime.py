@@ -215,7 +215,78 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None) 
         await save_health()
     except Exception:
         pass
-    return out[:60]
+    return out[:150]
+
+
+def title_key(title: str) -> str:
+    """Normalization key so the same anime found on many sites groups together."""
+    text = " ".join(str(title or "").lower().split())
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)       # (Dub), [1080p], (2023) ...
+    text = re.sub(r"\b(19|20)\d{2}\b", " ", text)            # bare years
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    skip = {"dub", "sub", "subbed", "dubbed", "raw", "remux", "uncensored", "censored", "hd", "fhd"}
+    return " ".join(t for t in text.split() if t not in skip).strip()
+
+
+def _match_score(query_key: str, key: str) -> float:
+    if not query_key or not key:
+        return 0.0
+    if key == query_key:
+        return 1.0
+    if key.startswith(query_key):
+        return 0.85
+    if query_key in key:
+        return 0.65
+    q_words, k_words = set(query_key.split()), set(key.split())
+    if not q_words:
+        return 0.0
+    return len(q_words & k_words) / len(q_words | k_words)
+
+
+def group_results(query: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group search rows into distinct anime, best match first (like manga search).
+
+    Each group: {"title": display title, "rows": [member rows best-source first],
+    "score": match score}. Members are ordered by site priority so the first
+    member is the source to open by default.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("title") or not row.get("id"):
+            continue
+        groups.setdefault(title_key(str(row["title"])) or str(row["title"]).lower(), []).append(row)
+    priority = {key: i for i, key in enumerate(anime_sites.PRIORITY)}
+
+    def member_order(row: dict[str, Any]) -> tuple[int, int]:
+        prefix = str(row["id"]).split(":", 1)[0] if ":" in str(row["id"]) else ""
+        if prefix in priority:
+            rank = priority[prefix]
+        elif prefix in ("pahe", "gogo"):
+            rank = len(priority)
+        elif not prefix:
+            rank = len(priority) + 1      # AllAnime built-in
+        else:
+            rank = 999
+        return (rank, len(str(row["title"])))
+
+    query_key = title_key(query or "")
+    ranked: list[dict[str, Any]] = []
+    for key, members in groups.items():
+        members.sort(key=member_order)
+        deduped, seen_sources = [], set()
+        for member in members:
+            source = member.get("source") or str(member["id"]).split(":", 1)[0]
+            if source in seen_sources:
+                continue
+            seen_sources.add(source)
+            deduped.append(member)
+        display = min(deduped, key=lambda r: (title_key(str(r["title"])) != query_key,
+                                              member_order(r)))
+        ranked.append({"title": str(display["title"]), "rows": deduped,
+                       "score": _match_score(query_key, key), "key": key})
+    ranked.sort(key=lambda g: (-g["score"], -len(g["rows"]), len(g["title"])))
+    good = [g for g in ranked if g["score"] >= 0.5]
+    return good or ranked[:10]
 
 
 async def _pahe_series(sid: str) -> dict[str, Any] | None:
