@@ -2675,3 +2675,82 @@ def test_sys_dashboard_renders_all_sections_from_data():
     assert "71.67 KB/s" in dict(sections["🌐 Network"])["Upload speed"]
     assert "Linux" in dict(sections["📟 System Info"])["OS"]
     assert "510 ms" in dict(sections["⏱️ Performance"])["Current ping"]
+
+
+def test_anime_sources_total_reaches_100():
+    from manhua import anime
+    all_sources = anime.sources(adult=True)
+    assert len(all_sources) == 100
+    assert len({k for k, _, _ in all_sources}) == 100
+    assert len(anime.sources(adult=False)) >= 20
+
+
+def test_auto_anime_uploader_follows_and_sends_new_episodes(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_watch
+
+    async def body():
+        bot = FakeBot()
+        sent = []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append((chat, caption))
+
+        bot.send_video = fake_video
+        anime_watch.bot_ref = bot
+
+        state = {"eps": [{"num": "1", "title": "E1", "url": ""}, {"num": "2", "title": "E2", "url": ""}]}
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Solo Leveling", "episodes": list(state["eps"])}
+
+        async def fake_download(sid, ep, quality="720"):
+            return tmp_path / f"ep{ep}.mp4"
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+
+        row = await anime_watch.follow(UID, UID, "show1", "Solo Leveling", "1080")
+        assert row["last"] == 2.0
+        assert await anime_watch.check() == 0  # nothing new yet
+
+        state["eps"].append({"num": "3", "title": "E3", "url": ""})
+        sent_count = await anime_watch.check()
+        assert sent_count == 1 and sent and "Episode 3" in sent[0][1]
+        assert (await anime_watch.user_tracks(UID))[0]["last"] == 3.0
+        assert await anime_watch.check() == 0  # already uploaded
+
+        # optional news channel copy
+        await anime_watch.set_news(str(CHAT))
+        state["eps"].append({"num": "4", "title": "E4", "url": ""})
+        await anime_watch.check()
+        assert any(chat == CHAT for chat, _ in sent)
+
+        assert await anime_watch.unfollow(UID, row["id"]) is True
+        assert await anime_watch.user_tracks(UID) == []
+
+    run(tmp_path, body)
+
+
+def test_auto_upload_button_and_subscriptions_page(tmp_path, monkeypatch):
+    import asyncio as _a
+    from manhua import anime, anime_watch
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a3333333333": {"id": "show9", "title": "One Piece", "source": "9anime"}})
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "One Piece", "episodes": [{"num": "1", "title": "E1", "url": ""}]}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        await router.on_button(bot, query("afq:a3333333333:720"))
+        rows = await anime_watch.user_tracks(UID)
+        assert rows and rows[0]["sid"] == "show9" and rows[0]["quality"] == "720"
+        await router.on_message(bot, message("/animesubs"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "One Piece" in shown and any(d.startswith("auf:") for d in bot.buttons(UID))
+
+    run(tmp_path, body)
