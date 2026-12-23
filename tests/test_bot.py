@@ -2087,6 +2087,54 @@ def test_startup_waits_out_telegram_flood_limit():
     assert waits == [130.0, 30.0]  # asked-for wait + margin, with a floor
 
 
+def test_flood_wait_survives_process_restart(tmp_path, monkeypatch):
+    import bot as botmod
+    from wzgram.errors import FloodWait
+
+    monkeypatch.setattr(botmod.config, "DATA_DIR", tmp_path)
+    waits = []
+    botmod._save_flood(500)
+    calls = {"n": 0}
+
+    def start_once():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise FloodWait(value=60)
+
+    botmod._run_guarded(start_once, sleep=waits.append)
+    assert waits and waits[0] > 400  # waited out the saved limit before signing in
+    assert waits[1] == 70.0  # new limit + margin
+    assert not botmod._flood_path().exists()
+
+
+def test_boot_loop_guard_holds_jobs_and_alerts_owner(tmp_path, monkeypatch):
+    import asyncio as _a
+    import config
+    from manhua import jobs
+
+    async def body():
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        monkeypatch.setattr(config, "STARTUP_GRACE_SECONDS", 0)
+        monkeypatch.setattr(jobs, "_worker", lambda: _a.sleep(60))
+        monkeypatch.setattr(jobs, "_board", lambda: _a.sleep(60))
+        bot = FakeBot()
+        jobs.bot = bot
+        manga = engine.Manga("asura", "W:asurascans", "Solo", "https://x/1", None, {})
+        ch = engine.Chapter("Chapter 1", "https://x/1/1")
+        await db.add_task(user_id=UID, chat_id=UID, track_id=0, ident="n1", prio=0,
+                          payload={"manga": manga.dump(), "chapters": [ch.dump()], "backups": [],
+                                   "batch": {"id": "b1", "title": "Solo", "total": 1, "note": None}})
+        await db.put("boot_history", [db.now() - i for i in range(config.BOOT_LOOP_LIMIT - 1)])
+        restored = await jobs.start(bot)
+        assert restored == 0
+        assert not await db.all_tasks()
+        shown = bot.text_sent_to(UID)
+        assert "Safe mode" in shown and "Download paused" in shown
+        await jobs.stop()
+
+    run(tmp_path, body)
+
+
 def test_index_batch_sites_wired():
     # Sites mined from the Keiyoushi index (theme + domain verified there), on the shared scrapers.
     from manhua import engine
