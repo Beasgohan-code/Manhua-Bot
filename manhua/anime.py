@@ -147,30 +147,32 @@ async def _timed(coro, seconds: float | None = None):
         return []
 
 
+# ------------------------------------------------------------------ real per-site scrapers
+# Every verified site (search + episodes + stream extraction) lives in anime_sites.py.
+from . import anime_sites  # noqa: E402
+
+
+async def _extra_search(query: str) -> list[dict[str, Any]]:
+    """AllAnime + AnimePahe (best effort; blocked/empty just return nothing)."""
+    out: list[dict[str, Any]] = []
+    for part in await asyncio.gather(_timed(_search_allanime(query)),
+                                     _timed(asyncio.to_thread(_blocking_pahe_search, query)),
+                                     return_exceptions=True):
+        if isinstance(part, list):
+            out.extend(part)
+    return out
+
+
 async def search(query: str, adult: bool = False) -> list[dict[str, Any]]:
-    """Search every anime source in parallel with a per-source timeout.
-
-    Slow or dead sites never hold the whole search: whatever answers in time is
-    returned, fastest sources included.
-    """
-    gate = asyncio.Semaphore(SEARCH_LANES)
-
-    async def guarded(coro):
-        async with gate:
-            return await _timed(coro)
-
-    jobs = [
-        guarded(_search_allanime(query)),
-        guarded(asyncio.to_thread(_blocking_pahe_search, query)),
-        guarded(asyncio.to_thread(_blocking_gogo_search, query)),
-        guarded(_search_wp(query)),
-    ]
-    if adult:
-        jobs.append(guarded(_search_adult(query)))
-    parts = await asyncio.gather(*jobs, return_exceptions=True)
+    """Search every verified anime/hanime source in parallel with timeouts."""
+    parts = await asyncio.gather(
+        _timed(anime_sites.search_all(query, adult=adult)),
+        _timed(_extra_search(query)),
+        return_exceptions=True,
+    )
     out, seen = [], set()
     for part in parts:
-        if isinstance(part, Exception):
+        if not isinstance(part, list):
             continue
         for item in part:
             key = (item["title"].lower(), item.get("source", ""))
@@ -186,14 +188,11 @@ async def series(sid: str) -> dict[str, Any] | None:
         return await _pahe_series(sid[5:])
     if sid.startswith("gogo:"):
         return await asyncio.to_thread(_gogo_series, sid[5:])
-    if sid.startswith("hanime:"):
-        return await _hanime_series(sid[7:])
-    for sf, name, base in WP_ANIME:
-        if sid.startswith(sf + ":"):
-            return await _wp_series(sf, base, sid[len(sf) + 1:])
-    for sf, name, base, paths in ADULT_TUBES:
-        if sid.startswith(sf + ":"):
-            return await _tube_series(sf, base, sid[len(sf) + 1:])
+    found = await anime_sites.series_for(sid)
+    if found:
+        return found
+    if ":" in sid:
+        return None
     data = await _gql(SHOW_QUERY, {"showId": sid})
     show = (((data or {}).get("data") or {}).get("show") or {})
     if not show:
@@ -213,61 +212,6 @@ async def series(sid: str) -> dict[str, Any] | None:
             "cover": show.get("thumbnail") or "", "episodes": episodes}
 
 
-async def _pahe_series(sid: str) -> dict[str, Any] | None:
-    def fetch():
-        episodes = []
-        title = sid
-        for page in range(1, 6):
-            try:
-                reply = requests.get("https://animepahe.ru/api", params={"m": "release", "id": sid,
-                                     "sort": "episode_asc", "page": page},
-                                     headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
-                                     timeout=15)
-                data = reply.json() if reply.status_code == 200 else {}
-            except Exception:
-                break
-            if not data.get("data"):
-                break
-            for ep in data["data"]:
-                num = str(ep.get("episode"))
-                sess = ep.get("session")
-                episodes.append({"num": num, "title": f"Episode {num}", "url": f"https://animepahe.ru/play/{sid}/{sess}",
-                                 "session": sess})
-            if page >= (data.get("last_page") or 1):
-                break
-        return {"id": f"pahe:{sid}", "title": title, "cover": "", "episodes": episodes}
-
-    return await asyncio.to_thread(fetch)
-
-
-def _gogo_series(slug: str) -> dict[str, Any] | None:
-    from bs4 import BeautifulSoup
-    from urllib.parse import urljoin
-
-    base = "https://anitaku.io"
-    try:
-        reply = requests.get(f"{base}/category/{slug}", headers=HEADERS, timeout=15)
-        if reply.status_code != 200:
-            return None
-        soup = BeautifulSoup(reply.text, "html.parser")
-    except Exception as exc:
-        log.debug("gogo series failed: %r", exc)
-        return None
-    heading = soup.select_one("h1")
-    title = " ".join(heading.get_text().split()) if heading else slug
-    episodes = []
-    for link in soup.select("#episode_page a, .episode_page a, ul.episodios li a, .eplister li a"):
-        href = link.get("href")
-        if not href:
-            continue
-        url = urljoin(base + "/", href)
-        m = re.search(r"(\d+(?:\.\d+)?)", link.get_text() or url)
-        num = m.group(1) if m else str(len(episodes) + 1)
-        episodes.append({"num": num, "title": f"Episode {num}", "url": url})
-    episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
-    return {"id": f"gogo:{slug}", "title": title, "cover": "", "episodes": episodes}
-
-
 def _decode_source(url: str) -> str:
     if isinstance(url, str) and url.startswith("--"):
         try:
@@ -278,18 +222,9 @@ def _decode_source(url: str) -> str:
 
 
 async def episode_sources(sid: str, ep: str) -> list[str]:
-    if sid.startswith("hanime:"):
-        info = await series(sid)
-        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
-        return [match["url"]] if match and match.get("url") else []
-    if any(sid.startswith(sf + ":") for sf, _, _, _ in ADULT_TUBES):
-        info = await series(sid)
-        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
-        return [match["url"]] if match and match.get("url") else []
-    if any(sid.startswith(sf + ":") for sf, _, _ in WP_ANIME):
-        info = await series(sid)
-        match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
-        return [match["url"]] if match and match.get("url") else []
+    found = await anime_sites.streams_for(sid, ep)
+    if found:
+        return found
     if sid.startswith("pahe:") or sid.startswith("gogo:"):
         info = await series(sid)
         match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
@@ -307,363 +242,6 @@ async def episode_sources(sid: str, ep: str) -> list[str]:
     if page not in urls:
         urls.append(page)
     return urls
-
-
-# ------------------------------------------------------------------ WordPress anime themes
-# Shared scraper for the common WP anime theme (search at /?s=, cards .bs, episodes .eplister).
-WP_ANIME = [
-    ("9anime", "9anime", "https://9anime.org.lv"),
-    ("nosub", "AnimeNoSub", "https://animenosub.to"),
-    ("anikoto", "AniKoto", "https://anikoto.cz"),
-    ("animeheaven", "AnimeHeaven", "https://animeheaven.me"),
-    ("animez", "AnimeZ", "https://animez.to"),
-    ("animesuge", "AnimeSuge", "https://animesuge.com"),
-    ("animeowl", "AnimeOwl", "https://animeowl.to"),
-    ("animekai", "AnimeKai", "https://animekai.to"),
-    ("hianime", "HiAnime", "https://hianime.to"),
-    ("miruro", "Miruro", "https://www.miruro.tv"),
-    ("kaido", "Kaido", "https://kaido.to"),
-    ("aniwave", "AniWave", "https://aniwave.nl"),
-    ("aniwatch", "AniWatch", "https://aniwatch.to"),
-    ("animefenix", "AnimeFenix", "https://animefenix2.tv"),
-    ("animevsub", "AnimeVSub", "https://animevsub.tv"),
-    ("animesama", "Anime-Sama", "https://anime-sama.fr"),
-    ("voiranime", "VoirAnime", "https://voiranime.to"),
-    ("tokyvideo", "TokyVideo", "https://www.tokyvideo.com"),
-    ("nyaa", "Nyaa", "https://nyaa.si"),
-    ("gogo3", "GogoAnime3", "https://gogoanime3.co"),
-]
-
-
-def _blocking_wp_search(sf: str, name: str, base: str, query: str) -> list[dict[str, Any]]:
-    from bs4 import BeautifulSoup
-    from urllib.parse import urljoin
-
-    try:
-        reply = requests.get(base.rstrip("/") + "/", params={"s": query},
-                             headers={**HEADERS, "Referer": base + "/"}, timeout=15)
-        if reply.status_code != 200:
-            return []
-        soup = BeautifulSoup(reply.text, "html.parser")
-    except Exception as exc:
-        log.debug("wp anime search %s failed: %r", name, exc)
-        return []
-    out, seen = [], set()
-    for card in soup.select(".listupd .bs, .bs, .listo .bs"):
-        link = card.select_one("a[href]")
-        if not link:
-            continue
-        href = urljoin(base + "/", link["href"])
-        if href in seen:
-            continue
-        seen.add(href)
-        title_node = card.select_one(".tt, .title, h2, h3")
-        title = " ".join((title_node.get_text() if title_node else link.get("title") or link.get_text()).split())
-        if not title:
-            continue
-        img = card.select_one("img")
-        cover = ""
-        if img:
-            cover = img.get("data-lazy-src") or img.get("data-src") or img.get("src") or ""
-            if cover and not cover.startswith("http"):
-                cover = urljoin(base + "/", cover)
-        out.append({"id": f"{sf}:{href}", "title": title, "url": href, "cover": cover, "source": name})
-        if len(out) >= 15:
-            break
-    return out
-
-
-async def _wp_series(sf: str, base: str, url: str) -> dict[str, Any] | None:
-    def fetch():
-        from bs4 import BeautifulSoup
-        from urllib.parse import urljoin
-
-        try:
-            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
-            soup = BeautifulSoup(reply.text, "html.parser") if reply.status_code == 200 else None
-        except Exception:
-            soup = None
-        title = ""
-        cover = ""
-        if soup:
-            node = soup.select_one("h1.entry-title, h1")
-            title = " ".join(node.get_text().split()) if node else ""
-            og = soup.select_one('meta[property="og:image"]')
-            cover = og.get("content", "") if og else ""
-        title = title or url.rstrip("/").split("/")[-1].replace("-", " ").title()
-        episodes = []
-        if soup:
-            for link in soup.select(".eplister li a, .episode-list a, .episodios a"):
-                href = link.get("href")
-                if not href:
-                    continue
-                full = urljoin(base + "/", href)
-                label = " ".join(link.get_text().split()) or f"Episode {len(episodes) + 1}"
-                num_node = link.select_one(".num, .epl-num")
-                num = " ".join(num_node.get_text().split()) if num_node else ""
-                if not num:
-                    m = re.search(r"(\d+(?:\.\d+)?)", label) or re.search(r"episode-(\d+)", full)
-                    num = m.group(1) if m else str(len(episodes) + 1)
-                episodes.append({"num": num, "title": f"Episode {num}", "url": full})
-        episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
-        if not episodes:
-            episodes = [{"num": "1", "title": title, "url": url}]
-        return {"id": f"{sf}:{url}", "title": title, "cover": cover, "episodes": episodes}
-
-    return await asyncio.to_thread(fetch)
-
-
-async def _search_wp(query: str) -> list[dict[str, Any]]:
-    parts = await asyncio.gather(
-        *(asyncio.to_thread(_blocking_wp_search, sf, name, base, query) for sf, name, base in WP_ANIME),
-        return_exceptions=True,
-    )
-    out = []
-    for part in parts:
-        if isinstance(part, Exception):
-            continue
-        out.extend(part)
-    return out
-
-
-# ------------------------------------------------------------------ adult (18+) sources
-# Only searched when the user has 18+ enabled in settings.
-# Verified working tubes first, then a broad set of known tubes using the same parser.
-ADULT_TUBES = [
-    ("hcity", "Hentai City", "https://hentaicity.com", ["/search/{q}/", "/?q={q}", "/?s={q}"]),
-    ("whentai", "WatchHentai", "https://watchhentai.net", ["/?s={q}", "/search/{q}/"]),
-    ("hstream", "HStream.moe", "https://hstream.moe", ["/search?query={q}"]),
-    ("mhmovie", "My Hentai Movie", "https://myhentaimovie.com", ["/search?keyword={q}"]),
-    ("hocean", "Hentai Ocean", "https://hentaiocean.com", ["/explore?q={q}"]),
-    ("hgasm", "HentaiGasm", "https://hentaigasm.com", ["/?s={q}"]),
-    ("hmama", "HentaiMama", "https://hentaimama.io", ["/?s={q}"]),
-    ("hbros", "HentaiBros", "https://hentaibros.net", ["/?s={q}"]),
-    ("hhaven", "HentaiHaven", "https://hentaihaven.com", ["/?s={q}"]),
-    ("h4free", "Hentai4Free", "https://hentai4free.net", ["/?q={q}", "/?s={q}"]),
-    ("hfox", "HentaiFox", "https://hentaifox.com", ["/?s={q}"]),
-    ("hrose", "HentaiRose", "https://hentairose.com", ["/?s={q}"]),
-    ("hpros", "HentaiPros", "https://www.hentaipros.com", ["/?s={q}"]),
-    ("hzilla", "HentaiZilla", "https://hentaizilla.com", ["/?s={q}"]),
-    ("hstream2", "HentaiStream", "https://tube.hentaistream.com", ["/?s={q}"]),
-    ("hworld", "HentaiWorld", "https://hentaiworld.tv", ["/search?query={q}", "/search?q={q}"]),
-    ("hyes", "HentaiYes", "https://hentaiyes.com", ["/?s={q}"]),
-    ("hsh", "Hentai.sh", "https://hentai.sh", ["/?s={q}"]),
-    ("hcity2", "HentaiCity.tv", "https://www.hentaicity.com", ["/?s={q}"]),
-    ("hmama2", "HentaiMama.tv", "https://hentaimama.tv", ["/?s={q}"]),
-    ("hgasm2", "HentaiGasm.tv", "https://hentaigasm.tv", ["/?s={q}"]),
-    ("hier", "HentaiEra", "https://hentaiera.com", ["/?s={q}", "/search/{q}/"]),
-    ("hpulse", "HentaiPulse", "https://hentaipulse.com", ["/?s={q}"]),
-    ("hverse", "Hentaverse", "https://hentaverse.com", ["/?s={q}"]),
-    ("oppai", "Oppai.stream", "https://oppai.stream", ["/?s={q}"]),
-    ("htv", "Hentai.tv", "https://hentai.tv", ["/?s={q}"]),
-    ("hok", "HentaiOk", "https://hentaiok.com", ["/?s={q}"]),
-    ("hplay", "HentaiPlay", "https://hentaiplay.com", ["/?s={q}"]),
-    ("hmoon", "HentaiMoon", "https://hentaimoon.net", ["/?s={q}"]),
-    ("htime", "HentaiTime", "https://hentaitime.com", ["/?s={q}"]),
-    ("h4you", "Hentai4You", "https://hentai4you.com", ["/?s={q}"]),
-    ("h720", "Hentai720", "https://hentai720.com", ["/?s={q}"]),
-    ("hshare", "HentaiShare", "https://hentaishare.com", ["/?s={q}"]),
-    ("hplus", "HentaiPlus", "https://hentaiplus.com", ["/?s={q}"]),
-    ("hx", "HentaiX", "https://hentaix.com", ["/?s={q}"]),
-    ("h3d", "Hentai3D", "https://hentai3d.com", ["/?s={q}"]),
-    ("hsub", "HentaiSub", "https://hentaisub.com", ["/?s={q}"]),
-    ("hod", "HentaiOD", "https://hentaiod.com", ["/?s={q}"]),
-    ("hon", "HentaiOn", "https://hentaion.com", ["/?s={q}"]),
-    ("hid", "HentaiID", "https://www.hentaiid.tv", ["/?s={q}"]),
-    ("hfreak", "HentaiFreak", "https://hentaifreak.org", ["/?s={q}"]),
-    ("hvn", "HentaiVN", "https://hentaivn.tv", ["/?s={q}"]),
-    ("hhavenxxx", "HentaiHaven.xxx", "https://hentaihaven.xxx", ["/?s={q}"]),
-    ("hohentai", "Ohentai", "https://ohentai.org", ["/?s={q}"]),
-    ("hplay2", "HentaiPlay2", "https://hentaiplay.net", ["/?s={q}"]),
-    ("hstream3", "HStream.tv", "https://hstream.tv", ["/?s={q}"]),
-    ("hanime2", "HAnime.tv", "https://hanime.tv", ["/?s={q}"]),
-    ("hhaven2", "HentaiHaven.to", "https://hentaihaven.to", ["/?s={q}"]),
-    ("hfox2", "HentaiFox2", "https://hentaifox.com", ["/search/?q={q}"]),
-    ("hmama3", "HentaiMama3", "https://hentaimama.net", ["/?s={q}"]),
-    ("hpros2", "HentaiPros2", "https://hentaipros.com", ["/?s={q}"]),
-    ("hpulse2", "HentaiPulse2", "https://hentaipulse.net", ["/?s={q}"]),
-    ("hworld2", "HentaiWorld2", "https://hentaiworld.com", ["/?s={q}"]),
-    ("hcity3", "HentaiCity3", "https://hentaicity.com", ["/?s={q}"]),
-    ("hocean2", "HentaiOcean2", "https://hentaiocean.com", ["/?s={q}"]),
-    ("hgasm3", "HentaiGasm3", "https://hentaigasm.com", ["/?s={q}"]),
-    ("hbros2", "HentaiBros2", "https://hentaibros.com", ["/?s={q}"]),
-    ("hrose2", "HentaiRose2", "https://hentairose.net", ["/?s={q}"]),
-    ("hstream4", "HentaiStream2", "https://hentaistream.com", ["/?s={q}"]),
-    ("hworld3", "HentaiWorld3", "https://hentaiworld.tv", ["/search?q={q}"]),
-    ("hhaven3", "HentaiHaven.org", "https://hentaihaven.org", ["/?s={q}"]),
-    ("hhaven4", "HentaiHaven.net", "https://hentaihaven.net", ["/?s={q}"]),
-    ("hgasm4", "HentaiGasm.org", "https://hentaigasm.org", ["/?s={q}"]),
-    ("hmama4", "HentaiMama.org", "https://hentaimama.org", ["/?s={q}"]),
-    ("hbros3", "HentaiBros.org", "https://hentaibros.org", ["/?s={q}"]),
-    ("hworld4", "HentaiWorld.org", "https://hentaiworld.org", ["/?s={q}"]),
-    ("hzilla2", "HentaiZilla.org", "https://hentaizilla.org", ["/?s={q}"]),
-    ("hpulse3", "HentaiPulse.org", "https://hentaipulse.org", ["/?s={q}"]),
-    ("h4free2", "Hentai4Free.org", "https://hentai4free.org", ["/?s={q}"]),
-    ("hyes2", "HentaiYes.net", "https://hentaiyes.net", ["/?s={q}"]),
-    ("hcity4", "HentaiCity.org", "https://hentaicity.org", ["/?s={q}"]),
-    ("hocean3", "HentaiOcean.org", "https://hentaiocean.org", ["/?s={q}"]),
-    ("whentai2", "WatchHentai.com", "https://watchhentai.com", ["/?s={q}"]),
-    ("mhmovie2", "MyHentaiMovie.net", "https://myhentaimovie.net", ["/?s={q}"]),
-    ("hstream5", "HStream.org", "https://hstream.org", ["/?s={q}"]),
-    ("hfox3", "HentaiFox.org", "https://hentaifox.org", ["/?s={q}"]),
-]
-TUBE_CARD_SELS = [".video-block", ".thumb-block", ".item", ".ml-item", "article", ".post", ".card",
-                  ".group.w-full", ".video-wrapper", ".video-thumb", ".grid > a", ".video-card"]
-
-
-def _blocking_hanime_search(query: str) -> list[dict[str, Any]]:
-    import json
-
-    payload = {"search_text": query, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
-               "order_by": "created_at_unix", "ordering": "desc", "page": 0}
-    try:
-        reply = requests.post("https://search.htv-services.com", json=payload,
-                              headers={**HEADERS, "Referer": "https://hanime.tv/",
-                                       "Origin": "https://hanime.tv"}, timeout=20)
-        data = reply.json() if reply.status_code == 200 else {}
-    except Exception as exc:
-        log.debug("hanime search failed: %r", exc)
-        return []
-    hits = data.get("hits")
-    if isinstance(hits, str):
-        try:
-            hits = json.loads(hits)
-        except ValueError:
-            hits = []
-    out = []
-    for hit in (hits or [])[:20]:
-        slug = hit.get("slug")
-        if not slug:
-            continue
-        out.append({"id": f"hanime:{slug}", "title": " ".join(str(hit.get("name") or slug).split()),
-                    "url": f"https://hanime.tv/videos/hentai/{slug}",
-                    "cover": hit.get("cover_url") or hit.get("poster_url") or "", "source": "HAnime.tv"})
-    return out
-
-
-async def _hanime_series(slug: str) -> dict[str, Any] | None:
-    def fetch():
-        title, cover, episodes = slug.replace("-", " ").title(), "", []
-        try:
-            reply = requests.get(f"https://hanime.tv/rapi/v7/video?id={slug}",
-                                 headers={**HEADERS, "Referer": "https://hanime.tv/"}, timeout=20)
-            data = reply.json() if reply.status_code == 200 else {}
-        except Exception as exc:
-            log.debug("hanime series failed: %r", exc)
-            data = {}
-        hv = data.get("hentai_video") or {}
-        if hv:
-            title = hv.get("name") or title
-            cover = hv.get("cover_url") or ""
-            for item in data.get("hentai_franchise_hentai_videos") or []:
-                fslug = item.get("slug")
-                if fslug:
-                    episodes.append({"num": str(len(episodes) + 1), "title": item.get("name") or fslug,
-                                     "url": f"https://hanime.tv/videos/hentai/{fslug}"})
-        if not episodes:
-            episodes = [{"num": "1", "title": title, "url": f"https://hanime.tv/videos/hentai/{slug}"}]
-        return {"id": f"hanime:{slug}", "title": title, "cover": cover, "episodes": episodes}
-
-    return await asyncio.to_thread(fetch)
-
-
-def _blocking_tube_search(sf: str, name: str, base: str, paths: list[str], query: str) -> list[dict[str, Any]]:
-    from bs4 import BeautifulSoup
-    from urllib.parse import quote_plus, urljoin
-
-    for path in paths:
-        url = base.rstrip("/") + path.format(q=quote_plus(query))
-        try:
-            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
-            if reply.status_code != 200:
-                continue
-            soup = BeautifulSoup(reply.text, "html.parser")
-        except Exception:
-            continue
-        out, seen = [], set()
-        for sel in TUBE_CARD_SELS:
-            for card in soup.select(sel):
-                link = card.select_one("a[href]") or (card if card.name == "a" else None)
-                if not link or not link.get("href"):
-                    continue
-                href = urljoin(base + "/", link["href"])
-                if href in seen or href.rstrip("/") == base.rstrip("/"):
-                    continue
-                title_node = card.select_one(".title, .name, h2, h3, .entry-title, .video-title")
-                title = " ".join((title_node.get_text() if title_node else link.get("title") or link.get_text()).split())
-                if not title:
-                    img0 = card.select_one("img")
-                    title = " ".join((img0.get("alt") if img0 else "") or "").split()
-                if not title:
-                    title = " ".join(card.get_text(" ", strip=True).split())[:120]
-                if not title:
-                    continue
-                seen.add(href)
-                img = card.select_one("img")
-                cover = ""
-                if img:
-                    cover = img.get("data-src") or img.get("data-lazy-src") or img.get("src") or ""
-                out.append({"id": f"{sf}:{href}", "title": title, "url": href, "cover": cover, "source": name})
-                if len(out) >= 15:
-                    break
-            if out:
-                break
-        if out:
-            return out
-    return []
-
-
-async def _tube_series(sf: str, base: str, url: str) -> dict[str, Any] | None:
-    def fetch():
-        from bs4 import BeautifulSoup
-        from urllib.parse import urljoin
-
-        try:
-            reply = requests.get(url, headers={**HEADERS, "Referer": base + "/"}, timeout=15)
-            soup = BeautifulSoup(reply.text, "html.parser") if reply.status_code == 200 else None
-        except Exception:
-            soup = None
-        title = ""
-        if soup:
-            node = soup.select_one("h1, .entry-title, .video-title")
-            title = " ".join(node.get_text().split()) if node else ""
-        title = title or url.rstrip("/").split("/")[-1].replace("-", " ").title()
-        episodes = [{"num": "1", "title": title, "url": url}]
-        if soup:
-            eps = []
-            for link in soup.select(".eplister li a, .episodios a, .episode-list a, .ep-item a"):
-                href = link.get("href")
-                if not href:
-                    continue
-                full = urljoin(base + "/", href)
-                label = " ".join(link.get_text().split()) or f"Episode {len(eps) + 1}"
-                m = re.search(r"(\d+(?:\.\d+)?)", label) or re.search(r"-(\d+)/?$", full)
-                eps.append({"num": m.group(1) if m else str(len(eps) + 1), "title": label[:80], "url": full})
-            if eps:
-                eps.reverse()
-                episodes = eps
-        return {"id": f"{sf}:{url}", "title": title, "cover": "", "episodes": episodes}
-
-    return await asyncio.to_thread(fetch)
-
-
-async def _search_adult(query: str) -> list[dict[str, Any]]:
-    gate = asyncio.Semaphore(12)
-
-    async def one(coro):
-        async with gate:
-            return await _timed(coro)
-
-    jobs = [one(asyncio.to_thread(_blocking_hanime_search, query))]
-    for sf, name, base, paths in ADULT_TUBES:
-        jobs.append(one(asyncio.to_thread(_blocking_tube_search, sf, name, base, paths, query)))
-    parts = await asyncio.gather(*jobs, return_exceptions=True)
-    out = []
-    for part in parts:
-        if isinstance(part, Exception):
-            continue
-        out.extend(part)
-    return out
 
 
 def has_ytdlp() -> bool:
@@ -722,11 +300,9 @@ async def download_episode(sid: str, ep: str, quality: str = "720") -> Path:
 
 
 def sources(adult: bool = False) -> list[tuple[str, str, bool]]:
-    """(key, name, is_adult) for every anime source the bot can search."""
-    rows = [("allanime", "AllAnime", False), ("animepahe", "AnimePahe", False), ("gogoanime", "GogoAnime", False)]
-    rows += [(sf, name, False) for sf, name, _ in WP_ANIME]
-    rows.append(("hanime", "HAnime.tv", True))
-    rows += [(sf, name, True) for sf, name, _, _ in ADULT_TUBES]
+    """(key, name, is_adult) for every anime/hanime source the bot can search."""
+    rows = [("allanime", "AllAnime", False), ("animepahe", "AnimePahe", False)]
+    rows += [(site.key, site.name, site.adult) for site in anime_sites.SITES.values()]
     return [row for row in rows if adult or not row[2]]
 
 
