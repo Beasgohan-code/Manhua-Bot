@@ -498,60 +498,58 @@ def _blocking_http(url: str, folder: Path, headers: dict[str, str], out_name: st
 
 
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
-    """Try every engine in order: yt-dlp (aria2 inside), aria2c, ffmpeg (HLS), plain HTTP."""
-    import yt_dlp
+    """Try every available engine until one produces a file.
+
+    Order adapts to the URL: HLS/DASH goes to ffmpeg/N_m3u8DL-RE/streamlink early,
+    plain media files go to aria2/wget2/curl/axel early; yt-dlp handles the rest.
+    """
+    from . import engines as engine_registry
 
     folder.mkdir(parents=True, exist_ok=True)
-    last: Exception | None = None
     low = url.lower()
+    is_hls = ".m3u8" in low or ".mpd" in low
+    is_file = any(ext in low for ext in (".mp4", ".webm", ".mkv", ".mov", ".avi", ".flv"))
 
-    # Engine 1: yt-dlp (uses aria2c + ffmpeg when available)
-    try:
-        opts = _ytdlp_opts(url, folder, quality, headers)
+    if is_hls:
+        order = ["yt-dlp", "ffmpeg", "N_m3u8DL-RE", "streamlink", "aria2", "wget2", "wget", "curl", "axel", "http"]
+    elif is_file:
+        order = ["yt-dlp", "aria2", "wget2", "curl", "axel", "wget", "ffmpeg", "streamlink", "http"]
+    else:
+        order = ["yt-dlp", "streamlink", "ffmpeg", "aria2", "you-get", "lux", "gallery-dl",
+                 "N_m3u8DL-RE", "wget2", "wget", "curl", "axel", "http"]
 
-        def hook(data: dict) -> None:
-            if data.get("status") == "downloading":
-                done = data.get("downloaded_bytes") or 0
-                total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-                speed = data.get("speed") or 0
-                eta = data.get("eta") or 0
-                pct = (done / total * 100) if total else 0.0
-                _report(progress, engine="yt-dlp", done=done, total=total, pct=pct, speed=speed, eta=eta)
-
-        opts["progress_hooks"] = [hook]
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            if info and info.get("entries"):
-                info = info["entries"][0]
-            path = Path(ydl.prepare_filename(info or {}))
-        if path.exists() and path.stat().st_size > 1024:
-            _report(progress, engine="yt-dlp", done=path.stat().st_size, total=path.stat().st_size, pct=100.0, speed=0, eta=0)
-            return path
-    except Exception as exc:
-        last = exc
-        log.debug("yt-dlp failed for %s: %r", url, exc)
-
-    # Engine 2: direct aria2c for plain media links
-    if any(x in low for x in (".mp4", ".webm", ".mkv", ".mov", ".avi")) and ".m3u8" not in low:
-        path = _blocking_aria2(url, folder, headers, "video.mp4", progress)
-        if path:
-            return path
-
-    # Engine 3: ffmpeg for HLS streams
-    if ".m3u8" in low:
-        path = _blocking_ffmpeg(url, folder, headers, "video.mp4", progress)
-        if path:
-            return path
-
-    # Engine 4: plain streaming HTTP
-    path = _blocking_http(url, folder, headers, "video.mp4", progress)
-    if path:
-        return path
+    last: Exception | None = None
+    for key in order:
+        if key == "yt-dlp":
+            if not engine_registry.installed("yt-dlp"):
+                continue
+            try:
+                path = engine_registry.run_ytdlp(url, folder, quality, headers, progress,
+                                                  opts=_ytdlp_opts(url, folder, quality, headers))
+                if path:
+                    return path
+            except Exception as exc:
+                last = exc
+                log.debug("yt-dlp failed for %s: %r", url, exc)
+            continue
+        if not engine_registry.installed(key):
+            continue
+        runner = next((getattr(engine_registry, r.__name__, r)
+                       for k, _l, r, _m in engine_registry.ENGINES if k == key), None)
+        if runner is None:
+            continue
+        try:
+            path = runner(url, folder, quality, headers, progress)
+            if path and path.exists() and path.stat().st_size > 1024:
+                return path
+        except Exception as exc:
+            last = exc
+            log.debug("%s failed for %s: %r", key, url, exc)
 
     candidates = [p for p in folder.glob("*") if p.is_file()
-                  and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8")]
+                  and p.suffix.lower() not in (".part", ".ytdl", ".jpg", ".png", ".webp", ".m3u8", ".tmp")]
     if candidates:
-        return max(candidates, key=lambda p: p.stat().st_mtime)
+        return max(candidates, key=lambda p: p.stat().st_size)
     raise RuntimeError(str(last) if last else "download produced no file")
 
 
