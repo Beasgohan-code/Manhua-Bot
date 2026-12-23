@@ -95,7 +95,7 @@ async def mode_command(bot, target, value=""):
 
 
 async def run_search(bot, target, query: str) -> None:
-    """Search anime and show result buttons."""
+    """Search anime with a live thinking draft/update, streaming results as sites answer."""
     uid = target.from_user.id
     query = (query or "").strip()
     if len(query) < 2:
@@ -103,24 +103,43 @@ async def run_search(bot, target, query: str) -> None:
     from .. import prefs
     choice = await prefs.load(uid)
     adult = bool(choice.get("adult"))
-    status = await ui.send(bot, uid, ui.head("🎬 Anime search") + ui.note(
-        f"Looking for <b>{esc(cut(query, 80))}</b>…" + (" (including 18+ sources)" if adult else "")))
-    last_edit = [0.0]
+    live = ui.Live(bot, uid)
+    answered = [0]
+    total_sites = [0]
+    found_so_far: list[dict] = []
+    started = [0.0]
+
+    def _progress_text() -> str:
+        import time as _t
+        elapsed = int(_t.monotonic() - started[0]) if started[0] else 0
+        head = ui.head(f"🎬 {esc(cut(query, 80))}")
+        thinking = f"<tg-thinking>Searching {answered[0]} of {total_sites[0] or '…'} sites · {elapsed}s</tg-thinking>"
+        if found_so_far:
+            top = found_so_far[:5]
+            table = ui.table(None, [(esc(cut(r["title"], 55)), esc(r.get("source", ""))) for r in top])
+            return head + thinking + table
+        return head + thinking
 
     async def progress(done: int, total: int) -> None:
-        import time as _t
-        now = _t.monotonic()
-        if status is None or now - last_edit[0] < 1.5:
-            return
-        last_edit[0] = now
+        answered[0] = done
+        total_sites[0] = total
         try:
-            await ui.edit(bot, status, ui.head(f"🎬 {esc(cut(query, 80))}") +
-                          f"<tg-thinking>{done} of {total} sites answered…</tg-thinking>")
+            await live.update(_progress_text())
         except Exception:
             pass
 
+    async def on_found(items: list[dict], count: int) -> None:
+        found_so_far.extend(items)
+        found_so_far.sort(key=lambda r: 0 if query.lower() in r["title"].lower() else 1)
+        try:
+            await live.update(_progress_text())
+        except Exception:
+            pass
+
+    await live.start(ui.head(f"🎬 {esc(cut(query, 80))}") + "<tg-thinking>Starting search…</tg-thinking>")
+    started[0] = __import__("time").monotonic()
     try:
-        found = await anime.search(query, adult=adult, progress=progress)
+        found = await anime.search(query, adult=adult, progress=progress, on_found=on_found)
     except Exception as exc:
         log.debug("anime search failed: %r", exc)
         found = []
@@ -134,8 +153,7 @@ async def run_search(bot, target, query: str) -> None:
         text = ui.head("🎬 Anime search") + ui.note(
             f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name, "
             "or toggle 18+ if it is an adult title.")
-        if status:
-            await ui.edit(bot, status, text, ui.kb([ui.btn("Try again", "anime", "🔄"), ui.btn("Home", "home", "🏠")]))
+        await live.finish(text, ui.kb([ui.btn("Try again", "anime", "🔄"), ui.btn("Home", "home", "🏠")]))
         return
     refs, buttons = {}, []
     for index, item in enumerate(found[:18], 1):
@@ -148,13 +166,12 @@ async def run_search(bot, target, query: str) -> None:
     await db.put_refs(refs)
     text = ui.head(f"🎬 {esc(cut(query, 80))}") + ui.note(
         f"Found <b>{len(found)}</b> anime" + (" (18+ sources included)" if adult else "") + ". Tap one to see episodes.")
-    if status:
-        await ui.edit(bot, status, text, ui.kb(*ui.rows(buttons, 2),
-            [ui.btn("Search again", "anime", "🔍"),
-             ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
-                    "red" if adult else None)],
-            [ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Sources", "animesources", "🌐"),
-             ui.btn("Home", "home", "🏠")]))
+    await live.finish(text, ui.kb(*ui.rows(buttons, 2),
+        [ui.btn("Search again", "anime", "🔍"),
+         ui.btn("18+: on" if adult else "18+: off", "a18", "🔞",
+                "red" if adult else None)],
+        [ui.btn("Recent anime", "arecent", "🕘"), ui.btn("Sources", "animesources", "🌐"),
+         ui.btn("Home", "home", "🏠")]))
 
 
 @command("animesources", "vsources", about="List every anime and 18+ video source", section="Reading")
