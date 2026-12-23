@@ -150,6 +150,28 @@ def clamp_workers(limit_mb: int, workers: int, pages: int) -> tuple[int, int]:
     return workers, pages
 
 
+def clamp_search(limit_mb: int, lanes: int) -> int:
+    """How many sites one search may ask at the same time on this host."""
+    if limit_mb <= 256:
+        return max(1, min(lanes, 8))
+    if limit_mb <= 512:
+        return max(1, min(lanes, 24))
+    if limit_mb <= 1024:
+        return max(1, min(lanes, 40))
+    return lanes
+
+
+def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
+    """Blocking scraper requests run in threads; keep the pool small on free hosts."""
+    if limit_mb <= 256:
+        return max(4, min(threads, 12))
+    if limit_mb <= 512:
+        return max(8, min(threads, 24))
+    if limit_mb <= 1024:
+        return max(8, min(threads, 40))
+    return threads
+
+
 # Memory safety: MEMORY_LIMIT_MB=0 detects the host limit (cgroup), else 512 (Render free).
 MEMORY_WATCHDOG = _flag("MEMORY_WATCHDOG", default=True)
 MEMORY_LIMIT_MB = _int("MEMORY_LIMIT_MB", default=0)
@@ -158,6 +180,10 @@ MEMORY_LIMIT = MEMORY_LIMIT_MB or cgroup_limit_mb() or 512
 WORKERS = max(1, _int("WORKERS", default=3))
 PAGE_WORKERS = max(1, _int("PAGE_WORKERS", default=8))
 WORKERS, PAGE_WORKERS = clamp_workers(MEMORY_LIMIT, WORKERS, PAGE_WORKERS)
+SEARCH_WORKERS = max(1, _int("SEARCH_WORKERS", default=32))
+SEARCH_WORKERS = clamp_search(MEMORY_LIMIT, SEARCH_WORKERS)
+SCRAPE_THREADS = max(4, _int("SCRAPE_THREADS", default=64))
+SCRAPE_THREADS = clamp_scrape_threads(MEMORY_LIMIT, SCRAPE_THREADS)
 FREE_LANES = max(1, _int("FREE_JOBS", default=1))
 PREMIUM_LANES = max(1, _int("PREMIUM_JOBS", default=3))
 FREE_QUEUE = _int("FREE_QUEUE", default=50)
