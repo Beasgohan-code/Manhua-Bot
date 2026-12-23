@@ -50,8 +50,22 @@ async def run_search(bot, target, query: str) -> None:
     adult = bool(choice.get("adult"))
     status = await ui.send(bot, uid, ui.head("🎬 Anime search") + ui.note(
         f"Looking for <b>{esc(cut(query, 80))}</b>…" + (" (including 18+ sources)" if adult else "")))
+    last_edit = [0.0]
+
+    async def progress(done: int, total: int) -> None:
+        import time as _t
+        now = _t.monotonic()
+        if status is None or now - last_edit[0] < 1.5:
+            return
+        last_edit[0] = now
+        try:
+            await ui.edit(bot, status, ui.head(f"🎬 {esc(cut(query, 80))}") +
+                          f"<tg-thinking>{done} of {total} sites answered…</tg-thinking>")
+        except Exception:
+            pass
+
     try:
-        found = await anime.search(query, adult=adult)
+        found = await anime.search(query, adult=adult, progress=progress)
     except Exception as exc:
         log.debug("anime search failed: %r", exc)
         found = []
@@ -91,11 +105,20 @@ async def run_search(bot, target, query: str) -> None:
 async def anime_sources(bot, message, _):
     from .. import prefs
     adult = bool((await prefs.load(message.from_user.id)).get("adult"))
+    from .. import anime_sites
     rows = anime.sources(adult=adult)
-    lines = [(esc(name), "🔞 18+" if is_adult else "✅") for _, name, is_adult in rows]
+    healthy, down = anime_sites.health_summary()
+    lines = []
+    for key, name, is_adult in rows:
+        site = anime_sites.SITES.get(key)
+        status = "🔴" if site is not None and anime_sites.is_down(site.key) else "✅"
+        lines.append((f"{status} {esc(name)}", "🔞 18+" if is_adult else "Anime"))
     text = ui.head("🎬 Anime sources") + ui.note(
-        f"I search <b>{len(rows)}</b> sources at once." +
-        ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines)
+        f"I search <b>{len(rows)}</b> sources at once. "
+        f"✅ {healthy} healthy · 🔴 {down} cooling down." +
+        ("" if adult else " Turn on 18+ in settings to include adult sources.")) + ui.table(("Source", "Type"), lines[:80])
+    if len(lines) > 80:
+        text += ui.foot(f"and {len(lines) - 80} more")
     await ui.send(bot, message.chat.id, text, ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
                                                       ui.btn("Settings", "s:look", "⚙️")]))
 
