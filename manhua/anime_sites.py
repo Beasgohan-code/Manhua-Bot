@@ -333,6 +333,11 @@ def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
     return meta
 
 
+def _bare_host(host: str) -> str:
+    host = (host or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
 @dataclass
 class Site:
     key: str
@@ -342,6 +347,7 @@ class Site:
     series: Callable[[str], dict[str, Any] | None] = field(repr=False, default=None)
     sources: Callable[[str, str], list[str]] = field(repr=False, default=None)
     prefix: str = ""
+    domains: tuple[str, ...] = ()
 
     def sid(self, raw: str) -> str:
         return f"{self.prefix or self.key}:{raw}"
@@ -1378,6 +1384,7 @@ def _generic_site(key: str, name: str, base: str, search_path: str = "/?s=",
                   link_regex: str = r"/anime/|/watch/|/series/", adult: bool = False) -> Site:
     return Site(
         key=key, name=name, adult=adult, prefix=key,
+        domains=(_bare_host(urlsplit(base).hostname or ""),),
         search=lambda q, b=base, n=name, k=key, sp=search_path, lr=link_regex: _generic_search(b, n, k, sp, lr, q),
         series=lambda url, b=base, k=key: _generic_series(b, k, url),
         sources=lambda ep, h="": _generic_sources(ep),
@@ -1728,7 +1735,7 @@ def _oppai_series(url: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------ registry
-def _mk(key, name, adult, search, series, sources=None, prefix=""):
+def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
     def _src(ep_url: str, hash_: str = "") -> list[str]:
         if key == "aheaven":
             return _ah_sources(ep_url, hash_)
@@ -1744,12 +1751,13 @@ def _mk(key, name, adult, search, series, sources=None, prefix=""):
         return _streams_from_html(r.text, ep_url) or [ep_url]
 
     return Site(key=key, name=name, adult=adult, search=search, series=series, sources=_src,
-                prefix=prefix or key)
+                prefix=prefix or key, domains=tuple(domains))
 
 
 def _wp_site(key: str, name: str, base: str, adult: bool = False) -> Site:
     return Site(
         key=key, name=name, adult=adult, prefix=key,
+        domains=(_bare_host(urlsplit(base).hostname or ""),),
         search=lambda q, b=base, n=name, k=key: _wp_anime_search(b, n, k, q),
         series=lambda url, b=base, k=key: _wp_anime_series(b, k, url),
         sources=lambda ep, h="", k=key: _wp_anime_sources(k, ep),
@@ -1760,26 +1768,26 @@ SITES: dict[str, Site] = {s.key: s for s in [
     # SFW anime
     _wp_site("9anime", "9anime", "https://9anime.org.lv"),
     _wp_site("nosub", "AnimeNoSub", "https://animenosub.to"),
-    _mk("aheaven", "AnimeHeaven", False, _ah_search, _ah_series),
-    _mk("hanime", "HAnime.tv", True, _hanime_search, _hanime_series),
+    _mk("aheaven", "AnimeHeaven", False, _ah_search, _ah_series, domains=("animeheaven.me",)),
+    _mk("hanime", "HAnime.tv", True, _hanime_search, _hanime_series, domains=("hanime.tv",)),
     # Hanime / 18+ video tubes (verified)
-    _mk("hcity", "HentaiCity", True, _hcity_search, _hcity_series),
-    _mk("hgasm", "HentaiGasm", True, _hgasm_search, _hgasm_series),
-    _mk("hbros", "HentaiBros", True, _hbros_search, _hbros_series),
-    _mk("hhaven", "HentaiHaven", True, _hhaven_search, _hhaven_series),
-    _mk("hpros", "HentaiPros", True, _hpros_search, _hpros_series),
-    _mk("hsh", "Hentai.sh", True, _hsh_search, _hsh_series),
-    _mk("hworld", "HentaiWorld", True, _hworld_search, _hworld_series),
-    _mk("mhmovie", "MyHentaiMovie", True, _mhmovie_search, _mhmovie_series),
-    _mk("hocean", "HentaiOcean", True, _hocean_search, _hocean_series),
-    _mk("hyes", "HentaiYes", True, _hyes_search, _hyes_series),
-    _mk("hstream2", "HentaiStream", True, _hstream_search, _hstream_series),
-    _mk("hmama", "HentaiMama", True, _hmama_search, _hmama_series),
-    _mk("h4free", "Hentai4Free", True, _hentai4free_search, _hentai4free_series),
-    _mk("hverse", "Hentaverse", True, _hentaverse_search, _hentaverse_series),
-    _mk("hmamatv", "HentaiMama.tv", True, _hmamatv_search, _hmamatv_series),
-    _mk("hgasm2", "HentaiGasm.tv", True, _hgasm2_search, _hgasm2_series),
-    _mk("oppai", "Oppai.stream", True, _oppai_search, _oppai_series),
+    _mk("hcity", "HentaiCity", True, _hcity_search, _hcity_series, domains=("hentaicity.com",)),
+    _mk("hgasm", "HentaiGasm", True, _hgasm_search, _hgasm_series, domains=("hentaigasm.com",)),
+    _mk("hbros", "HentaiBros", True, _hbros_search, _hbros_series, domains=("hentaibros.net",)),
+    _mk("hhaven", "HentaiHaven", True, _hhaven_search, _hhaven_series, domains=("hentaihaven.com",)),
+    _mk("hpros", "HentaiPros", True, _hpros_search, _hpros_series, domains=("hentaipros.com",)),
+    _mk("hsh", "Hentai.sh", True, _hsh_search, _hsh_series, domains=("hentai.sh",)),
+    _mk("hworld", "HentaiWorld", True, _hworld_search, _hworld_series, domains=("hentaiworld.tv",)),
+    _mk("mhmovie", "MyHentaiMovie", True, _mhmovie_search, _mhmovie_series, domains=("myhentaimovie.com",)),
+    _mk("hocean", "HentaiOcean", True, _hocean_search, _hocean_series, domains=("hentaiocean.com",)),
+    _mk("hyes", "HentaiYes", True, _hyes_search, _hyes_series, domains=("hentaiyes.com",)),
+    _mk("hstream2", "HentaiStream", True, _hstream_search, _hstream_series, domains=("hentaistream.com",)),
+    _mk("hmama", "HentaiMama", True, _hmama_search, _hmama_series, domains=("hentaimama.io",)),
+    _mk("h4free", "Hentai4Free", True, _hentai4free_search, _hentai4free_series, domains=("hentai4free.net",)),
+    _mk("hverse", "Hentaverse", True, _hentaverse_search, _hentaverse_series, domains=("hentaverse.com",)),
+    _mk("hmamatv", "HentaiMama.tv", True, _hmamatv_search, _hmamatv_series, domains=("hentaimama.tv",)),
+    _mk("hgasm2", "HentaiGasm.tv", True, _hgasm2_search, _hgasm2_series, domains=("hentaigasm.tv",)),
+    _mk("oppai", "Oppai.stream", True, _oppai_search, _oppai_series, domains=("oppai.stream",)),
     # More real anime sites (generic HTML scraper; per-site search URL and link pattern)
     _generic_site("aniwavecx", "AniWave.cx", "https://aniwave.cx", "/filter?keyword={q}", r"/watch/"),
     _generic_site("justanime", "JustAnime", "https://justanime.to", "/?s={q}", r"/anime/"),
@@ -1839,6 +1847,8 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("gogoanime3", "GogoAnime3", "https://gogoanime3.co", "/?s={q}", r"/anime/|/category/"),
     _generic_site("gogomeuk", "Gogoanime.me.uk", "https://gogoanime.me.uk", "/?s={q}", r"/anime/|/watch/"),
     Site(key="hianime", name="HiAnime", prefix="hianime",
+         domains=("hianime.at", "hianime.bz", "hianime.nz", "hianime.pe", "hianime.do",
+                  "hianime.sx", "hianime.to", "aniwatchtv.to"),
          search=_hianime_search, series=_hianime_series, sources=_hianime_sources),
     _generic_site("aniwave", "AniWave", "https://aniwave.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("aniwavenl", "AniWave.nl", "https://aniwave.nl", "/?s={q}", r"/anime/|/watch/"),
@@ -1884,6 +1894,8 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("hworld_com", "HentaiWorld.com", "https://hentaiworld.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hrose_net", "HentaiRose.net", "https://hentairose.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hstream_tv", "HStream.tv", "https://hstream.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("whentai", "WatchHentai", "https://watchhentai.net", "/?s={q}", r"/hentai/|/video/|/watch/|/anime/", adult=True),
+    _generic_site("whentai2", "WatchHentai.com", "https://watchhentai.com", "/?s={q}", r"/hentai/|/video/|/watch/|/anime/", adult=True),
     _generic_site("hzilla", "HentaiZilla", "https://hentaizilla.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("aniwatch", "AniWatch", "https://aniwatch.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("9animehd", "9AnimeHD", "https://9animehd.to", "/?s={q}", r"/anime/|/watch/"),
@@ -2103,6 +2115,35 @@ async def search_all(query: str, adult: bool = False, progress=None,
 def find_site(sid: str) -> Site | None:
     prefix = sid.split(":", 1)[0]
     return SITES.get(prefix)
+
+
+def site_for_url(url: str) -> Site | None:
+    """The catalog site whose domain this link belongs to, if any."""
+    host = _bare_host(urlsplit(url or "").hostname or "")
+    if not host:
+        return None
+    for site in SITES.values():
+        for domain in site.domains:
+            domain = _bare_host(domain)
+            if host == domain or host.endswith("." + domain):
+                return site
+    return None
+
+
+def sid_for_url(url: str) -> str | None:
+    """Series id for a pasted link to a known anime site (raw = the URL for
+    most providers; slug-based ones get their slug). None when unknown."""
+    site = site_for_url(url)
+    if site is None:
+        return None
+    clean = (url or "").split("#", 1)[0]
+    if site.key == "hanime":
+        slug = clean.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+        return f"hanime:{slug}" if slug else None
+    if site.key == "hianime":
+        m = re.search(r"/watch/([^/?#]+)", clean)
+        return f"hianime:{m.group(1)}" if m else None
+    return site.sid(clean)
 
 
 async def series_for(sid: str) -> dict[str, Any] | None:

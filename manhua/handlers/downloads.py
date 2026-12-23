@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import config
 
-from .. import db, engine, jobs, prefs, ui
+from .. import anime_sites, db, engine, jobs, prefs, ui
 from ..engine import Chapter, Manga, SourceError
 from ..router import Gone, ask, button, command
 from ..text import cut, duration, esc, num_range, parse_picks
@@ -155,6 +155,12 @@ async def by_link(bot, message, link):
 async def open_link(bot, message, url: str) -> None:
     manga = await engine.from_url(url)
     if manga is None:
+        site = anime_sites.site_for_url(url)
+        if site is not None:
+            return await ui.send(bot, message.chat.id, ui.head("🎬 That's an anime site") + ui.note(
+                f"<b>{esc(site.name)}</b> is an anime/video site, and the bot reads those in "
+                "<b>anime mode</b>. Switch with /mode anime and paste the link again — I'll open "
+                "the episode list for you. (In manga mode I can only read manga sites.)"))
         return await ui.send(bot, message.chat.id, ui.head("🔗 Unknown site") + ui.note(
             f"I cannot read <b>{esc(urlsplit(url).hostname or url)}</b>. "
             "Send me the title instead and I look on the sites I know."))

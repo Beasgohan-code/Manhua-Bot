@@ -4945,3 +4945,61 @@ def test_status_rows_follow_download_try_order():
     assert labels.index("FFmpeg") < labels.index("aria2c") < labels.index("HTTP (Python)")
     assert labels.index("yt-dlp") > labels.index("HTTP (Python)")  # last stage for direct media
     assert labels.index("yt-dlp") < labels.index("you-get")  # page-only engines listed after
+
+
+def test_anime_site_link_paste_routing(tmp_path, monkeypatch):
+    from manhua import anime, anime_sites
+    from manhua import engine as manga_engine
+    from manhua import mode as mode_mod
+    from manhua.handlers import anime as anime_h
+
+    # domain matching: WatchHentai is back in the catalog (it was dropped when
+    # the source list was rebuilt), slug sites get their slug, unknown -> None
+    site = anime_sites.site_for_url("https://watchhentai.net/hentai/some-video/")
+    assert site is not None and site.key == "whentai"
+    assert anime_sites.sid_for_url("https://www.hentaicity.com/video/xyz") == \
+        "hcity:https://www.hentaicity.com/video/xyz"
+    assert anime_sites.sid_for_url("https://hanime.tv/videos/hentai/my-video") == "hanime:my-video"
+    assert anime_sites.sid_for_url("https://hianime.at/watch/one-piece?ep=123") == "hianime:one-piece"
+    assert anime_sites.site_for_url("https://tube.hentaistream.com/watch/1") is not None
+    assert anime_sites.site_for_url("https://unknown.example/watch/1") is None
+
+    async def no_manga(url):
+        return None
+
+    monkeypatch.setattr(manga_engine, "from_url", no_manga)
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        bot = FakeBot()
+
+        # manga mode: an anime-site link gets the mode hint, not "Unknown site"
+        await mode_mod.set_mode("manga")
+        await router.on_message(bot, message("https://watchhentai.net/hentai/some-video/"))
+        shown = bot.text_sent_to(UID)
+        assert "anime mode" in shown and "Unknown site" not in shown
+
+        # anime mode: a known-site link opens the series episode list
+        async def fake_series(sid):
+            return {"id": sid, "title": "Some Video", "cover": "", "episodes": [
+                {"num": "1", "title": "Episode 1",
+                 "url": "https://watchhentai.net/hentai/some-video/"}]}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        await mode_mod.set_mode("anime")
+        bot2 = FakeBot()
+        await router.on_message(bot2, message("https://watchhentai.net/hentai/some-video/"))
+        assert "Some Video" in bot2.text_sent_to(UID)
+
+        # anime mode: an unknown page link falls back to the engine download
+        seen_urls = []
+
+        async def fake_direct_link(b, m, u):
+            seen_urls.append(u)
+
+        monkeypatch.setattr(anime_h, "download_direct_link", fake_direct_link)
+        await router.on_message(bot2, message("https://videos.example/watch/42"))
+        assert seen_urls == ["https://videos.example/watch/42"]
+        await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)

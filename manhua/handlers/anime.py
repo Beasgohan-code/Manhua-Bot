@@ -899,6 +899,26 @@ async def download_direct_link(bot, message, url):
                           ui.kb([ui.btn("Home", "home", "🏠")]))
 
 
+async def open_anime_link(bot, message, url: str) -> None:
+    """A pasted link to an anime page in anime mode: open the series on a
+    known site; for anything else hand the page itself to the download
+    engines (yt-dlp reads the page to find the stream)."""
+    from .. import anime_sites
+    sid = anime_sites.sid_for_url(url)
+    site = anime_sites.site_for_url(url)
+    if sid:
+        try:
+            info = await asyncio.wait_for(anime.series(sid), timeout=30)
+        except Exception:
+            info = None
+        if info and info.get("episodes"):
+            key = "a" + digest(info["id"], 10)
+            await db.put_refs({key: {"id": info["id"], "title": info.get("title") or "Anime",
+                                     "source": site.name if site else "Anime"}})
+            return await open_series(bot, message, key, "1")
+    return await download_direct_link(bot, message, url)
+
+
 @button("ald")
 async def anime_direct_link(bot, query, key, ep):
     """Stream-link mode: resolve the episode and hand over copyable direct

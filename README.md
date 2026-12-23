@@ -37,7 +37,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   on the native ani-cli v5 provider (mirror fleet, ZokoAnime XOR embed extraction), and locked
   MegaCloud/GogoPlay embed players are resolved by dedicated AES extractors. Verified
   per-site scrapers cover
-  **127 real anime/hentai sites (129 sources with AllAnime + AnimePahe)**, DNS-audited so
+  **129 real anime/hentai sites (131 sources with AllAnime + AnimePahe)**, DNS-audited so
   only answering domains are registered — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,

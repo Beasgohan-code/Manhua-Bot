@@ -154,9 +154,11 @@ async def on_text(bot, message, text: str) -> None:
         return await anime_h.run_search(bot, message, text[:120])
     if link:
         url = link.group(0)
-        if mode.current() == "anime" and _is_direct_media(url):
+        if mode.current() == "anime":
             from . import anime as anime_h
-            return await anime_h.download_direct_link(bot, message, url)
+            if _is_direct_media(url):
+                return await anime_h.download_direct_link(bot, message, url)
+            return await anime_h.open_anime_link(bot, message, url)
         from .downloads import open_link  # lives with the download handlers; avoids a cycle
         return await open_link(bot, message, url)
     if len(text) < 2:
