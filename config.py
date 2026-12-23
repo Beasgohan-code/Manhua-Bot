@@ -144,7 +144,7 @@ def clamp_workers(limit_mb: int, workers: int, pages: int) -> tuple[int, int]:
     if limit_mb <= 256:
         return max(1, min(workers, 1)), max(1, min(pages, 2))
     if limit_mb <= 512:
-        return max(1, min(workers, 2)), max(1, min(pages, 4))
+        return max(1, min(workers, 2)), max(1, min(pages, 2))
     if limit_mb <= 1024:
         return max(1, min(workers, 3)), max(1, min(pages, 6))
     return workers, pages
@@ -188,6 +188,10 @@ FREE_LANES = max(1, _int("FREE_JOBS", default=1))
 PREMIUM_LANES = max(1, _int("PREMIUM_JOBS", default=3))
 FREE_QUEUE = _int("FREE_QUEUE", default=50)
 CHECK_MINUTES = max(5, _int("CHECK_MINUTES", default=15))
+RECENT_SEARCHES = max(0, _int("RECENT_SEARCHES", default=8))
+STARTUP_GRACE_SECONDS = max(0, _int("STARTUP_GRACE_SECONDS", default=5))
+JOB_CRASH_LIMIT = max(1, _int("JOB_CRASH_LIMIT", default=3))
+JOB_CRASH_WINDOW_SECONDS = max(60, _int("JOB_CRASH_WINDOW_SECONDS", default=900))
 
 PREMIUM_EMOJI = _flag("PREMIUM_EMOJI", default=True)
 PROXY = _text("PROXY_URL")
