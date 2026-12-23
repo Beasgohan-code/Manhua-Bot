@@ -13,9 +13,10 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# ffmpeg merges video+audio streams and aria2c speeds up segmented downloads.
+# Download engines: ffmpeg (merge/HLS), aria2, wget2/wget, curl, axel.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg aria2 ca-certificates \
+       wget2 wget curl axel \
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first, so code changes do not reinstall everything.
