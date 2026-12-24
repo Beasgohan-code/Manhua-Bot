@@ -56,6 +56,10 @@ def _link_error_text(message: str) -> str:
     """Engine errors in human words: yt-dlp says 'ERROR: Unsupported URL: …'
     for pages no extractor knows — say that plainly instead of quoting it."""
     low = (message or "").lower()
+    if "cloudflare" in low or "anti-bot" in low or "impersonate" in low:
+        return ("That site blocked the download with a Cloudflare anti-bot check — "
+                "even the browser-impersonation retry could not get through. "
+                "Try 🌐 Other sites for this episode, or 🔗 direct link in VLC/MX Player.")
     if ("unsupported url" in low or "no suitable extractor" in low
             or "there is no buffered stream" in low):
         return ("That link isn't a video page the engines can read — no downloader "
@@ -1466,7 +1470,7 @@ async def anime_subs(bot, target, *_):
         meta = (esc(QUALITY_LABELS.get(str(r.get("quality") or "720"), str(r.get("quality") or "720")))
                 + f" · up to {_progress(r)}")
         if r.get("error"):
-            meta += " · ⚠️ " + esc(cut(str(r["error"]), 60))
+            meta += " · ⚠️ " + esc(cut(_link_error_text(str(r["error"])), 60))
         lines.append((esc(cut(str(r.get("title") or "Anime"), 45)), meta))
     buttons = [ui.btn(f"Stop {cut(str(r.get('title') or 'Anime'), 28)}", f"auf:{r.get('id')}", "⏹", "red")
                for r in rows[:25] if r.get("id")]
@@ -1493,7 +1497,7 @@ async def auto_upload_quality(bot, query, key):
                  ("Quality", esc(QUALITY_LABELS.get(quality, quality))),
                  ("Uploaded up to", progress)]
         if track.get("error"):
-            facts.append(("Last problem", esc(cut(str(track["error"]), 120))))
+            facts.append(("Last problem", esc(cut(_link_error_text(str(track["error"])), 120))))
         buttons = [ui.btn(label, f"afq:{key}:{q}") for q, label in QUALITIES]
         stop_row = [ui.btn("⏹ Stop auto upload", f"auf:{track.get('id')}", "⏹", "red")] if track.get("id") else []
         return await ui.show(bot, query, ui.head("🔔 Auto upload is on") + ui.kv(facts) + ui.note(

@@ -690,15 +690,27 @@ def _blocking_probe_info(url: str, headers: dict[str, str]) -> tuple[list[int], 
 
     One metadata fetch feeds the quality picker: which heights exist, how
     long the episode is, and roughly how big it will be."""
+    from . import engines as engine_registry
+
     try:
         import yt_dlp
     except Exception:
         return [], None, None
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "http_headers": headers or {}, "nocheckcertificate": True,
+            "geo_bypass": True}
     try:
-        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True,
-                               "http_headers": headers or {}, "nocheckcertificate": True,
-                               "geo_bypass": True}) as ydl:
-            info = ydl.extract_info(url, download=False)
+        for attempt in (0, 1):
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                break
+            except Exception as exc:
+                if attempt == 0 and engine_registry.needs_impersonation(exc) \
+                        and engine_registry._impersonation_available():
+                    opts = {**opts, "impersonate": engine_registry._impersonate_param()}
+                    continue
+                raise
         if info and info.get("entries"):
             info = info["entries"][0]
         info = info or {}

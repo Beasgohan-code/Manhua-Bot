@@ -225,6 +225,35 @@ def _content_length(url: str, headers: dict[str, str]) -> int:
 
 
 # ------------------------------------------------------------------ engine implementations
+def _impersonation_available() -> bool:
+    """Browser impersonation needs curl_cffi (TLS/JA3 fingerprint); we ship it,
+    but the retry is only attempted when it can actually work."""
+    try:
+        import curl_cffi  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _impersonate_param():
+    """yt-dlp impersonation target for the Python API: an ImpersonateTarget
+    for any client (what --impersonate "" / generic:impersonate produce).
+    Passing a bare True/str here crashes YoutubeDL init on modern yt-dlp."""
+    try:
+        from yt_dlp.networking.impersonate import ImpersonateTarget
+        return ImpersonateTarget()
+    except Exception:
+        return True
+
+
+def needs_impersonation(exc: BaseException) -> bool:
+    """True when a yt-dlp failure is a Cloudflare-style anti-bot wall that
+    browser impersonation can get past — yt-dlp's own error text names
+    exactly this remedy ('try again with generic:impersonate')."""
+    text = f"{type(exc).__name__} {exc}".lower()
+    return "cloudflare" in text or "anti-bot" in text or "impersonate" in text
+
+
 def run_ytdlp(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None,
               opts: dict | None = None) -> Path | None:
     import yt_dlp
@@ -239,19 +268,31 @@ def run_ytdlp(url: str, folder: Path, quality: str, headers: dict[str, str], pro
             _report(progress, engine="yt-dlp", done=done, total=total, pct=pct,
                     speed=data.get("speed") or 0, eta=data.get("eta") or 0)
 
-    options = dict(opts or {})
-    options.setdefault("continuedl", True)      # resume .part files on retry
-    options.setdefault("retries", 5)
-    options.setdefault("fragment_retries", 5)
-    options.setdefault("socket_timeout", 30)
-    if "merge_output_format" not in options and shutil.which("ffmpeg"):
-        options["merge_output_format"] = "mp4"  # sent files are MP4/MKV only
-    options["progress_hooks"] = [hook]
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=True)
-        if info and info.get("entries"):
-            info = info["entries"][0]
-        path = Path(ydl.prepare_filename(info or {}))
+    def attempt(impersonate: bool) -> Path:
+        options = dict(opts or {})
+        options.setdefault("continuedl", True)      # resume .part files on retry
+        options.setdefault("retries", 5)
+        options.setdefault("fragment_retries", 5)
+        options.setdefault("socket_timeout", 30)
+        if "merge_output_format" not in options and shutil.which("ffmpeg"):
+            options["merge_output_format"] = "mp4"  # sent files are MP4/MKV only
+        if impersonate:
+            options["impersonate"] = _impersonate_param()
+        options["progress_hooks"] = [hook]
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if info and info.get("entries"):
+                info = info["entries"][0]
+            return Path(ydl.prepare_filename(info or {}))
+
+    try:
+        path = attempt(False)
+    except Exception as exc:
+        if (opts or {}).get("impersonate") or not needs_impersonation(exc) \
+                or not _impersonation_available():
+            raise
+        log.info("yt-dlp hit an anti-bot wall for %s; retrying with browser impersonation", url)
+        path = attempt(True)
     if _valid(path):
         _report(progress, engine="yt-dlp", done=_size(path), total=_size(path), pct=100.0, speed=0, eta=0)
         return path

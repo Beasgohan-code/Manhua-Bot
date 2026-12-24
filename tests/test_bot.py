@@ -6077,3 +6077,125 @@ def test_direct_link_page_copy_button_and_back_page(tmp_path, monkeypatch):
         assert any(b.callback_data == "a:akey:3" for b in flat)  # Back to page 3, not page 1
 
     run(tmp_path, body)
+
+
+def test_ytdlp_retries_with_impersonation_on_cloudflare_wall(tmp_path, monkeypatch):
+    """A Cloudflare anti-bot 403 from yt-dlp (generic extractor) must trigger
+    a second attempt with browser impersonation instead of failing outright."""
+    from manhua import engines
+
+    cf_error = ('ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot '
+                'challenge; try again with --extractor-args "generic:impersonate"')
+    assert engines.needs_impersonation(RuntimeError(cf_error))
+    assert not engines.needs_impersonation(RuntimeError("HTTP Error 403: Forbidden"))
+
+    calls = []
+    out_file = tmp_path / "video.mp4job.mp4"
+
+    class FakeDL:
+        def __init__(self, opts):
+            self.opts = opts
+            calls.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=True):
+            if "impersonate" not in self.opts:
+                raise RuntimeError(cf_error)
+            out_file.write_bytes(b"\x00" * 2_000_000)
+            return {"id": "x", "ext": "mp4"}
+
+        def prepare_filename(self, info):
+            return str(out_file)
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SN(YoutubeDL=FakeDL))
+    monkeypatch.setattr(engines, "_impersonation_available", lambda: True)
+    monkeypatch.setattr(engines, "_impersonate_param", lambda: "CHROME-MARKER")
+
+    path = engines.run_ytdlp("https://x.example/watch", tmp_path, "best", {})
+    assert path is not None and path.exists()
+    assert len(calls) == 2
+    assert "impersonate" not in calls[0]
+    assert calls[1]["impersonate"] == "CHROME-MARKER"
+
+
+def test_ytdlp_cloudflare_without_curl_cffi_surfaces_original_error(tmp_path, monkeypatch):
+    """No impersonation support available -> the original error propagates
+    (the handler layer then renders it in friendly words)."""
+    from manhua import engines
+
+    cf_error = "Got HTTP Error 403 caused by Cloudflare anti-bot challenge"
+
+    class FakeDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=True):
+            raise RuntimeError(cf_error)
+
+        def prepare_filename(self, info):
+            return str(tmp_path / "v.mp4")
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SN(YoutubeDL=FakeDL))
+    monkeypatch.setattr(engines, "_impersonation_available", lambda: False)
+
+    try:
+        engines.run_ytdlp("https://x.example/watch", tmp_path, "best", {})
+        raised = None
+    except RuntimeError as exc:
+        raised = exc
+    assert raised is not None and "Cloudflare" in str(raised)
+
+
+def test_probe_retries_with_impersonation_on_cloudflare_wall(monkeypatch):
+    """The quality-probe metadata fetch retries impersonated too, so a
+    Cloudflare-walled source still shows its available qualities."""
+    from manhua import anime, engines
+    from manhua.handlers.anime import _link_error_text
+
+    cf_error = ('ERROR: [generic] Got HTTP Error 403 caused by Cloudflare anti-bot '
+                'challenge; try again with --extractor-args "generic:impersonate"')
+    calls = []
+
+    class FakeDL:
+        def __init__(self, opts):
+            self.opts = opts
+            calls.append(dict(opts))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def extract_info(self, url, download=False):
+            if "impersonate" not in self.opts:
+                raise RuntimeError(cf_error)
+            return {"formats": [
+                {"height": 720, "vcodec": "avc1", "filesize": 5_000_000},
+                {"height": 480, "vcodec": "avc1"},
+            ], "duration": 1500}
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", SN(YoutubeDL=FakeDL))
+    monkeypatch.setattr(engines, "_impersonation_available", lambda: True)
+    monkeypatch.setattr(engines, "_impersonate_param", lambda: "CHROME-MARKER")
+
+    heights, duration, size = anime._blocking_probe_info("https://x.example/watch", {})
+    assert heights == [720, 480]
+    assert duration == 1500.0
+    assert size == 5_000_000
+    assert len(calls) == 2 and calls[1]["impersonate"] == "CHROME-MARKER"
+
+    friendly = _link_error_text(cf_error)
+    assert "Cloudflare" in friendly
+    assert "ERROR:" not in friendly and "generic:impersonate" not in friendly
