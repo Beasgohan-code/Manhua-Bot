@@ -213,7 +213,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th{color:var(--ink-faint);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em;text-align:left;padding:8px 8px;border-bottom:1px solid var(--stroke-soft)}
 td{padding:9px 8px;border-bottom:1px solid var(--stroke-soft);vertical-align:middle}
 td .err{color:var(--ink-faint);font-size:11px;margin-top:2px;word-break:break-word}
-.logbox{background:rgba(5,6,16,.72);border:1px solid var(--stroke-soft);border-radius:16px;padding:12px;height:340px;overflow:auto;
+.logbox{background:rgba(5,6,16,.72);border:1px solid var(--stroke-soft);border-radius:16px;padding:12px;height:min(56vh,540px);overflow:auto;
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;
   backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
 .logbox .WARNING{color:#fcd34d}.logbox .ERROR,.logbox .CRITICAL{color:#fda4af}.logbox .DEBUG{color:#5b6b82}.logbox .INFO{color:#a5b4fc}
@@ -300,6 +300,10 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
 .viewed-card .vt{font-size:12px;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .viewed-card .vx{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;background:rgba(10,10,24,.75);color:#fff;border:0;font-size:13px;line-height:1;cursor:pointer}
 .warn{color:#fbbf24;font-weight:600}
+.live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399;animation:pulseDot 1.6s infinite;flex:0 0 auto}
+.live-dot.off{background:#64748b;box-shadow:none;animation:none}
+@keyframes pulseDot{0%,100%{opacity:1}50%{opacity:.35}}
+.logbox mark{background:rgba(251,191,36,.35);color:inherit;border-radius:3px;padding:0 1px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -493,8 +497,10 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
     <button class="btn btn-glass btn-sm narrow" type="button" title="Download logs" onclick="downloadLogs(event)">⬇</button>
     <button class="btn btn-glass btn-sm narrow" type="button" title="Copy logs" onclick="copyLogs()">⧉</button>
     <button class="btn btn-glass btn-sm narrow" type="button" id="logToggle" onclick="toggleLogs()">⏸</button>
+    <span class="live-dot" id="logLive" title="Live log stream"></span><span class="hint" id="logCount"></span>
   </div>
   <div class="logbox" id="logbox" style="margin-top:10px"></div>
+  <div style="text-align:center"><button class="btn btn-glass btn-sm hidden" type="button" id="logJump" onclick="jumpLogs(event)">↓ new</button></div>
 </section>
 </div>
 

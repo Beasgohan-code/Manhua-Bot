@@ -112,6 +112,16 @@ def log_entries(since: int = 0, limit: int = 250) -> tuple[list[dict], int]:
     return rows[-limit:], nxt
 
 
+async def _logs_long(since: int, wait: float, limit: int = 250) -> tuple[list[dict], int]:
+    """Hold the request until new log lines appear (the live tail) or the wait ends."""
+    deadline = time.monotonic() + wait
+    while True:
+        entries, nxt = log_entries(since, limit)
+        if entries or time.monotonic() >= deadline:
+            return entries, nxt
+        await asyncio.sleep(0.1)
+
+
 # ------------------------------------------------------------------ auth
 def _secret() -> bytes:
     base = config.DASHBOARD_KEY or config.BOT_TOKEN or "manhua-webapp"
@@ -171,11 +181,26 @@ async def _role(uid: int) -> str:
     return "admin" if await prefs.is_admin(uid) else "user"
 
 
+_BOT_USERNAME: str | None = None
+
+
+async def _bot_name() -> str:
+    """The bot's own @username, fetched once (failures are retried next time)."""
+    global _BOT_USERNAME
+    if _BOT_USERNAME is None and _bot is not None:
+        try:
+            me = await _bot.get_me()
+        except Exception:
+            return ""
+        _BOT_USERNAME = str(getattr(me, "username", "") or "")
+    return _BOT_USERNAME or ""
+
+
 async def _me(uid: int) -> dict:
     row = await db.user(uid)
     return {"uid": uid, "role": await _role(uid), "name": row.get("name") or "",
             "premium": await prefs.is_premium(uid), "banned": bool(row.get("banned")),
-            "mode": mode.current()}
+            "mode": mode.current(), "bot_username": await _bot_name()}
 
 
 async def _auth_from_init(user: dict) -> dict | None:
@@ -550,6 +575,24 @@ def _queue(uid: int) -> dict:
     return {"tasks": tasks, "auto": sum(1 for t in jobs.waiting if t.uid == uid and t.track)}
 
 
+def _queue_sig(payload: dict):
+    return (*[(t["id"], t["step"], t["done"], t["total"], t["running"], t["stuck"])
+              for t in payload["tasks"]], payload["auto"])
+
+
+async def _queue_long(uid: int, wait: float) -> dict:
+    """Hold the request until the user's queue changes or the wait ends."""
+    payload = _queue(uid)
+    sig = _queue_sig(payload)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        await asyncio.sleep(0.25)
+        fresh = _queue(uid)
+        if _queue_sig(fresh) != sig:
+            return fresh
+    return payload
+
+
 async def _stop(uid: int, task_id):
     if task_id:
         task = next((t for t in jobs.of_user(uid) if t.id == int(task_id)), None)
@@ -815,7 +858,18 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
             since = int(query.get("since") or 0)
         except ValueError:
             since = 0
-        entries, nxt = log_entries(since)
+        try:
+            wait = min(25.0, max(0.0, float(query.get("wait") or 0)))
+        except ValueError:
+            wait = 0.0
+        try:
+            limit = min(800, max(1, int(query.get("limit") or 250)))
+        except ValueError:
+            limit = 250
+        if wait > 0:
+            entries, nxt = _run(_logs_long(since, wait, limit), timeout=wait + 10)
+        else:
+            entries, nxt = log_entries(since, limit)
         return _json(200, {"entries": entries, "next": nxt})
     if path == "/api/sites" and method == "GET":
         denied = _run(_admin_only(uid), timeout=30)
@@ -904,6 +958,12 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(*_run(_unlink_channel(uid, data.get("chat_id") or 0)))
 
     if path == "/api/queue" and method == "GET":
+        try:
+            wait = min(20.0, max(0.0, float(query.get("wait") or 0)))
+        except ValueError:
+            wait = 0.0
+        if wait > 0:
+            return _json(200, _run(_queue_long(uid, wait), timeout=wait + 10))
         return _json(200, _queue(uid))
     if path == "/api/queue/stop" and method == "POST":
         return _json(*_run(_stop(uid, data.get("task_id"))))

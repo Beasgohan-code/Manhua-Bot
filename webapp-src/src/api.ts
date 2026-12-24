@@ -7,6 +7,7 @@ export interface Me {
   premium: boolean;
   banned: boolean;
   mode: string;
+  bot_username?: string;
   token?: string;
 }
 

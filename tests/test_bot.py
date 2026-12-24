@@ -7070,3 +7070,74 @@ def test_webapp_pwa_routes():
     assert data["short_name"] == "Manhua" and data["icons"][0]["sizes"] == "512x512"
     status, ctype, payload = webapp.handle("GET", "/app-icon.png", {}, b"")
     assert status == 200 and ctype == "image/png" and payload[:4] == b"\x89PNG"
+
+
+def test_logs_long_poll_wakes(tmp_path, monkeypatch):
+    """_logs_long returns as soon as a new line lands, not at the deadline."""
+    async def body():
+        import logging as _logging
+        import time as _time
+
+        from manhua import webapp
+
+        _entries, nxt = webapp.log_entries(0)
+
+        async def later():
+            await asyncio.sleep(0.2)
+            rec = _logging.LogRecord("stalltest", _logging.WARNING, __file__, 1,
+                                     "woke %s", ("up",), None)
+            webapp._LOGBUF.emit(rec)
+
+        t0 = _time.monotonic()
+        asyncio.create_task(later())
+        got, _nxt2 = await asyncio.wait_for(webapp._logs_long(nxt, 10), timeout=5)
+        assert _time.monotonic() - t0 < 5
+        assert got and got[-1]["msg"] == "woke up"
+
+    run(tmp_path, body)
+
+
+def test_logs_route_long_poll(tmp_path, monkeypatch):
+    """GET /api/logs?wait=1 holds the request open when nothing new arrives."""
+    async def body():
+        import time as _time
+
+        import config
+
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        t0 = _time.monotonic()
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/logs?since=999999&wait=1", token)
+        elapsed = _time.monotonic() - t0
+        assert status == 200, data
+        assert data["entries"] == []
+        assert elapsed >= 0.9
+
+    run(tmp_path, body)
+
+
+def test_queue_long_poll_signature(tmp_path, monkeypatch):
+    """The queue signature changes when a task's progress changes."""
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        import time as _time
+
+        from manhua import jobs, webapp
+
+        task = jobs.Task(998, UID, UID, 0, manga, chapters, [], 0, "b1")
+        task.touched = _time.monotonic()
+        task.done, task.total = 1, 4
+        jobs.running[task.id] = task
+        try:
+            first = webapp._queue_sig(webapp._queue(UID))
+            task.done = 2
+            assert first != webapp._queue_sig(webapp._queue(UID))
+            payload = await webapp._queue_long(UID, 0.3)
+            assert payload["tasks"] and payload["tasks"][0]["done"] == 2
+        finally:
+            jobs.running.pop(task.id, None)
+
+    run(tmp_path, body)

@@ -18,6 +18,7 @@ import {
   type MangaDetail,
   type Me,
   type QueueData,
+  type QueueTask,
   type LiveSearch,
   type SearchItem,
   type SettingsData,
@@ -48,8 +49,13 @@ const jsStr = (value: unknown): string => esc(value).replace(/'/g, "\\'");
 
 let ME: Me | null = null;
 let VIEW = 'home';
-let LOG_ON = true;
+let LOG_STREAM = true;
 let LOG_SEQ = 0;
+let LOG_LAST_SEEN = 0;
+let LOG_ENTRIES: LogEntry[] = [];
+let LOG_FOLLOW = true;
+let LOG_UNREAD = 0;
+const waitMs = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 let CURRENT: MangaDetail | null = null;
 let CHANNELS: ChannelRow[] = [];
 let FOLLOW_ITEMS: FollowRow[] = [];
@@ -213,6 +219,8 @@ function enterApp(me: Me): void {
   void loadChannels();
   void loadQueue();
   void loadAnimeSubs();
+  void logLoop();
+  void queueLoop();
   renderRecents('m');
   renderRecents('a');
   syncClearBtns();
@@ -827,6 +835,24 @@ function renderViewed(): void {
     .join('');
 }
 
+function renderHomeQueue(): void {
+  const tasks = lastQueue.tasks.slice(0, 3);
+  el('homeQueue').innerHTML = tasks.length
+    ? tasks
+        .map((t) => {
+          const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
+          return (
+            `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
+            `</div>`
+          );
+        })
+        .join('')
+    : '<div class="empty"><span class="big">🎉</span>Nothing downloading right now.</div>';
+}
+
+
 function renderHome(): void {
   renderViewed();
   const hour = new Date().getHours();
@@ -863,20 +889,7 @@ function renderHome(): void {
         .join('')
     : '<div class="empty"><span class="big">📚</span>Follow a manga and its newest chapters will show up here.</div>';
   fx.revealIn('#homeUpdates .media-row', 'home-updates');
-  const tasks = lastQueue.tasks.slice(0, 3);
-  el('homeQueue').innerHTML = tasks.length
-    ? tasks
-        .map((t) => {
-          const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
-          return (
-            `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
-            (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
-            `</div>`
-          );
-        })
-        .join('')
-    : '<div class="empty"><span class="big">🎉</span>Nothing downloading right now.</div>';
+  renderHomeQueue();
 }
 
 /* ------------------------------------------------------------------ library */
@@ -1025,27 +1038,56 @@ async function unlinkChannel(chatId: number): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ queue */
+function renderQueue(): void {
+  const data = lastQueue;
+  el('queueList').innerHTML = data.tasks.length
+    ? data.tasks
+        .map((t) => {
+          const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
+          return (
+            `<div class="row-card"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
+            `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
+          );
+        })
+        .join('')
+    : `<div class="empty"><span class="big">🎉</span>Nothing waiting.${data.auto ? ` (${data.auto} automatic posts queued)` : ''}</div>`;
+}
+
 async function loadQueue(): Promise<void> {
-  const box = el('queueList');
-  if (!box.children.length) box.innerHTML = '<div class="skel" style="aspect-ratio:auto;height:74px"></div>'.repeat(3);
   try {
-    const data = await api<{ tasks: import('./api').QueueTask[]; auto: number }>('/api/queue');
-    lastQueue = data;
-    el('queueList').innerHTML = data.tasks.length
-      ? data.tasks
-          .map((t) => {
-            const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
-            return (
-              `<div class="row-card"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-              `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
-              (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
-              `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
-            );
-          })
-          .join('')
-      : `<div class="empty"><span class="big">🎉</span>Nothing waiting.${data.auto ? ` (${data.auto} automatic posts queued)` : ''}</div>`;
+    lastQueue = await api<{ tasks: QueueTask[]; auto: number }>('/api/queue');
+    renderQueue();
   } catch {
     /* silent */
+  }
+}
+
+let Q_RUNNING = false;
+/** Live queue: long-poll (holds up to 20s) so progress moves the moment it changes. */
+async function queueLoop(): Promise<void> {
+  if (Q_RUNNING) return;
+  Q_RUNNING = true;
+  let delay = 0;
+  for (;;) {
+    try {
+      const data = await api<{ tasks: QueueTask[]; auto: number }>('/api/queue?wait=20');
+      delay = 0;
+      const changed = JSON.stringify(data) !== JSON.stringify(lastQueue);
+      lastQueue = data;
+      if (changed) {
+        if (VIEW === 'queue') renderQueue();
+        else if (VIEW === 'home') {
+          renderHomeQueue();
+          const qn = document.querySelector<HTMLElement>('[data-home="queue"]');
+          if (qn) qn.textContent = String(data.tasks.length);
+        }
+      }
+    } catch {
+      delay = Math.min(8000, (delay || 800) * 2);
+      await waitMs(delay);
+    }
   }
 }
 
@@ -1561,49 +1603,122 @@ async function restartBot(): Promise<void> {
   }
 }
 
+function logKeep(e: LogEntry): boolean {
+  const lvl = el<HTMLSelectElement>('logLevel').value;
+  const tx = el<HTMLInputElement>('logText').value.trim().toLowerCase();
+  const levelOk =
+    !lvl ||
+    (lvl === 'ERROR'
+      ? e.level === 'ERROR' || e.level === 'CRITICAL'
+      : ['WARNING', 'ERROR', 'CRITICAL'].includes(e.level) || (lvl === 'INFO' && e.level !== 'DEBUG'));
+  return levelOk && (!tx || e.msg.toLowerCase().includes(tx) || e.name.toLowerCase().includes(tx));
+}
+
+function hi(text: string, q: string): string {
+  const t = esc(text);
+  if (!q) return t;
+  const needle = esc(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  try {
+    return t.replace(new RegExp(`(${needle})`, 'ig'), '<mark>$1</mark>');
+  } catch {
+    return t;
+  }
+}
+
+function updateLogJump(): void {
+  const b = el('logJump');
+  b.classList.toggle('hidden', LOG_FOLLOW || !LOG_UNREAD);
+  b.textContent = `↓ ${LOG_UNREAD} new`;
+}
+
+function renderLogs(): void {
+  const box = el('logbox');
+  const keepScroll = !LOG_FOLLOW;
+  const st = box.scrollTop;
+  const q = el<HTMLInputElement>('logText').value.trim();
+  const visible = LOG_ENTRIES.filter(logKeep).slice(-400);
+  box.innerHTML = visible
+    .map(
+      (e) =>
+        `<div class="${esc(e.level)}">[${new Date(e.ts * 1000).toLocaleTimeString()}] ${esc(e.level)} ${esc(e.name)}: ${hi(e.msg, q)}</div>`,
+    )
+    .join('');
+  box.scrollTop = keepScroll ? st : box.scrollHeight;
+  el('logCount').textContent = LOG_ENTRIES.length ? `${LOG_ENTRIES.length} lines · #${LOG_LAST_SEEN}` : '';
+  updateLogJump();
+}
+
+function setLogConn(on: boolean): void {
+  el('logLive').classList.toggle('off', !on || !LOG_STREAM);
+}
+
+function logsText(): string {
+  const rows = LOG_ENTRIES.filter(logKeep);
+  if (!rows.length) return el('logbox').textContent || '';
+  return rows
+    .map((e) => `[${new Date(e.ts * 1000).toLocaleString()}] ${e.level} ${e.name}: ${e.msg}`)
+    .join('\n');
+}
+
 function resetLogs(): void {
-  LOG_SEQ = 0;
-  el('logbox').innerHTML = '';
-  void pollLogs();
+  if (LOG_ENTRIES.length) {
+    renderLogs();
+    return;
+  }
+  void (async () => {
+    try {
+      const data = await api<{ entries: LogEntry[]; next: number }>('/api/logs?since=0&limit=800');
+      LOG_SEQ = data.next;
+      LOG_LAST_SEEN = data.entries.length ? data.entries[data.entries.length - 1].seq : LOG_LAST_SEEN;
+      LOG_ENTRIES = data.entries;
+      renderLogs();
+    } catch {
+      /* the live loop fills in */
+    }
+  })();
 }
 
 function toggleLogs(): void {
-  LOG_ON = !LOG_ON;
-  el('logToggle').textContent = LOG_ON ? '⏸' : '▶';
+  LOG_STREAM = !LOG_STREAM;
+  el('logToggle').textContent = LOG_STREAM ? '⏸' : '▶';
+  setLogConn(LOG_STREAM);
 }
 
-async function pollLogs(): Promise<void> {
-  if (!LOG_ON || VIEW !== 'admin') return;
-  try {
-    const data = await api<{ entries: LogEntry[]; next: number }>(`/api/logs?since=${LOG_SEQ}`);
-    LOG_SEQ = data.next;
-    const lvl = el<HTMLSelectElement>('logLevel').value;
-    const tx = el<HTMLInputElement>('logText').value.toLowerCase();
-    const keep = (e: LogEntry): boolean => {
-      const levelOk =
-        !lvl ||
-        (lvl === 'ERROR'
-          ? e.level === 'ERROR' || e.level === 'CRITICAL'
-          : ['WARNING', 'ERROR', 'CRITICAL'].includes(e.level) || (lvl === 'INFO' && e.level !== 'DEBUG'));
-      return levelOk && (!tx || e.msg.toLowerCase().includes(tx) || e.name.toLowerCase().includes(tx));
-    };
-    const fresh = data.entries.filter(keep);
-    if (fresh.length) {
-      const box = el('logbox');
-      box.insertAdjacentHTML(
-        'beforeend',
-        fresh
-          .map(
-            (e) =>
-              `<div class="${esc(e.level)}">[${new Date(e.ts * 1000).toLocaleTimeString()}] ${esc(e.level)} ${esc(e.name)}: ${esc(e.msg)}</div>`,
-          )
-          .join(''),
-      );
-      while (box.children.length > 400) box.firstChild?.remove();
-      box.scrollTop = box.scrollHeight;
+function jumpLogs(ev?: MouseEvent): void {
+  const box = el('logbox');
+  box.scrollTop = box.scrollHeight;
+  LOG_FOLLOW = true;
+  LOG_UNREAD = 0;
+  updateLogJump();
+  fx.pop(burstTarget(ev));
+}
+
+/** Live tail: long-poll the server (holds up to 25s) so lines appear as they are logged. */
+async function logLoop(): Promise<void> {
+  let delay = 0;
+  for (;;) {
+    if (!LOG_STREAM || VIEW !== 'admin') {
+      await waitMs(600);
+      continue;
     }
-  } catch {
-    /* silent */
+    try {
+      const data = await api<{ entries: LogEntry[]; next: number }>(`/api/logs?since=${LOG_SEQ}&wait=25`);
+      LOG_SEQ = data.next;
+      delay = 0;
+      setLogConn(true);
+      const fresh = data.entries.filter((e) => e.seq > LOG_LAST_SEEN);
+      if (fresh.length) {
+        LOG_LAST_SEEN = fresh[fresh.length - 1].seq;
+        LOG_ENTRIES.push(...fresh);
+        if (LOG_ENTRIES.length > 1500) LOG_ENTRIES.splice(0, LOG_ENTRIES.length - 1500);
+        if (!LOG_FOLLOW) LOG_UNREAD += fresh.filter(logKeep).length;
+        renderLogs();
+      }
+    } catch {
+      setLogConn(false);
+      delay = Math.min(8000, (delay || 800) * 2);
+      await waitMs(delay);
+    }
   }
 }
 
@@ -1625,7 +1740,7 @@ function filterSiteRows(): void {
 }
 
 function downloadLogs(ev?: MouseEvent): void {
-  const blob = new Blob([el('logbox').innerText], { type: 'text/plain' });
+  const blob = new Blob([logsText()], { type: 'text/plain' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'bot-logs.txt';
@@ -1637,7 +1752,7 @@ function downloadLogs(ev?: MouseEvent): void {
 
 async function copyLogs(): Promise<void> {
   try {
-    await navigator.clipboard.writeText(el('logbox').innerText);
+    await navigator.clipboard.writeText(logsText());
     toast('📋 Logs copied');
   } catch {
     toast('⚠️ Clipboard unavailable here');
@@ -1651,7 +1766,8 @@ function renderMeCard(): void {
   const initial = esc((ME.name || '?').trim().charAt(0).toUpperCase() || '?');
   box.innerHTML =
     `<div class="me-av">${initial}</div><div style="min-width:0"><div style="font-weight:700;font-size:16px">${esc(ME.name || 'there')}</div>` +
-    `<div class="hint">${role} · ${ME.mode === 'anime' ? 'Anime mode' : 'Manga mode'}${ME.premium ? ' · ⚡ Premium' : ''}</div></div>`;
+    `<div class="hint">${role} · ${ME.mode === 'anime' ? 'Anime mode' : 'Manga mode'}${ME.premium ? ' · ⚡ Premium' : ''}</div></div>` +
+    (ME.bot_username ? `<a class="btn btn-glass btn-sm" href="https://t.me/${esc(ME.bot_username)}" target="_blank" rel="noopener">Open bot ↗</a>` : '');
 }
 
 function applyAccent(name: string): void {
@@ -1672,16 +1788,20 @@ function setAccent(name: string, ev?: MouseEvent): void {
 let tick = 0;
 window.setInterval(() => {
   tick++;
-  if (VIEW === 'admin') {
-    void pollLogs();
-    if (tick % 4 === 0) void loadHealth();
-  }
-  if (VIEW === 'queue') void loadQueue();
+  if (VIEW === 'admin' && tick % 4 === 0) void loadHealth();
   if (VIEW === 'home' && tick % 3 === 0) void loadHome();
 }, 2500);
 
-el<HTMLSelectElement>('logLevel').addEventListener('change', resetLogs);
-el<HTMLInputElement>('logText').addEventListener('input', resetLogs);
+el<HTMLSelectElement>('logLevel').addEventListener('change', () => renderLogs());
+el<HTMLInputElement>('logText').addEventListener('input', () => renderLogs());
+el('logbox').addEventListener('scroll', () => {
+  const box = el('logbox');
+  LOG_FOLLOW = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  if (LOG_FOLLOW) {
+    LOG_UNREAD = 0;
+    updateLogJump();
+  }
+});
 el<HTMLInputElement>('followFilter').addEventListener('input', renderFollows);
 el<HTMLSelectElement>('followSort').addEventListener('change', renderFollows);
 el<HTMLInputElement>('q').addEventListener('input', syncClearBtns);
@@ -1854,6 +1974,7 @@ Object.assign(window, {
   retrySearch,
   removeViewed,
   openViewed,
+  jumpLogs,
 });
 
 try {
