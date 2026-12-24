@@ -6502,6 +6502,7 @@ def test_webapp_page_is_served():
     status, ctype, payload = webapp.handle("GET", "/app", {}, b"")
     assert status == 200 and ctype.startswith("text/html")
     assert b"telegram-web-app.js" in payload and b"view-admin" in payload
+    assert b"bg3d" in payload and b"unpkg.com/three" in payload  # Three.js background + glass UI
 
 
 def test_webapp_init_data_auth_and_token(tmp_path, monkeypatch):

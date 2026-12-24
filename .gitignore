@@ -12,3 +12,4 @@ cache/
 *.db-*
 .pytest_cache/
 .ruff_cache/
+webapp-src/node_modules/
