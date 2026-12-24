@@ -5631,3 +5631,251 @@ def test_engine_output_hygiene():
         assert [r["title"] for r in rows] == ["Good"]
 
     asyncio.run(body())
+
+
+def test_episode_listing_polish_pages_watched_and_picker_back(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"}})
+        await db.set_setting(UID, "anime_last", {"key": "akey", "title": "Show", "ep": "5"})
+        eps = [{"num": str(n), "title": f"Episode {n}", "url": "u"} for n in range(1, 101)]
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Show", "cover": "", "episodes": eps}
+
+        async def fake_probe(sid, ep):
+            return [1080, 720, 720]  # unsorted + duplicated on purpose
+
+        monkeypatch.setattr(anime_mod, "series", fake_series)
+        monkeypatch.setattr(anime_mod, "probe_qualities", fake_probe)
+        bot = FakeBot()
+        await router.on_button(bot, query("a:akey:2"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "Last watched" in shown and "E5" in shown
+        assert "This page: E37–E72" in shown
+        assert "a:akey:3" in bot.buttons(UID)  # last-page jump exists (3 pages)
+        assert "ae:akey:73" not in bot.buttons(UID)
+
+        await router.on_button(bot, query("ae:akey:72"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "720p, 1080p" in shown  # cleaned + sorted detected list
+        datas = bot.buttons(UID)
+        assert "ae:akey:73" in datas  # next-episode shortcut on the picker
+        assert "a:akey:2" in datas  # Back returns to page 2, where the user was
+
+    run(tmp_path, body)
+
+
+def test_episode_range_asks_quality_then_downloads(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"}})
+        eps = [{"num": str(n), "title": f"Episode {n}", "url": "u"} for n in range(1, 21)]
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Show", "cover": "", "episodes": eps}
+
+        captured = []
+
+        async def fake_many(bot_, target, key, data, nums, quality):
+            captured.append((list(nums), quality))
+
+        monkeypatch.setattr(anime_mod, "series", fake_series)
+        monkeypatch.setattr(anime_h, "_download_many", fake_many)
+        await router.on_button(bot, query("ar:akey"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "E1–E20" in shown  # the prompt says what is available
+
+        await router.on_message(bot, message("2-4, 7"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert captured == []  # nothing downloads before a quality is picked
+        assert "Pick a quality for these episodes" in shown and "E2–E7" in shown
+        assert "arg:akey:all:480" in bot.buttons(UID)
+
+        await router.on_button(bot, query("arg:akey:all:480"))
+        assert captured == [(["2", "3", "4", "7"], "480")]
+
+    run(tmp_path, body)
+
+
+def test_batch_retry_failed_button(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from manhua import anime as anime_mod
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"}})
+        calls, fail_two = [], [True]
+
+        async def fake_dl(sid, ep, quality="720", title="", progress=None):
+            calls.append(str(ep))
+            if str(ep) == "2" and fail_two[0]:
+                raise RuntimeError("boom")
+            path = tmp_path / f"ep{ep}.mp4"
+            path.write_bytes(b"x" * 16)
+            return path
+
+        async def fake_send(bot_, chat, path, caption=""):
+            return SimpleNamespace(id=99, chat=SimpleNamespace(id=chat))
+
+        monkeypatch.setattr(anime_mod, "download_episode", fake_dl)
+        monkeypatch.setattr(anime_mod, "send_episode", fake_send)
+        target = SimpleNamespace(from_user=SimpleNamespace(id=UID))
+        await anime_h._download_many(bot, target, "akey", {"id": "x:show", "title": "Show"},
+                                     ["1", "2", "3"], "720")
+        shown = "\n".join(e[2] for e in bot.edits) + bot.text_sent_to(UID)
+        assert "Failed episodes" in shown and "E2" in shown
+        assert "arf:akey" in bot.buttons(UID)  # one-tap retry for the failure
+
+        fail_two[0] = False
+        calls.clear()
+        await router.on_button(bot, query("arf:akey"))
+        assert calls == ["2"]  # only the failed episode is retried
+
+    run(tmp_path, body)
+
+
+def test_auto_upload_baseline_single_download_and_cap(tmp_path, monkeypatch):
+    from manhua import anime, anime_watch
+
+    async def body():
+        bot = FakeBot()
+        sent, downloads = [], []
+
+        async def fake_video(chat, path, caption="", **kw):
+            sent.append((chat, caption))
+
+        bot.send_video = fake_video
+        anime_watch.bot_ref = bot
+        OTHER = UID + 7777
+        series_map = {
+            "show1": [{"num": "1", "title": "E1", "url": ""}, {"num": "2", "title": "E2", "url": ""}],
+            "show2": [{"num": "Special", "title": "S", "url": ""}, {"num": "OVA", "title": "O", "url": ""}],
+            "show3": [{"num": str(n), "title": f"E{n}", "url": ""} for n in range(1, 9)],
+        }
+
+        async def fake_series(sid):
+            return {"id": sid, "title": f"Show {sid}", "episodes": list(series_map[sid])}
+
+        async def fake_download(sid, ep, quality="720", title="", progress=None):
+            downloads.append((sid, str(ep), quality))
+            path = tmp_path / f"{sid}-{ep}.mp4"
+            path.write_bytes(b"x" * 16)
+            return path
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        monkeypatch.setattr(anime, "download_episode", fake_download)
+
+        # baseline: no numeric episodes yet -> last=-1, first check sends nothing
+        row = await anime_watch.follow(UID, UID, "show2", "Show show2", "720")
+        assert row["last"] == -1.0
+        assert await anime_watch.check() == 0 and sent == [] and downloads == []
+        assert (await anime_watch.user_tracks(UID))[0]["last"] == 0.0  # baseline established
+        series_map["show2"].append({"num": "1", "title": "E1", "url": ""})
+        assert await anime_watch.check() == 1 and downloads == [("show2", "1", "720")]
+
+        # two followers, same show+quality: one download, one news copy
+        await anime_watch.follow(UID, UID, "show1", "Show show1", "720")
+        await anime_watch.follow(OTHER, OTHER, "show1", "Show show1", "720")
+        series_map["show1"].append({"num": "3", "title": "E3", "url": ""})
+        await anime_watch.set_news(str(CHAT))
+        sent.clear()
+        downloads.clear()
+        assert await anime_watch.check() == 2  # two followers served
+        assert downloads == [("show1", "3", "720")]  # downloaded once
+        chats = sorted(c for c, cap in sent if "Episode 3" in cap)
+        assert chats == sorted([UID, OTHER, CHAT])  # news channel exactly once
+
+        # backlog cap: 8 undelivered episodes arrive 5 + 3 across sweeps, in order
+        rows = await anime_watch.tracks()
+        rows.append({"id": "t3", "uid": UID, "chat": UID, "sid": "show3", "title": "Show show3",
+                     "quality": "720", "last": 0.0, "created": 0, "checked": 0, "error": ""})
+        await anime_watch.save(rows)
+        sent.clear()
+        await anime_watch.check()
+        got = sorted(int(cap.split("Episode ")[1].split(" ")[0])
+                     for c, cap in sent if c == UID and "Show show3" in cap)
+        assert got == [1, 2, 3, 4, 5]
+        track3 = next(r for r in await anime_watch.user_tracks(UID) if r["sid"] == "show3")
+        assert track3["last"] == 5.0
+        sent.clear()
+        await anime_watch.check()
+        got = sorted(int(cap.split("Episode ")[1].split(" ")[0])
+                     for c, cap in sent if c == UID and "Show show3" in cap)
+        assert got == [6, 7, 8]
+
+    run(tmp_path, body)
+
+
+def test_auto_upload_manage_screen_and_quality_change_keeps_progress(tmp_path, monkeypatch):
+    from manhua import anime, anime_watch
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "show9", "title": "Show9", "source": "9anime"}})
+        eps = [{"num": str(n), "title": f"E{n}", "url": ""} for n in (1, 2, 3)]
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Show9", "episodes": list(eps)}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        await anime_watch.follow(UID, UID, "show9", "Show9", "720")
+        rows = await anime_watch.tracks()
+        rows[0]["last"] = 2.0  # pretend E3 already uploaded earlier
+        await anime_watch.save(rows)
+
+        await router.on_button(bot, query("af:akey"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "Auto upload is on" in shown and "E2" in shown
+        datas = bot.buttons(UID)
+        assert any(d.startswith("auf:") for d in datas) and "afc" in datas
+
+        await router.on_button(bot, query("afq:akey:1080"))
+        track = (await anime_watch.user_tracks(UID))[0]
+        assert track["quality"] == "1080" and track["last"] == 2.0  # progress kept
+        assert "1080" in bot.text_sent_to(UID)
+
+        await anime_watch.follow(UID, UID, "show9", "Show9", "480")  # fresh follow resets baseline
+        assert (await anime_watch.user_tracks(UID))[0]["last"] == 3.0
+
+    run(tmp_path, body)
+
+
+def test_animesubs_shows_errors_and_check_now(tmp_path, monkeypatch):
+    from manhua import anime_watch
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await anime_watch.save([{
+            "id": "t1", "uid": UID, "chat": UID, "sid": "x:1", "title": "Err Show",
+            "quality": "720", "last": -1.0, "created": 0, "checked": 0, "error": "boom error",
+        }])
+        await router.on_message(bot, message("/animesubs"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "starting…" in shown and "boom error" in shown
+        assert "afc" in bot.buttons(UID)
+
+        called = []
+
+        async def fake_check(rows=None):
+            called.append(1)
+            return 2
+
+        monkeypatch.setattr(anime_watch, "check", fake_check)
+        await router.on_button(bot, query("afc"))
+        assert called == [1]
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Check done" in shown
+
+    run(tmp_path, body)

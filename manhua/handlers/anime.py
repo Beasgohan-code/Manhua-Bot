@@ -726,6 +726,16 @@ async def anime_scope_set(bot, query, scope):
     return await anime_button(bot, query)
 
 
+async def _episode_page(key: str) -> int:
+    """Page of the episode list the user was last looking at, so Back
+    buttons from pickers/results return to the same page (1 by default)."""
+    try:
+        ref = await db.ref(f"lp:{key}")
+        return max(1, int((ref or {}).get("page") or 1))
+    except Exception:
+        return 1
+
+
 @button("a")
 async def open_series(bot, query, key, page="1"):
     data = await db.ref(key)
@@ -760,13 +770,17 @@ async def open_series(bot, query, key, page="1"):
         return (0, float(num), "") if num.replace(".", "", 1).isdigit() else (1, 0.0, num)
 
     episodes = sorted(unique, key=_sort_key)
+    last_choice = ((await db.settings(query.from_user.id)).get("anime_last") or {})
+    watched_ep = str(last_choice.get("ep") or "") if last_choice.get("key") == key else ""
     if not episodes:
         return await ui.show(bot, query, ui.head(f"🎬 {esc(info['title'])}") + ui.note("No episodes listed."),
                              ui.kb([ui.btn("Back", "anime", "🔙"), ui.btn("Home", "home", "🏠")]))
     pages = -(-len(episodes) // EPS_PER_PAGE)
     place = max(1, min(int(page), pages))
     part = episodes[(place - 1) * EPS_PER_PAGE:place * EPS_PER_PAGE]
-    buttons = [ui.btn(f"E{cut(ep['title'].replace('Episode ', ''), 12)}", f"ae:{key}:{ep['num']}") for ep in part]
+    buttons = [ui.btn(f"E{cut(ep['title'].replace('Episode ', ''), 12)}", f"ae:{key}:{ep['num']}",
+                      color="blue" if watched_ep and str(ep.get("num")) == watched_ep else None)
+               for ep in part]
     source = data.get("source") or "Anime"
     title = info.get("title") or data.get("title") or "Anime"
     if title == data["id"].split(":", 1)[-1] and data.get("title"):
@@ -779,6 +793,8 @@ async def open_series(bot, query, key, page="1"):
     latest = max(episodes, key=_ep_order)
     first = min(episodes, key=_ep_order)
     facts = [("Episodes", f"{len(episodes)}"), ("Latest", f"E{latest['num']}"), ("Source", esc(source))]
+    if watched_ep:
+        facts.insert(2, ("Last watched", f"E{watched_ep}"))
     if info.get("rating"):
         facts.append(("Rating", f"⭐ {info['rating']}"))
     if info.get("year"):
@@ -799,13 +815,18 @@ async def open_series(bot, query, key, page="1"):
     if pages > 1:
         start = (place - 1) * EPS_PER_PAGE + 1
         note += f" Showing {start}–{len(episodes) if place == pages else place * EPS_PER_PAGE} of {len(episodes)}."
+    if pages > 1 and len(part) > 1:
+        note += f" This page: E{part[0]['num']}–E{part[-1]['num']}."
     text += ui.note(note)
     other_key = "a" + digest(f"other:{data['id']}", 10)
-    await db.put_refs({other_key: {"id": data["id"], "title": title}})
+    await db.put_refs({other_key: {"id": data["id"], "title": title}, f"lp:{key}": {"page": place}})
+    page_row = ([ui.btn("⏮ Page 1", f"a:{key}:1"), ui.btn(f"Page {pages} ⏭", f"a:{key}:{pages}")]
+                if pages > 2 else [])
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
     picture = info.get("cover") if info.get("cover", "").startswith("http") else None
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
+        page_row,
         [ui.btn(f"🎬 Latest · E{latest['num']}", f"ae:{key}:{latest['num']}", "▶️", "blue"),
          ui.btn(f"⬇️ Download all ({len(episodes)})", f"aq:{key}", "📥", "green")],
         [ui.btn("🔢 Episode range", f"ar:{key}"),
@@ -816,9 +837,9 @@ async def open_series(bot, query, key, page="1"):
         [ui.btn("Search again", "anime", "🔍"), ui.btn("Home", "home", "🏠")]), picture)
 
 
-def _quality_kb(key: str, ep: str, prefix: str = "ae") -> object:
+def _quality_kb(key: str, ep: str, prefix: str = "ae", page: int = 1) -> object:
     buttons = [ui.btn(label, f"{prefix}:{key}:{ep}:{q}") for q, label in QUALITIES]
-    return ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:1", "🔙")])
+    return ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:{page}", "🔙")])
 
 
 def _quality_choices(heights) -> list[tuple[str, str]]:
@@ -867,7 +888,8 @@ async def pick_quality(bot, query, key, ep, quality=""):
         except Exception:
             ep_duration, ep_size = None, None
         choices = _quality_choices(heights)
-        detected = ", ".join(f"{h}p" for h in heights[:6]) if heights else "couldn't probe this source — full list"
+        detected_qs = [q for q, _label in choices if q != "best"]
+        detected = ", ".join(f"{q}p" for q in detected_qs[:6]) if heights else "couldn't probe this source — full list"
         facts = [
             ("Episode", esc(str(ep))),
             ("Source", esc(data.get("source") or "Anime")),
@@ -879,12 +901,16 @@ async def pick_quality(bot, query, key, ep, quality=""):
             facts.append(("Size", f"💾 ~{_size_text(ep_size)}"))
         facts.append(("Format", "MP4/MKV with thumbnail"))
         text = ui.head(f"⬇️ Download — {esc(cut(data['title'], 70))}") + ui.kv(facts)             + ui.note("Choose a download quality:")
+        next_row = []
+        if str(ep).isdigit():
+            next_row = [ui.btn(f"⏭ Episode {int(ep) + 1}", f"ae:{key}:{int(ep) + 1}")]
         return await ui.show(bot, query, text,
             ui.kb(*ui.rows([ui.btn(label, f"ae:{key}:{ep}:{q}") for q, label in choices], 2),
+                  next_row,
                   [ui.btn("⚙️ Set default quality", f"adq:{key}:{ep}")],
                   [ui.btn("Watch / direct link (VLC/MX Player)", f"ald:{key}:{ep}", "▶️")],
                   [ui.btn("⬇️ Download all episodes", f"aq:{key}", "📥", "green")],
-                  [ui.btn("Back", f"a:{key}:1", "🔙")]))
+                  [ui.btn("Back", f"a:{key}:{await _episode_page(key)}", "🔙")]))
     await _download_one(bot, query, key, str(ep), quality)
 
 
@@ -1065,6 +1091,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
         raise Gone("This anime result is too old. Search again.")
     uid = query.from_user.id
     title = data.get("title") or "Anime"
+    back_page = await _episode_page(key)
     status = await ui.send(bot, uid, ui.head(f"🎬 {esc(cut(title, 80))}") + ui.note(
         f"Preparing episode <b>{esc(str(ep))}</b> ({esc(quality)})…"))
     await ui.typing(bot, uid, "upload_video")
@@ -1099,7 +1126,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
                                   "The episode downloaded fine, but sending it to Telegram failed. "
                                   "Tap <b>Resend</b> to retry the upload — no re-download needed."),
                               ui.kb([ui.btn("📤 Resend", f"aup:{upload_key}", "🔄", "blue")],
-                                    [ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
+                                    [ui.btn("🎬 Episode list", f"a:{key}:{back_page}", "🔙"),
                                      ui.btn("Home", "home", "🏠")]))
             return
         try:
@@ -1121,7 +1148,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             if ep_text.isdigit():
                 rows.append([ui.btn(f"▶️ Next episode {int(ep_text) + 1}",
                                     f"ae:{key}:{int(ep_text) + 1}", "⏭")])
-            rows.append([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")])
+            rows.append([ui.btn("Back", f"a:{key}:{back_page}", "🔙"), ui.btn("Home", "home", "🏠")])
             await ui.edit(bot, status, ui.head("✅ Download complete") + ui.kv([
                 ("Title", esc(cut(title, 70))), ("Episode", esc(str(ep))),
                 ("Quality", esc(QUALITY_LABELS.get(quality, quality))),
@@ -1147,7 +1174,7 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             except Exception:
                 other_data = "anime"
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(message)),
-                          ui.kb([ui.btn("🎬 Episode list", f"a:{key}:1", "🔙"),
+                          ui.kb([ui.btn("🎬 Episode list", f"a:{key}:{back_page}", "🔙"),
                                  ui.btn("🌐 Other sites", other_data, "🔍")],
                                 [ui.btn("🔗 Try direct link", f"ald:{key}:{ep}", "🔗"),
                                  ui.btn("Home", "home", "🏠")]))
@@ -1179,7 +1206,7 @@ async def anime_resend_upload(bot, query, upload_key):
     anime.cleanup(path)
     await ui.toast(query, "Episode sent ✅", True)
     if ref.get("key"):
-        return await open_series(bot, query, ref["key"], "1")
+        return await open_series(bot, query, ref["key"], str(await _episode_page(ref["key"])))
 
 
 @button("aq")
@@ -1191,9 +1218,13 @@ async def pick_batch_quality(bot, query, key):
     total = len((info or {}).get("episodes") or [])
     if not total:
         raise Gone("No episodes found for this anime.")
+    note = "Pick a quality for every episode:"
+    if total > 120:
+        note += (f" This series has <b>{total}</b> episodes — all of them takes a long time. "
+                 "🔢 Episode range (on the episode list) often finishes much faster.")
     await ui.show(bot, query, ui.head(f"📥 Download all — {esc(cut(data['title'], 70))}") + ui.kv([
         ("Episodes", total), ("At once", BATCH_WORKERS),
-    ]) + ui.note("Pick a quality for every episode:"), _quality_kb(key, "all", prefix="aa"))
+    ]) + ui.note(note), _quality_kb(key, "all", prefix="aa", page=await _episode_page(key)))
 
 
 @button("ar")
@@ -1204,6 +1235,19 @@ async def download_range(bot, query, key):
     data = await db.ref(key)
     if not data:
         raise Gone("This anime result is too old. Search again.")
+    info0 = await anime.series(data["id"])
+    eps0 = [e for e in ((info0 or {}).get("episodes") or []) if isinstance(e, dict)]
+
+    def _num0(e):
+        try:
+            return float(str(e.get("num")))
+        except (TypeError, ValueError):
+            return None
+
+    nums0 = [n for n in (_num0(e) for e in eps0) if n is not None]
+    range_text = f"Available: <b>{len(eps0)}</b> episodes"
+    if nums0:
+        range_text += f" (E{min(nums0):g}–E{max(nums0):g})"
 
     async def answer(bot, message):
         picks = parse_picks(message.text or "")
@@ -1226,11 +1270,29 @@ async def download_range(bot, query, key):
             return False
         await db.put_refs({f"rng{key}": {"id": data["id"], "title": data["title"],
                                           "episodes": [str(e["num"]) for e in chosen]}})
-        quality = (await prefs.load(message.from_user.id)).get("anime_quality") or "720"
-        await _download_many(bot, message, key, data, [str(e["num"]) for e in chosen], quality)
+        picked = sorted({float(str(e["num"])) for e in chosen})
+        await ui.send(bot, message.chat.id,
+                      ui.head("🔢 Episode range") + ui.kv([
+                          ("Episodes", len(chosen)),
+                          ("Range", f"E{picked[0]:g}–E{picked[-1]:g}"),
+                      ]) + ui.note("Pick a quality for these episodes:"),
+                      _quality_kb(key, "all", prefix="arg", page=await _episode_page(key)))
+        return True
 
     await ask(bot, query, ui.head("🔢 Episode range") + ui.note(
-        "Send episode numbers or ranges, e.g. <code>1-12, 15</code>:"), answer, f"a:{key}:1")
+        f"{range_text}. Send episode numbers or ranges, e.g. <code>1-12, 15</code>, "
+        "then pick a quality:"), answer, f"a:{key}:{await _episode_page(key)}")
+
+
+@button("arg")
+async def download_range_go(bot, query, key, _ep, quality="720"):
+    """Quality picked for an episode range (the range itself is in the rng ref)."""
+    data = await db.ref(key)
+    ref = await db.ref(f"rng{key}")
+    episodes = [str(e) for e in ((ref or {}).get("episodes") or []) if str(e).strip()]
+    if not data or not episodes:
+        raise Gone("Pick an episode range again — that one has expired.")
+    await _download_many(bot, query, key, data, episodes, quality)
 
 
 async def _download_many(bot, target, key, data, episode_nums: list[str], quality: str) -> None:
@@ -1303,8 +1365,14 @@ async def _download_many(bot, target, key, data, episode_nums: list[str], qualit
             text += ui.note(f"Failed episodes: <b>{esc(shown)}</b>"
                             + ("…" if len(failed_eps) > 15 else "")
                             + " — tap Back and retry them one by one, or try 🔗 direct link.")
-        await ui.edit(bot, status, text,
-                      ui.kb([ui.btn("Back", f"a:{key}:1", "🔙"), ui.btn("Home", "home", "🏠")]))
+        buttons = []
+        if failed_eps:
+            await db.put_refs({f"failed:{key}": {"id": data["id"], "title": title,
+                                                 "episodes": list(failed_eps), "quality": quality}})
+            buttons.append(ui.btn(f"🔁 Retry failed ({len(failed_eps)})", f"arf:{key}", "🔄", "blue"))
+        buttons.append(ui.btn("Back", f"a:{key}:{await _episode_page(key)}", "🔙"))
+        buttons.append(ui.btn("Home", "home", "🏠"))
+        await ui.edit(bot, status, text, ui.kb(buttons))
 
 
 @button("aa")
@@ -1316,7 +1384,20 @@ async def download_all(bot, query, key, _ep, quality="720"):
     episodes = (info or {}).get("episodes") or []
     if not episodes:
         raise Gone("No episodes found for this anime.")
-    await _download_many(bot, query, key, data, [str(e["num"]) for e in episodes], quality)
+    nums = list(dict.fromkeys(str(e.get("num")) for e in episodes
+                               if isinstance(e, dict) and str(e.get("num") or "").strip()))
+    await _download_many(bot, query, key, data, nums, quality)
+
+
+@button("arf")
+async def retry_failed_episodes(bot, query, key):
+    """Re-run only the episodes that failed in the last batch/range download."""
+    ref = await db.ref(f"failed:{key}")
+    episodes = [str(e) for e in ((ref or {}).get("episodes") or []) if str(e).strip()]
+    if not ref or not episodes:
+        raise Gone("Nothing to retry — the failed list has expired. Pick the episodes again.")
+    data = await db.ref(key) or {"id": ref.get("id"), "title": ref.get("title") or "Anime"}
+    await _download_many(bot, query, key, data, episodes, str(ref.get("quality") or "720"))
 
 
 @command("animesubs", "animesubscriptions", about="Anime with auto upload on", section="Following", mode="anime")
@@ -1328,26 +1409,57 @@ async def anime_subs(bot, target, *_):
         return await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
             "Nothing yet. Open an anime and tap <b>Auto upload</b> — I will send every new episode here."),
             ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
-    lines = [(esc(cut(r["title"], 45)),
-              esc(QUALITY_LABELS.get(str(r.get("quality") or "720"), str(r.get("quality") or "720")))
-              + f" · up to E{r.get('last', 0):g}")
-             for r in rows[:25]]
-    buttons = [ui.btn(f"Stop {cut(r['title'], 28)}", f"auf:{r['id']}", "⏹", "red") for r in rows[:12]]
+    def _progress(r):
+        last = r.get("last")
+        if isinstance(last, bool) or not isinstance(last, (int, float)) or float(last) < 0:
+            return "starting…"
+        return f"E{float(last):g}"
+
+    lines = []
+    for r in rows[:25]:
+        meta = (esc(QUALITY_LABELS.get(str(r.get("quality") or "720"), str(r.get("quality") or "720")))
+                + f" · up to {_progress(r)}")
+        if r.get("error"):
+            meta += " · ⚠️ " + esc(cut(str(r["error"]), 60))
+        lines.append((esc(cut(str(r.get("title") or "Anime"), 45)), meta))
+    buttons = [ui.btn(f"Stop {cut(str(r.get('title') or 'Anime'), 28)}", f"auf:{r.get('id')}", "⏹", "red")
+               for r in rows[:25] if r.get("id")]
     await ui.show(bot, target, ui.head("🔔 Auto anime upload") + ui.note(
         f"<b>{len(rows)}</b> anime followed. New episodes download and upload automatically.")
         + ui.table(None, lines),
-        ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
-
+        ui.kb(*ui.rows(buttons, 2),
+              [ui.btn("🔄 Check now", "afc", "🔄"), ui.btn("Search anime", "anime", "🔍", "blue")],
+              [ui.btn("Home", "home", "🏠")]))
 
 @button("af")
 async def auto_upload_quality(bot, query, key):
     data = await db.ref(key)
     if not data:
         raise Gone("This anime result is too old. Search again.")
+    uid = query.from_user.id
+    track = next((r for r in await anime_watch.user_tracks(uid) if r.get("sid") == data["id"]), None)
+    if track:
+        quality = str(track.get("quality") or "720")
+        last = track.get("last")
+        progress = ("starting…" if isinstance(last, bool) or not isinstance(last, (int, float))
+                    or float(last) < 0 else f"E{float(last):g}")
+        facts = [("Anime", esc(cut(data["title"], 70))),
+                 ("Quality", esc(QUALITY_LABELS.get(quality, quality))),
+                 ("Uploaded up to", progress)]
+        if track.get("error"):
+            facts.append(("Last problem", esc(cut(str(track["error"]), 120))))
+        buttons = [ui.btn(label, f"afq:{key}:{q}") for q, label in QUALITIES]
+        stop_row = [ui.btn("⏹ Stop auto upload", f"auf:{track.get('id')}", "⏹", "red")] if track.get("id") else []
+        return await ui.show(bot, query, ui.head("🔔 Auto upload is on") + ui.kv(facts) + ui.note(
+            "Tap a quality to change it (your progress is kept), check for new episodes now, or stop."),
+            ui.kb(*ui.rows(buttons, 2),
+                  [ui.btn("🔄 Check now", "afc", "🔄")],
+                  stop_row,
+                  [ui.btn("Back", f"a:{key}:{await _episode_page(key)}", "🔙")]))
     buttons = [ui.btn(label, f"afq:{key}:{q}") for q, label in QUALITIES]
     await ui.show(bot, query, ui.head(f"🔔 Auto upload — {esc(cut(data['title'], 70))}") + ui.note(
         "Pick the quality. I will check for new episodes and send them here automatically."),
-        ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:1", "🔙")]))
+        ui.kb(*ui.rows(buttons, 2), [ui.btn("Back", f"a:{key}:{await _episode_page(key)}", "🔙")]))
 
 
 @button("afq")
@@ -1356,14 +1468,30 @@ async def auto_upload_follow(bot, query, key, quality="720"):
     if not data:
         raise Gone("This anime result is too old. Search again.")
     uid = query.from_user.id
-    row = await anime_watch.follow(uid, uid, data["id"], data["title"], quality)
-    await ui.toast(query, f"Auto upload on ({quality}p)", True)
+    already = any(r.get("sid") == data["id"] for r in await anime_watch.user_tracks(uid))
+    row = await anime_watch.follow(uid, uid, data["id"], data["title"], quality, keep_last=already)
+    label = QUALITY_LABELS.get(quality, quality)
+    await ui.toast(query, f"Auto upload on ({label})", True)
     await ui.send(bot, uid, ui.head("🔔 Auto upload on") + ui.kv([
         ("Anime", esc(cut(row["title"], 80))),
-        ("Quality", f"{esc(quality)}p"),
+        ("Quality", esc(label)),
         ("Source", esc(data.get("source") or "Anime")),
     ]) + ui.note("New episodes will download and upload here automatically."),
         ui.kb([ui.btn("My anime", "animesubs", "🔔"), ui.btn("Home", "home", "🏠")]))
+
+
+@button("afc")
+async def auto_upload_check_now(bot, query):
+    """Check followed anime for new episodes right now instead of waiting for the sweep."""
+    await ui.toast(query, "Checking for new episodes…")
+    status = await ui.send(bot, query.from_user.id,
+                           ui.note("🔔 Checking followed anime for new episodes…"))
+    sent = await anime_watch.check()
+    if status:
+        await ui.edit(bot, status, ui.note(
+            f"🔔 Check done — <b>{sent}</b> new episode(s) uploaded." if sent
+            else "🔔 Check done — no new episodes yet."))
+    return await anime_subs(bot, query)
 
 
 @button("auf")
