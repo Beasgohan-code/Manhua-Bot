@@ -100,8 +100,8 @@ _links: dict[Any, tuple[str, str]] = {}
 
 async def not_joined(bot, uid: int) -> list[tuple[str, str]]:
     """(name, link) of the channels a user still has to join."""
-    from wzgram.enums import ChatMemberStatus as Status
-    from wzgram.errors import RPCError, UserNotParticipant
+    from cbgram.enums import ChatMemberStatus as Status
+    from cbgram.errors import RPCError, UserNotParticipant
 
     out = []
     for label, chat in config.FSUB:

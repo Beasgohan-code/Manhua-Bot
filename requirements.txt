@@ -1,8 +1,7 @@
-# Telegram client (pyrogram-compatible) and its crypto backend.
+# Telegram client (pyrogram-compatible, Rust transfer core via cbcrypto).
 # Do NOT add kurigram/richgram from PyPI: richgram is vendored in ./richgram
-# because the published package depends on kurigram, which would overwrite wzgram.
-wzgram==3.1.8
-WarpCrypto
+# because the published package depends on kurigram, which would overwrite cbgram.
+cbgram==3.1.10
 
 # Rich messages and the bot's own code.
 Pillow

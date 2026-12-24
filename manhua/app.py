@@ -6,9 +6,9 @@ import functools
 import inspect
 import logging
 
-from wzgram import Client
-from wzgram.enums import ParseMode
-from wzgram.errors import MessageNotModified, RPCError
+from cbgram import Client
+from cbgram.enums import ParseMode
+from cbgram.errors import MessageNotModified, RPCError
 
 import config
 
@@ -20,7 +20,7 @@ log = logging.getLogger("bot")
 def _patched(name: str):
     """A client method that also understands richgram's argument names and survives refused emojis.
 
-    richgram calls the rich text ``rich_message``, wzgram calls it ``rich_text``. When Telegram
+    richgram calls the rich text ``rich_message``, cbgram calls it ``rich_text``. When Telegram
     refuses a message that has premium emojis, it is sent once more with plain ones.
     """
     original = getattr(Client, name)
@@ -53,7 +53,7 @@ def _patched(name: str):
 
 
 class Bot(Client):
-    """wzgram's client, joined to richgram."""
+    """cbgram's client, joined to richgram."""
 
     send_message = _patched("send_message")
     send_rich_message = _patched("send_rich_message")
@@ -80,11 +80,11 @@ class _Louder(logging.Filter):
 def setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
                         datefmt="%H:%M:%S")
-    for name in ("pyrogram", "wzgram", "httpx", "httpcore", "urllib3", "asyncio"):
+    for name in ("pyrogram", "cbgram", "httpx", "httpcore", "urllib3", "asyncio"):
         logging.getLogger(name).setLevel(logging.WARNING)
     # Sites occasionally serve odd encodings; bs4 replacing a character is not an error.
     logging.getLogger("bs4.dammit").setLevel(logging.ERROR)
-    # wzgram drafts still pass the old rich_message arg; harmless noise, not our bug.
+    # cbgram drafts still pass the old rich_message arg; harmless noise, not our bug.
     logging.getLogger("pyrogram.methods.messages.send_rich_message_draft").setLevel(logging.ERROR)
     rich = logging.getLogger("richgram")
     rich.setLevel(logging.DEBUG)
@@ -114,7 +114,7 @@ def make() -> Bot:
         workers=32,
         parse_mode=ParseMode.HTML,
         sleep_threshold=60,
-        max_concurrent_transmissions=4,
+        max_concurrent_transmissions=8,  # parallel file-transfer budget (cbgram core)
         skip_updates=False,
     )
 

@@ -13,8 +13,8 @@ import sys
 import time
 from pathlib import Path
 
-from wzgram.errors import RPCError
-from wzgram.types import (
+from cbgram.errors import RPCError
+from cbgram.types import (
     BotCommand,
     BotCommandScopeAllPrivateChats,
     BotCommandScopeChat,

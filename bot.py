@@ -7,9 +7,9 @@ import logging
 import sys
 import time
 
-from wzgram import idle
-from wzgram.enums import ChatType
-from wzgram.errors import FloodWait, RPCError
+from cbgram import idle
+from cbgram.enums import ChatType
+from cbgram.errors import FloodWait, RPCError
 
 import config
 from manhua import anime_sites, anime_watch, app, db, engine, files, jobs, memguard, ownerlog, router, ui, watch
@@ -67,7 +67,7 @@ def wire(bot) -> None:
 
 async def amain(bot) -> None:
     """bot.run(coro) only runs the coroutine and does no client operations,
-    so the client has to be started here (wzgram's documented pattern).
+    so the client has to be started here (cbgram's documented pattern).
     The database opens at the same time as the Telegram connection."""
     opening = asyncio.ensure_future(db.open())
     try:

@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from wzgram.enums import ButtonStyle, ChatMemberStatus, ChatType
-from wzgram.errors import RPCError
-from wzgram.types import (
+from cbgram.enums import ButtonStyle, ChatMemberStatus, ChatType
+from cbgram.errors import RPCError
+from cbgram.types import (
     ChatAdministratorRights,
     KeyboardButton,
     KeyboardButtonRequestChat,

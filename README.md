@@ -4,7 +4,7 @@ A Telegram manga/manhwa/manhua bot. It searches **385 sites at once**,
 downloads chapters as PDF/CBZ or a Telegraph reading page,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
-Built with wzgram (Pyrogram-compatible) and a vendored copy of richgram for Telegram's new
+Built with cbgram (Pyrogram-compatible) and a vendored copy of richgram for Telegram's new
 rich messages, tables, expandable quotes and premium-emoji buttons.
 
 ## Features
