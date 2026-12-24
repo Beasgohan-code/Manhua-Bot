@@ -5111,6 +5111,9 @@ def test_image_installs_every_advertised_engine():
     assert "linux_amd64" not in docker                 # the old lux pattern matched nothing
     assert r'linux-x64[^"]*\.zip' not in docker       # the old N_m3u8DL-RE pattern matched nothing
     assert "WARN" in docker and "engine MISSING" in docker  # failures stay loud
+    # the downloader binary is vendored in-repo and preferred at build time
+    assert (root / "binary" / "N_m3u8DL-RE").stat().st_size > 1_000_000
+    assert "COPY binary/" in docker and "vendored-bin/N_m3u8DL-RE" in docker
 
 
 def test_text_watermark_stamps_pages(tmp_path):
