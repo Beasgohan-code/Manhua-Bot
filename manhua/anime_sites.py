@@ -460,22 +460,34 @@ def _ah_series(url: str) -> dict[str, Any] | None:
     node = soup.select_one("h1, .infoname")
     title = _clean(node.get_text()) if node else url.split("=")[-1]
     episodes, seen = [], set()
-    for a in soup.select("a[onclick*='gatea']"):
-        m = re.search(r"gatea\(\s*[\"']([a-f0-9]+)[\"']", a.get("onclick") or "")
-        if not m:
-            continue
-        hash_ = m.group(1)
-        if hash_ in seen:
-            continue
+
+    def _add(hash_: str, num: str) -> None:
+        if not hash_ or hash_ in seen:
+            return
         seen.add(hash_)
-        num_node = a.select_one(".watch2")
-        label = _clean(a.get_text())
-        num = _clean(num_node.get_text()) if num_node else ""
+        # url carries the series page: gate.php asks for it as Referer
+        episodes.append({"num": num, "title": f"Episode {num}", "url": url, "hash": hash_})
+
+    def _num_of(a, fallback: int) -> str:
+        node = a.select_one(".watch2")
+        num = _clean(node.get_text()) if node else ""
         if not num:
-            m2 = re.search(r"(\d+(?:\.\d+)?)", label)
-            num = m2.group(1) if m2 else str(len(episodes) + 1)
-        episodes.append({"num": num, "title": f"Episode {num}",
-                         "url": "https://animeheaven.me/gate.php", "hash": hash_})
+            m2 = re.search(r"(\d+(?:\.\d+)?)", _clean(a.get_text()))
+            num = m2.group(1) if m2 else str(fallback)
+        return num
+
+    # Episode links call JS gatea('KEY') — layouts vary: onclick or
+    # javascript: href, quoted or bare token, hex or mixed-case keys.
+    for a in soup.select("a[onclick*='gatea'], a[href*='gatea']"):
+        blob = f"{a.get('onclick') or ''} {a.get('href') or ''}"
+        m = re.search(r"gatea\(\s*['\"]?([A-Za-z0-9_\-]{4,})['\"]?", blob)
+        if m:
+            _add(m.group(1), _num_of(a, len(episodes) + 1))
+    if not episodes:  # fallback: plain gate.php links carrying the key
+        for a in soup.select("a[href*='gate.php']"):
+            m = re.search(r"[?&](?:key|k|hash)=([A-Za-z0-9_\-]+)", a.get("href") or "")
+            if m:
+                _add(m.group(1), _num_of(a, len(episodes) + 1))
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         # Newer AnimeHeaven layouts hide episode hashes behind JS; return no episodes so the
@@ -489,18 +501,40 @@ def _ah_series(url: str) -> dict[str, Any] | None:
     return info
 
 
+def _ah_fetch_gate(hash_: str, referer: str) -> str:
+    """GET gate.php with the episode key; returns the HTML, following one
+    meta-refresh / JS redirect (gate pages sometimes bounce through a
+    second page before showing the player)."""
+    session = requests.Session()
+    session.headers.update(BASE_HEADERS)
+    session.cookies.set("key", hash_, domain="animeheaven.me", path="/")
+    headers = {"Referer": referer, "Cookie": f"key={hash_}"}
+    try:
+        r = session.get("https://animeheaven.me/gate.php", timeout=15, headers=headers)
+    except Exception:
+        return ""
+    html = r.text or ""
+    if "<video" not in html and ".mp4" not in html and ".m3u8" not in html:
+        m = (re.search(r'http-equiv="refresh"[^>]*content="[^"]*url=([^"\s]+)', html, re.I)
+             or re.search(r'location(?:\.href)?\s*=\s*["\']([^"\']+)', html))
+        if m:
+            try:
+                r2 = session.get(urljoin("https://animeheaven.me/gate.php", m.group(1)), timeout=15, headers=headers)
+                if r2.text:
+                    html = r2.text
+            except Exception:
+                pass
+    return html
+
+
 def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
     if not hash_:
         return [ep_url]
-    session = requests.Session()
-    session.headers.update(BASE_HEADERS)
-    session.cookies.set("key", hash_, domain="animeheaven.me")
-    try:
-        r = session.get("https://animeheaven.me/gate.php", timeout=15,
-                        headers={"Referer": "https://animeheaven.me/"})
-    except Exception:
+    referer = ep_url if (ep_url or "").startswith("http") else "https://animeheaven.me/"
+    html = _ah_fetch_gate(hash_, referer)
+    if not html:
         return []
-    found = _streams_from_html(r.text, "https://animeheaven.me/")
+    found = _streams_from_html(html, "https://animeheaven.me/gate.php")
     return found or ["https://animeheaven.me/gate.php"]
 
 

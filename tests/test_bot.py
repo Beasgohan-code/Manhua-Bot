@@ -5256,3 +5256,93 @@ def test_autodel_also_covers_manga_deliveries(tmp_path, monkeypatch):
         assert bot.deleted == [(UID, [777])]
 
     run(tmp_path, body)
+
+
+def test_animeheaven_gate_parsing_and_sources(monkeypatch):
+    from types import SimpleNamespace
+
+    from manhua import anime_sites
+
+    series_html = """
+    <html><body><h1>Beerus Saga</h1>
+    <a onclick="gatea('a1b2c3d4')"><span class="watch2">1</span></a>
+    <a onclick="gatea(9f8e7d6c)"><span class="watch2">2</span></a>
+    <a href="javascript:gatea('AbC_123-xy')"><span class="watch2">3</span></a>
+    <a onclick="gatea('a1b2c3d4')"><span class="watch2">1</span></a>
+    </body></html>"""
+    fallback_html = """
+    <h1>Other Show</h1>
+    <a href="https://animeheaven.me/gate.php?key=deadbeef01"><span class="watch2">7</span></a>
+    <a href="/gate.php?k=cafe0123">Episode 8</a>"""
+
+    def fake_get_factory(html):
+        return lambda url, base="", timeout=15, **kw: SimpleNamespace(status_code=200, text=html)
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get_factory(series_html))
+    info = anime_sites._ah_series("https://animeheaven.me/anime.php?id=5")
+    assert info["title"] == "Beerus Saga"
+    assert [e["num"] for e in info["episodes"]] == ["1", "2", "3"]  # duplicate hash dropped
+    assert [e["hash"] for e in info["episodes"]] == ["a1b2c3d4", "9f8e7d6c", "AbC_123-xy"]
+    assert all(e["url"] == "https://animeheaven.me/anime.php?id=5" for e in info["episodes"])
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get_factory(fallback_html))
+    info2 = anime_sites._ah_series("https://animeheaven.me/anime.php?id=6")
+    assert [e["num"] for e in info2["episodes"]] == ["7", "8"]  # gate.php?key= fallback pass
+
+    instances = []
+
+    class FakeCookies:
+        def __init__(self):
+            self.sets = []
+
+        def set(self, name, value, domain=None, path=None):
+            self.sets.append((name, value, domain, path))
+
+    class FakeSession:
+        def __init__(self):
+            self.headers = {}
+            self.cookies = FakeCookies()
+            self.gets = []
+            instances.append(self)
+
+        def get(self, url, timeout=None, headers=None):
+            self.gets.append((url, headers))
+            return SimpleNamespace(text='<video src="https://cdn.example/ep1.mp4"></video>')
+
+    monkeypatch.setattr(anime_sites.requests, "Session", FakeSession)
+    got = anime_sites._ah_sources("https://animeheaven.me/anime.php?id=5", "a1b2c3d4")
+    assert got == ["https://cdn.example/ep1.mp4"]
+    inst = instances[0]
+    assert inst.cookies.sets == [("key", "a1b2c3d4", "animeheaven.me", "/")]
+    url, headers = inst.gets[0]
+    assert url == "https://animeheaven.me/gate.php"
+    assert headers["Cookie"] == "key=a1b2c3d4"
+    assert headers["Referer"] == "https://animeheaven.me/anime.php?id=5"
+
+
+def test_episode_listing_sorted_deduped_with_range(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+
+    async def body():
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"}})
+        eps = [{"num": str(n), "title": f"Episode {n}", "url": "u"}
+               for n in ([10, 2, 1, 2] + list(range(3, 42)))]
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Show", "cover": "", "episodes": eps}
+
+        monkeypatch.setattr(anime_mod, "series", fake_series)
+        bot = FakeBot()
+        await router.on_button(bot, query("a:akey:1"))
+        datas = [b.callback_data for e in bot.edits + bot.sent for m in [e[-1]] if m
+                 for row in m.inline_keyboard for b in row if b.callback_data]
+        ep_datas = [d for d in datas if d.startswith("ae:akey:")]
+        assert ep_datas[:3] == ["ae:akey:1", "ae:akey:2", "ae:akey:3"]  # numeric order, not provider order
+        assert ep_datas.count("ae:akey:2") == 1  # duplicate removed
+        assert len(ep_datas) == 38  # 36 grid buttons + Latest + First (41 unique episodes)
+        shown = "\n".join(str(e[2]) for e in bot.edits + bot.sent)
+        assert "Showing 1–36 of 41" in shown
+        assert "Episodes" in shown and "41" in shown
+
+    run(tmp_path, body)

@@ -747,6 +747,19 @@ async def open_series(bot, query, key, page="1"):
             key = new_key
             info = other["info"]
             episodes = info.get("episodes") or []
+    seen_nums: set[str] = set()
+    unique = []
+    for ep in episodes:  # providers repeat and mis-order numbers; the list should not
+        marker = str(ep.get("num"))
+        if marker not in seen_nums:
+            seen_nums.add(marker)
+            unique.append(ep)
+
+    def _sort_key(ep):
+        num = str(ep.get("num") or "")
+        return (0, float(num), "") if num.replace(".", "", 1).isdigit() else (1, 0.0, num)
+
+    episodes = sorted(unique, key=_sort_key)
     if not episodes:
         return await ui.show(bot, query, ui.head(f"🎬 {esc(info['title'])}") + ui.note("No episodes listed."),
                              ui.kb([ui.btn("Back", "anime", "🔙"), ui.btn("Home", "home", "🏠")]))
@@ -782,7 +795,11 @@ async def open_series(bot, query, key, page="1"):
     text = ui.head(f"🎬 {esc(cut(title, 90))}") + ui.kv(facts)
     if info.get("description"):
         text += ui.details("📝 Synopsis", f"<p>{esc(cut(str(info['description']), 1400))}</p>", opened=False)
-    text += ui.note("Tap an episode to pick quality & download, or use the buttons below.")
+    note = "Tap an episode to pick quality & download, or use the buttons below."
+    if pages > 1:
+        start = (place - 1) * EPS_PER_PAGE + 1
+        note += f" Showing {start}–{len(episodes) if place == pages else place * EPS_PER_PAGE} of {len(episodes)}."
+    text += ui.note(note)
     other_key = "a" + digest(f"other:{data['id']}", 10)
     await db.put_refs({other_key: {"id": data["id"], "title": title}})
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
