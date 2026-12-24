@@ -76,6 +76,9 @@ header{position:sticky;top:10px;z-index:30;display:flex;align-items:center;gap:1
   background:linear-gradient(135deg,rgba(255,255,255,.13),rgba(255,255,255,.05));
   backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);
   border:1px solid var(--stroke);box-shadow:0 14px 44px rgba(2,2,12,.5),inset 0 1px 0 rgba(255,255,255,.16)}
+.searchbar:focus-within{border-color:rgba(165,180,252,.6);box-shadow:0 14px 44px rgba(2,2,12,.5),0 0 0 3px rgba(129,140,248,.18),inset 0 1px 0 rgba(255,255,255,.16)}
+.poster-card::after{content:'';position:absolute;inset:0;background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.13) 48%,transparent 62%);transform:translateX(-120%);transition:transform .7s ease;pointer-events:none;z-index:2}
+.poster-card:hover::after{transform:translateX(120%)}
 .searchbar svg{width:19px;height:19px;flex:0 0 auto;color:var(--ink-faint)}
 .searchbar input{flex:1;background:none;border:0;outline:none;color:var(--ink);font-size:16px;font-family:inherit;min-width:0;padding:9px 0}
 .searchbar input::placeholder{color:var(--ink-faint)}
@@ -159,7 +162,10 @@ select.glass-input{appearance:none;-webkit-appearance:none}
 .media-row .tt{font-weight:600;font-size:15px}
 .media-row .ss{color:var(--ink-dim);font-size:12.5px;margin-top:2px}
 .progress{height:7px;border-radius:99px;background:rgba(255,255,255,.1);margin-top:10px;overflow:hidden;border:1px solid var(--stroke-soft)}
-.progress>i{display:block;height:100%;background:var(--accent);border-radius:99px;transition:width .5s ease}
+.progress>i{display:block;height:100%;border-radius:99px;transition:width .5s ease;background:var(--accent);
+  background-image:linear-gradient(45deg,rgba(255,255,255,.22) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.22) 50%,rgba(255,255,255,.22) 75%,transparent 75%);
+  background-size:14px 14px;animation:barber 1s linear infinite}
+@keyframes barber{from{background-position:0 0}to{background-position:20px 0}}
 
 /* episode chips */
 .ep-grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
@@ -246,6 +252,20 @@ section.on{display:block}
 #ptr.on{transform:translate(-50%,0)}
 #ptr i{width:19px;height:19px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#c7d2fe;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+.empty{text-align:center;padding:28px 18px;color:var(--ink-dim);font-size:13.5px;line-height:1.6}
+.empty .big{display:block;font-size:36px;margin-bottom:10px}
+.chap-row.done{opacity:.55}
+.ep-chip.got{background:rgba(52,211,153,.18);border-color:rgba(52,211,153,.45);color:#6ee7b7}
+.qual-row{display:flex;flex-wrap:wrap;gap:7px;margin-top:6px}
+.qual-chip{padding:8px 14px;border-radius:999px;font-size:12.5px;font-weight:600;color:var(--ink-dim);background:rgba(255,255,255,.07);border:1px solid var(--stroke-soft);cursor:pointer;transition:all .15s ease}
+.qual-chip.on{background:var(--accent);color:#fff;border-color:transparent;box-shadow:0 6px 18px rgba(139,92,246,.4)}
+#toTop{position:fixed;right:16px;bottom:calc(var(--nav-h) + 26px);z-index:45;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font-size:19px;color:var(--ink);
+  background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(255,255,255,.07));backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);
+  border:1px solid var(--stroke);box-shadow:0 14px 36px rgba(2,2,12,.55);opacity:0;transform:translateY(12px);pointer-events:none;transition:all .3s cubic-bezier(.2,.8,.25,1)}
+#toTop.on{opacity:1;transform:none;pointer-events:auto}
+.chip .dot{animation:dotpulse 2.2s ease-in-out infinite}
+@keyframes dotpulse{0%,100%{transform:scale(1)}50%{transform:scale(1.45)}}
+:focus-visible{outline:2px solid rgba(165,180,252,.8);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -361,7 +381,7 @@ section.on{display:block}
     <div class="set-row"><span class="lbl">Update channel</span>
       <select id="s-news" class="glass-input"></select></div>
   </div>
-  <button class="btn btn-primary" type="button" style="width:100%;margin-top:16px" onclick="saveSettings()">Save settings</button>
+  <button class="btn btn-primary" type="button" style="width:100%;margin-top:16px" onclick="saveSettings(event)">Save settings</button>
 </section>
 
 <section id="view-admin">
@@ -389,6 +409,8 @@ section.on{display:block}
   <div class="logbox" id="logbox" style="margin-top:10px"></div>
 </section>
 </div>
+
+<button id="toTop" type="button" aria-label="Back to top" onclick="scrollTopSmooth()">↑</button>
 
 <div id="ptr"><i></i></div>
 

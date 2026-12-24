@@ -5,8 +5,13 @@ import mojs from '@mojs/core';
 
 const BURST_COLORS = ['#a855f7', '#22d3ee', '#f59e0b', '#ffffff', '#818cf8'];
 
+/** Respect the OS reduced-motion setting: motion helpers become instant. */
+const REDUCED =
+  typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 /** Fade + rise a set of list items with a stagger (search results, rows). */
 export function staggerIn(targets: string): void {
+  if (REDUCED) return;
   try {
     anime({
       targets,
@@ -61,6 +66,10 @@ export function pulse(el: HTMLElement | null): () => void {
 
 /** Count an element's number up to `value` (health dashboard tiles). */
 export function countUp(el: HTMLElement, value: number): void {
+  if (REDUCED) {
+    el.textContent = String(value);
+    return;
+  }
   const state = { v: 0 };
   try {
     anime({
@@ -186,6 +195,7 @@ export function movePill(pill: HTMLElement, btn: HTMLElement | null, animate = t
 
 /** Directional entrance for a view section (slides with the nav order). */
 export function viewIn(section: HTMLElement, dir: number): void {
+  if (REDUCED) return;
   try {
     anime({
       targets: section,
@@ -208,6 +218,7 @@ const revealObservers = new Map<string, IntersectionObserver>();
 
 /** Reveal long-list items as they scroll into view (one observer per list). */
 export function revealIn(itemSel: string, key: string): void {
+  if (REDUCED) return;
   const items = Array.from(document.querySelectorAll<HTMLElement>(itemSel));
   if (!items.length) return;
   revealObservers.get(key)?.disconnect();
@@ -248,4 +259,24 @@ export function revealIn(itemSel: string, key: string): void {
   );
   revealObservers.set(key, io);
   items.forEach((n) => io.observe(n));
+}
+
+/** Subtle 3D tilt that follows the pointer over cards (hover devices only). */
+export function tiltCards(sel: string): void {
+  if (REDUCED) return;
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  document.querySelectorAll<HTMLElement>(sel).forEach((card) => {
+    if (card.dataset.tilt) return;
+    card.dataset.tilt = '1';
+    card.addEventListener('pointermove', (e: PointerEvent) => {
+      const r = card.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width - 0.5;
+      const py = (e.clientY - r.top) / r.height - 0.5;
+      card.style.transform =
+        `perspective(700px) rotateX(${(-py * 7).toFixed(2)}deg) rotateY(${(px * 9).toFixed(2)}deg) translateY(-4px)`;
+    });
+    card.addEventListener('pointerleave', () => {
+      card.style.transform = '';
+    });
+  });
 }

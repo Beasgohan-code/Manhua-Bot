@@ -247,6 +247,7 @@ function showView(v: string): void {
   if (pill && btn) {
     fx.movePill(pill, btn, pillInit);
     pillInit = true;
+    fx.pop(btn);
   }
   if (v === 'library') void loadFollows();
   if (v === 'channels') void loadChannels();
@@ -292,6 +293,7 @@ async function doSearch(): Promise<void> {
       : 'Nothing found — try fewer words or the English title.';
     el('results').innerHTML = data.items.map((m) => posterHTML(m, `openManga('${jsStr(m.ref)}')`)).join('');
     fx.staggerIn('#results .poster-card');
+    fx.tiltCards('#results .poster-card');
     if (data.items.length) pushRecent('m', q);
   } catch (e) {
     if (seq === mSeq) {
@@ -330,7 +332,7 @@ async function openManga(ref: string): Promise<void> {
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(true)">All</button>` +
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(false)">None</button></div>` +
       `<div class="chap-list">${m.chapters
-        .map((c) => `<label class="chap-row"><input type="checkbox" class="ch" value="${esc(c.key)}" data-num="${c.number == null ? '' : c.number}"><span>${esc(c.label)}</span></label>`)
+        .map((c) => `<label class="chap-row${DL_DONE.has(`${m.ref}:${c.key}`) ? ' done' : ''}"><input type="checkbox" class="ch" value="${esc(c.key)}" data-num="${c.number == null ? '' : c.number}"><span>${esc(c.label)}${DL_DONE.has(`${m.ref}:${c.key}`) ? ' ✓' : ''}</span></label>`)
         .join('')}` +
       (m.total_chapters > m.chapters.length
         ? `<p class="hint" style="padding:8px 4px">Showing first ${m.chapters.length} of ${m.total_chapters} — a typed range covers the rest.</p>`
@@ -410,8 +412,48 @@ function burstTarget(ev?: MouseEvent): HTMLElement | null {
   return t instanceof HTMLElement ? t : null;
 }
 
+/** Disable a button with a busy label while its request runs; returns a restore fn. */
+function setBusy(btn: HTMLElement | null, text: string): () => void {
+  if (!btn) return () => undefined;
+  const orig = btn.innerHTML;
+  btn.setAttribute('disabled', '');
+  btn.innerHTML = text;
+  return () => {
+    btn.removeAttribute('disabled');
+    btn.innerHTML = orig;
+  };
+}
+
+/* chapters/episodes already queued this session — shown dimmed with a ✓ */
+const DL_DONE = new Set<string>();
+const EP_DONE = new Set<string>();
+
+function markRowDone(key: string): void {
+  const input = document.querySelector<HTMLInputElement>(`.ch[value="${CSS.escape(key)}"]`);
+  const label = input?.closest('.chap-row');
+  if (!label) return;
+  label.classList.add('done');
+  const span = label.querySelector('span');
+  if (span && span.textContent && !span.textContent.includes('✓')) span.textContent += ' ✓';
+}
+
+function markCheckedDone(): void {
+  all<HTMLInputElement>('.ch:checked').forEach((c) => markRowDone(c.value));
+}
+
+/* anime quality picker state (chips replace the old <select>) */
+let A_QUALITY = storeGet('mh-aq') || '720';
+
+function setAQuality(q: string, ev?: MouseEvent): void {
+  A_QUALITY = q;
+  storeSet('mh-aq', q);
+  all<HTMLElement>('.qual-chip').forEach((c) => c.classList.toggle('on', c.dataset.q === q));
+  fx.pop(burstTarget(ev));
+}
+
 async function downloadSelected(ev?: MouseEvent): Promise<void> {
   if (!CURRENT) return;
+  const cur = CURRENT;
   const rangeEl = document.getElementById('range');
   const range = rangeEl instanceof HTMLInputElement ? rangeEl.value.trim() : '';
   const keys = all<HTMLInputElement>('.ch:checked').map((c) => c.value);
@@ -419,28 +461,41 @@ async function downloadSelected(ev?: MouseEvent): Promise<void> {
     toast('Tick chapters or type a range');
     return;
   }
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Queuing…');
   try {
-    const body = range ? { ref: CURRENT.ref, range } : { ref: CURRENT.ref, keys };
+    const body = range ? { ref: cur.ref, range } : { ref: cur.ref, keys };
     const data = await api<{ chapters?: number }>('/api/download', { method: 'POST', body });
-    const btn = burstTarget(ev);
+    keys.forEach((k) => DL_DONE.add(`${cur.ref}:${k}`));
+    markCheckedDone();
     fx.pop(btn);
     fx.burstFrom(btn, ev, true);
     toast(`📥 ${data.chapters || 'Selected'} chapter(s) queued — files arrive in your DM here`);
   } catch (e) {
     unlockHint(e);
+  } finally {
+    stopBusy();
   }
 }
 
 async function downloadLatest(ev?: MouseEvent): Promise<void> {
   if (!CURRENT) return;
+  const cur = CURRENT;
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Queuing…');
   try {
-    await api('/api/download', { method: 'POST', body: { ref: CURRENT.ref, latest: true } });
-    const btn = burstTarget(ev);
+    await api('/api/download', { method: 'POST', body: { ref: cur.ref, latest: true } });
+    if (cur.latest_key) {
+      DL_DONE.add(`${cur.ref}:${cur.latest_key}`);
+      markRowDone(cur.latest_key);
+    }
     fx.pop(btn);
     fx.burstFrom(btn, ev, true);
     toast('📥 Latest chapter queued — it arrives in your DM here');
   } catch (e) {
     unlockHint(e);
+  } finally {
+    stopBusy();
   }
 }
 
@@ -457,24 +512,29 @@ async function followManga(ev?: MouseEvent): Promise<void> {
     }
     start = v;
   }
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Following…');
   try {
     const chatValue = el<HTMLSelectElement>('followChat').value;
     const data = await api<{ exists?: boolean; queued?: number }>('/api/follow', {
       method: 'POST',
       body: { ref: CURRENT.ref, chat_id: chatValue ? Number(chatValue) : null, start },
     });
-    const btn = burstTarget(ev);
     fx.pop(btn);
     fx.burstFrom(btn, ev);
     toast(data.exists ? 'Already following' : `🔔 Following${data.queued ? ` — ${data.queued} chapter(s) on the way` : ''}`);
     void loadFollows();
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  } finally {
+    stopBusy();
   }
 }
 
 /* ------------------------------------------------------------------ library */
 async function loadFollows(): Promise<void> {
+  const box = el('follows');
+  if (!box.children.length) box.innerHTML = '<div class="skel" style="aspect-ratio:auto;height:74px"></div>'.repeat(3);
   try {
     const data = await api<{ items: FollowRow[] }>('/api/follows');
     FOLLOW_ITEMS = data.items;
@@ -526,7 +586,7 @@ function renderFollows(): void {
             `<button class="btn btn-danger btn-sm" type="button" onclick="followAct(${r.id},'delete')">🗑 Stop</button></div></div>`,
         )
         .join('')
-    : `<p class="hint">${FOLLOW_ITEMS.length ? 'Nothing matches the filter.' : 'Nothing followed yet — search a manga and press Follow.'}</p>`;
+    : `<div class="empty"><span class="big">📚</span>${FOLLOW_ITEMS.length ? 'Nothing matches the filter.' : 'Nothing followed yet — search a manga and press Follow.'}</div>`;
   fx.revealIn('#follows .row-card', 'follows');
   renderLibStats();
 }
@@ -548,6 +608,8 @@ async function followAct(id: number, action: string, ev?: MouseEvent): Promise<v
 
 /* ------------------------------------------------------------------ channels */
 async function loadChannels(): Promise<void> {
+  const box = el('channels');
+  if (!box.children.length) box.innerHTML = '<div class="skel" style="aspect-ratio:auto;height:74px"></div>'.repeat(2);
   try {
     const data = await api<{ items: ChannelRow[] }>('/api/channels');
     CHANNELS = data.items;
@@ -560,7 +622,7 @@ async function loadChannels(): Promise<void> {
               `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="unlinkChannel(${c.chat_id})">Remove</button></div></div>`,
           )
           .join('')
-      : '<p class="hint">No channels linked yet.</p>';
+      : '<div class="empty"><span class="big">📢</span>No channels linked yet — add one below.</div>';
     fillChannelSelects();
     fx.revealIn('#channels .row-card', 'channels');
     renderLibStats();
@@ -611,6 +673,8 @@ async function unlinkChannel(chatId: number): Promise<void> {
 
 /* ------------------------------------------------------------------ queue */
 async function loadQueue(): Promise<void> {
+  const box = el('queueList');
+  if (!box.children.length) box.innerHTML = '<div class="skel" style="aspect-ratio:auto;height:74px"></div>'.repeat(3);
   try {
     const data = await api<{ tasks: import('./api').QueueTask[]; auto: number }>('/api/queue');
     el('queueList').innerHTML = data.tasks.length
@@ -625,7 +689,7 @@ async function loadQueue(): Promise<void> {
             );
           })
           .join('')
-      : `<p class="hint">Nothing waiting.${data.auto ? ` (${data.auto} automatic posts queued)` : ''}</p>`;
+      : `<div class="empty"><span class="big">🎉</span>Nothing waiting.${data.auto ? ` (${data.auto} automatic posts queued)` : ''}</div>`;
   } catch {
     /* silent */
   }
@@ -691,7 +755,7 @@ async function loadSettings(): Promise<void> {
   }
 }
 
-async function saveSettings(): Promise<void> {
+async function saveSettings(ev?: MouseEvent): Promise<void> {
   const dump = el<HTMLSelectElement>('s-dump').value;
   const news = el<HTMLSelectElement>('s-news').value;
   const values: Record<string, unknown> = {
@@ -706,11 +770,16 @@ async function saveSettings(): Promise<void> {
     dump: dump ? Number(dump) : null,
     news: news ? Number(news) : null,
   };
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Saving…');
   try {
     await api('/api/settings', { method: 'POST', body: { values } });
+    fx.pop(btn);
     toast('✅ Settings saved');
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  } finally {
+    stopBusy();
   }
 }
 
@@ -740,7 +809,7 @@ async function doAnimeSearch(): Promise<void> {
       .map(
         (r) =>
           `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
-          (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">` : '') +
+          (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.style.display='none'">` : '') +
           `<div style="min-width:0"><div class="tt">${esc(r.title)}</div><div class="ss">${esc(r.source || r.sid.split(':')[0])}</div></div></div>`,
       )
       .join('');
@@ -770,12 +839,12 @@ async function openSeries(sid: string): Promise<void> {
       `<div style="min-width:0"><div class="sheet-title">${esc(s.title)}</div>` +
       `<div class="hint">${s.total} episodes</div>` +
       `<label class="hint" style="display:block;margin-top:10px">Quality</label>` +
-      `<select id="aQuality" class="glass-input"><option value="best">Best</option><option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option></select></div></div>` +
+      `<div class="qual-row">${[['best', 'Best'], ['1080', '1080p'], ['720', '720p'], ['480', '480p']].map(([v, l]) => `<button type="button" class="qual-chip${A_QUALITY === v ? ' on' : ''}" data-q="${v}" onclick="setAQuality('${v}',event)">${l}</button>`).join('')}</div></div></div>` +
       `<div class="row" style="margin-top:6px"><button class="btn btn-glass" type="button" onclick="followAnime('${jsStr(sid)}',event)">🔔 Auto-upload new episodes</button></div>` +
       `<div class="row" style="margin-top:9px"><input id="aRange" class="glass-input" style="margin:0" placeholder="Episodes e.g. 1-12, 15"><button class="btn btn-primary narrow" type="button" onclick="downloadAnimeRange(event)">📥 Range</button></div>` +
       `<p class="hint" style="margin-top:10px">Tap an episode to download it — the file arrives in your DM.</p>` +
       `<div class="ep-grid">${s.episodes
-        .map((e) => `<button type="button" class="ep-chip" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}</button>`)
+        .map((e) => `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}</button>`)
         .join('')}</div></div>`;
     fx.revealIn('#animeDetail .ep-chip', 'eps');
     window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
@@ -785,16 +854,21 @@ async function openSeries(sid: string): Promise<void> {
 }
 
 async function downloadEp(sid: string, ep: string, ev?: MouseEvent): Promise<void> {
-  const q = document.getElementById('aQuality');
-  const quality = q instanceof HTMLSelectElement ? q.value : '720';
   const title = curSeries && curSeries.sid === sid ? curSeries.title : sid;
   const btn = burstTarget(ev);
+  const key = `${sid}:${ep}`;
+  EP_DONE.add(key);
+  btn?.classList.add('got');
+  if (btn && btn.textContent && !btn.textContent.includes('✓')) btn.textContent += ' ✓';
   fx.pop(btn);
   fx.burstFrom(btn, ev);
   toast(`📥 Downloading episode ${ep}… it will arrive in your DM`);
   try {
-    await api('/api/anime/download', { method: 'POST', body: { sid, ep, quality, title } });
+    await api('/api/anime/download', { method: 'POST', body: { sid, ep, quality: A_QUALITY, title } });
   } catch (e) {
+    EP_DONE.delete(key);
+    btn?.classList.remove('got');
+    if (btn && btn.textContent) btn.textContent = btn.textContent.replace(' ✓', '');
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
   }
 }
@@ -806,36 +880,40 @@ async function downloadAnimeRange(ev?: MouseEvent): Promise<void> {
     toast('Type an episode range, e.g. 1-12');
     return;
   }
-  const q = document.getElementById('aQuality');
-  const quality = q instanceof HTMLSelectElement ? q.value : '720';
+  const quality = A_QUALITY;
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Queuing…');
   toast(`📥 Downloading episodes ${range}… they arrive in your DM`);
   try {
     const d = await api<{ episodes?: number }>('/api/anime/download-range', {
       method: 'POST',
       body: { sid: curSeries.sid, range, quality, title: curSeries.title },
     });
-    const btn = burstTarget(ev);
     fx.pop(btn);
     fx.burstFrom(btn, ev, true);
     toast(`🎬 ${d.episodes || '?'} episode(s) queued`);
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  } finally {
+    stopBusy();
   }
 }
 
 async function followAnime(sid: string, ev?: MouseEvent): Promise<void> {
   const title = curSeries && curSeries.sid === sid ? curSeries.title : '';
-  const q = document.getElementById('aQuality');
-  const quality = q instanceof HTMLSelectElement ? q.value : '720';
+  const quality = A_QUALITY;
+  const btn = burstTarget(ev);
+  const stopBusy = setBusy(btn, '⏳ Following…');
   try {
     await api('/api/anime/sub', { method: 'POST', body: { sid, title, quality } });
-    const btn = burstTarget(ev);
     fx.pop(btn);
     fx.burstFrom(btn, ev);
     toast('🔔 New episodes will be sent here automatically');
     void loadAnimeSubs();
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  } finally {
+    stopBusy();
   }
 }
 
@@ -851,7 +929,7 @@ async function loadAnimeSubs(): Promise<void> {
               `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="unsubAnime('${jsStr(r.id)}')">🗑 Stop auto-upload</button></div></div>`,
           )
           .join('')
-      : '<p class="hint">No anime auto-uploads yet.</p>';
+      : '<div class="empty"><span class="big">🎬</span>No anime auto-uploads yet — open a series and tap Auto-upload.</div>';
     fx.revealIn('#animeSubs .row-card', 'asubs');
   } catch {
     /* silent */
@@ -1120,6 +1198,27 @@ document.addEventListener(
   { passive: true },
 );
 
+/* '/' focuses the active search box (desktop browsers) */
+document.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
+  e.preventDefault();
+  (VIEW === 'anime' ? el<HTMLInputElement>('aq') : el<HTMLInputElement>('q')).focus();
+});
+
+/* back-to-top button */
+function scrollTopSmooth(): void {
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+window.addEventListener(
+  'scroll',
+  () => {
+    document.getElementById('toTop')?.classList.toggle('on', window.scrollY > 620);
+  },
+  { passive: true },
+);
+
 // Inline onclick attributes call these globals.
 Object.assign(window, {
   showView,
@@ -1153,6 +1252,8 @@ Object.assign(window, {
   clearSearch,
   useRecent,
   clearRecent,
+  scrollTopSmooth,
+  setAQuality,
 });
 
 try {

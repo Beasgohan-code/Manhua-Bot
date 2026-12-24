@@ -6854,5 +6854,5 @@ def test_webapp_animation_layer_markers():
     library stats, pull-to-refresh spinner, skeleton lines)."""
     from manhua.webapp_page import PAGE
 
-    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear"):
+    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{"):
         assert marker in PAGE
