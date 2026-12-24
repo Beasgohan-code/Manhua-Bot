@@ -17,6 +17,7 @@ import {
   type LogEntry,
   type MangaDetail,
   type Me,
+  type QueueData,
   type SearchItem,
   type SettingsData,
   type SiteRow,
@@ -45,7 +46,7 @@ const esc = (value: unknown): string => String(value ?? '').replace(/[&<>"']/g, 
 const jsStr = (value: unknown): string => esc(value).replace(/'/g, "\\'");
 
 let ME: Me | null = null;
-let VIEW = 'search';
+let VIEW = 'home';
 let LOG_ON = true;
 let LOG_SEQ = 0;
 let CURRENT: MangaDetail | null = null;
@@ -90,16 +91,35 @@ function renderRecents(kind: 'm' | 'a'): void {
   const box = document.getElementById(kind === 'm' ? 'recentM' : 'recentA');
   if (!box) return;
   const list = recentList(kind);
-  box.innerHTML = list.length
-    ? `<span class="hint" style="font-size:12px">Recent</span>` +
+  if (list.length) {
+    box.innerHTML =
+      `<span class="hint" style="font-size:12px">Recent</span>` +
       list.map((q, i) => `<button type="button" class="rchip" onclick="useRecent('${kind}',${i})">🕘 ${esc(q)}</button>`).join('') +
-      `<button type="button" class="rchip" onclick="clearRecent('${kind}')">Clear</button>`
-    : '';
+      `<button type="button" class="rchip" onclick="clearRecent('${kind}')">Clear</button>`;
+  } else {
+    const presets =
+      kind === 'm' ? ['Solo Leveling', 'One Piece', 'Omniscient Reader'] : ['Frieren', 'Jujutsu Kaisen', 'One Piece'];
+    box.innerHTML =
+      `<span class="hint" style="font-size:12px">Try</span>` +
+      presets.map((q) => `<button type="button" class="rchip" onclick="usePreset('${kind}','${jsStr(q)}')">✨ ${esc(q)}</button>`).join('');
+  }
 }
 
 function useRecent(kind: 'm' | 'a', i: number): void {
   const q = recentList(kind)[i];
   if (!q) return;
+  if (kind === 'm') {
+    el<HTMLInputElement>('q').value = q;
+    syncClearBtns();
+    void doSearch();
+  } else {
+    el<HTMLInputElement>('aq').value = q;
+    syncClearBtns();
+    void doAnimeSearch();
+  }
+}
+
+function usePreset(kind: 'm' | 'a', q: string): void {
   if (kind === 'm') {
     el<HTMLInputElement>('q').value = q;
     syncClearBtns();
@@ -120,6 +140,7 @@ function clearSearch(kind: 'm' | 'a'): void {
   if (kind === 'm') {
     el<HTMLInputElement>('q').value = '';
     el('results').innerHTML = '';
+    el('siteChips').innerHTML = '';
     el('detail').innerHTML = '';
     el('searchHint').textContent = '';
     el<HTMLInputElement>('q').focus();
@@ -177,13 +198,14 @@ function enterApp(me: Me): void {
   renderRecents('m');
   renderRecents('a');
   syncClearBtns();
+  renderMeCard();
   const placePill = (animate: boolean): void => {
     const pill = document.getElementById('navPill');
     const btn = document.querySelector<HTMLButtonElement>(`nav button[data-view="${VIEW}"]`);
     if (pill && btn) fx.movePill(pill, btn, animate);
   };
   const saved = storeGet('mh-view') || '';
-  if (saved && saved !== 'search' && VIEW_ORDER.includes(saved) && !(saved === 'admin' && el('navAdmin').classList.contains('hidden'))) {
+  if (saved && saved !== 'home' && VIEW_ORDER.includes(saved) && !(saved === 'admin' && el('navAdmin').classList.contains('hidden'))) {
     showView(saved);
   } else {
     window.requestAnimationFrame(() => placePill(false));
@@ -226,7 +248,7 @@ async function loginKey(): Promise<void> {
   }
 }
 
-const VIEW_ORDER = ['search', 'anime', 'library', 'channels', 'queue', 'settings', 'admin'];
+const VIEW_ORDER = ['home', 'search', 'anime', 'library', 'channels', 'queue', 'settings', 'admin'];
 let pillInit = false;
 
 function showView(v: string): void {
@@ -249,6 +271,7 @@ function showView(v: string): void {
     pillInit = true;
     fx.pop(btn);
   }
+  if (v === 'home') void loadHome();
   if (v === 'library') void loadFollows();
   if (v === 'channels') void loadChannels();
   if (v === 'queue') void loadQueue();
@@ -268,8 +291,34 @@ function posterHTML(m: SearchItem, onclick: string): string {
     ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
-  return `<div class="poster-card" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
+  return `<div class="poster-card" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
     `<div class="poster-meta"><div class="poster-title">${esc(m.title)}</div><div class="poster-sub">${esc(sub)}</div></div></div>`;
+}
+
+let siteFilter = 'all';
+
+function renderSiteChips(items: SearchItem[]): void {
+  const box = document.getElementById('siteChips');
+  if (!box) return;
+  siteFilter = 'all';
+  const counts = new Map<string, number>();
+  items.forEach((m) => [...new Set([...m.sites, m.site])].forEach((s2) => counts.set(s2, (counts.get(s2) || 0) + 1)));
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  box.innerHTML =
+    top.length > 1
+      ? `<button type="button" class="rchip on" data-site-chip="all" onclick="filterSite('all',event)">All sites</button>` +
+        top.map(([s2, n]) => `<button type="button" class="rchip" data-site-chip="${esc(s2)}" onclick="filterSite('${jsStr(s2)}',event)">${esc(s2)} · ${n}</button>`).join('')
+      : '';
+}
+
+function filterSite(site: string, ev?: MouseEvent): void {
+  siteFilter = site;
+  all<HTMLElement>('#siteChips .rchip').forEach((c) => c.classList.toggle('on', c.dataset.siteChip === site));
+  fx.pop(burstTarget(ev));
+  all<HTMLElement>('#results .poster-card').forEach((card) => {
+    const sites = (card.dataset.sites || card.dataset.site || '').split(',');
+    card.style.display = site === 'all' || sites.includes(site) ? '' : 'none';
+  });
 }
 
 let mSeq = 0;
@@ -285,6 +334,7 @@ async function doSearch(): Promise<void> {
   el('detail').innerHTML = '';
   el('searchHint').textContent = 'Searching all sites…';
   el('results').innerHTML = '<div class="skel"></div>'.repeat(9);
+  el('siteChips').innerHTML = '';
   try {
     const data = await api<{ items: SearchItem[] }>(`/api/search?q=${encodeURIComponent(q)}`);
     if (seq !== mSeq) return;
@@ -294,6 +344,7 @@ async function doSearch(): Promise<void> {
     el('results').innerHTML = data.items.map((m) => posterHTML(m, `openManga('${jsStr(m.ref)}')`)).join('');
     fx.staggerIn('#results .poster-card');
     fx.tiltCards('#results .poster-card');
+    renderSiteChips(data.items);
     if (data.items.length) pushRecent('m', q);
   } catch (e) {
     if (seq === mSeq) {
@@ -331,6 +382,8 @@ async function openManga(ref: string): Promise<void> {
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="selectRange()">Select</button>` +
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(true)">All</button>` +
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(false)">None</button></div>` +
+      `<input id="chapFilter" class="glass-input" placeholder="Filter chapters by number or title…">` +
+      `<div class="row" style="margin-bottom:2px"><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('first')">First 10</button><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('last')">Last 10</button></div>` +
       `<div class="chap-list">${m.chapters
         .map((c) => `<label class="chap-row${DL_DONE.has(`${m.ref}:${c.key}`) ? ' done' : ''}"><input type="checkbox" class="ch" value="${esc(c.key)}" data-num="${c.number == null ? '' : c.number}"><span>${esc(c.label)}${DL_DONE.has(`${m.ref}:${c.key}`) ? ' ✓' : ''}</span></label>`)
         .join('')}` +
@@ -343,20 +396,47 @@ async function openManga(ref: string): Promise<void> {
       `<select id="followStart" class="glass-input" style="margin:0"><option value="new">Only new chapters</option><option value="all">From chapter 1</option><option value="num">From a number…</option></select></div>` +
       `<input id="followFrom" class="glass-input hidden" type="number" placeholder="Start number (for “From a number”)">` +
       `<button class="btn btn-glass" type="button" style="width:100%;margin-top:4px" onclick="followManga(event)">${m.followed ? '🔔 Following in DM — tap to re-follow / post' : '🔔 Follow this manga'}</button>` +
+      `<label class="hint" style="display:block;margin-top:12px">Send downloads to</label>` +
+      `<select id="dlChat" class="glass-input"></select>` +
       `<div class="action-bar">` +
       (m.latest_key ? `<button class="btn btn-glass" type="button" onclick="downloadLatest(event)">📥 Latest<br><span style="font-size:11px;opacity:.75">${esc(m.latest_label)}</span></button>` : '') +
       `<button class="btn btn-primary" type="button" id="dlBtn" onclick="downloadSelected(event)">📥 Download to DM</button></div></div>`;
     el<HTMLSelectElement>('followStart').onchange = () =>
       el('followFrom').classList.toggle('hidden', el<HTMLSelectElement>('followStart').value !== 'num');
+    el<HTMLInputElement>('chapFilter').addEventListener('input', filterChaps);
     el<HTMLSelectElement>('followChat').innerHTML =
       '<option value="">My DM</option>' +
       CHANNELS.map((c) => `<option value="${c.chat_id}">📢 ${esc(c.title)}</option>`).join('');
+    el<HTMLSelectElement>('dlChat').innerHTML = el<HTMLSelectElement>('followChat').innerHTML;
     fx.revealIn('#detail .chap-row', 'chaps');
     fx.pop(document.querySelector<HTMLElement>('#detail .sheet-cover'));
     window.setTimeout(() => el('detail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   } catch (e) {
     el('detail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to open')}</p></div>`;
   }
+}
+
+function filterChaps(): void {
+  const q = el<HTMLInputElement>('chapFilter').value.trim().toLowerCase();
+  all<HTMLElement>('#detail .chap-row').forEach((r) => {
+    const input = r.querySelector<HTMLInputElement>('input.ch');
+    const num = input?.dataset.num || '';
+    r.style.display = !q || r.textContent.toLowerCase().includes(q) || num.includes(q) ? '' : 'none';
+  });
+}
+
+function filterEps(): void {
+  const q = el<HTMLInputElement>('epFilter').value.trim().toLowerCase();
+  all<HTMLElement>('#animeDetail .ep-chip').forEach((c) => {
+    c.style.display = !q || c.textContent.trim().toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+
+function setRangePreset(which: string): void {
+  if (!CURRENT) return;
+  const total = CURRENT.total_chapters || CURRENT.chapters.length;
+  el<HTMLInputElement>('range').value = which === 'first' ? '1-10' : `${Math.max(1, total - 9)}-`;
+  selectRange();
 }
 
 function updateDlCount(): void {
@@ -464,13 +544,16 @@ async function downloadSelected(ev?: MouseEvent): Promise<void> {
   const btn = burstTarget(ev);
   const stopBusy = setBusy(btn, '⏳ Queuing…');
   try {
-    const body = range ? { ref: cur.ref, range } : { ref: cur.ref, keys };
+    const dlChat = document.getElementById('dlChat');
+    const chatVal = dlChat instanceof HTMLSelectElement ? dlChat.value : '';
+    const body: Record<string, unknown> = range ? { ref: cur.ref, range } : { ref: cur.ref, keys };
+    if (chatVal) body.chat_id = Number(chatVal);
     const data = await api<{ chapters?: number }>('/api/download', { method: 'POST', body });
     keys.forEach((k) => DL_DONE.add(`${cur.ref}:${k}`));
     markCheckedDone();
     fx.pop(btn);
     fx.burstFrom(btn, ev, true);
-    toast(`📥 ${data.chapters || 'Selected'} chapter(s) queued — files arrive in your DM here`);
+    toast(`📥 ${data.chapters || 'Selected'} chapter(s) queued — files arrive in ${chatVal ? 'the channel' : 'your DM here'}`);
   } catch (e) {
     unlockHint(e);
   } finally {
@@ -483,15 +566,19 @@ async function downloadLatest(ev?: MouseEvent): Promise<void> {
   const cur = CURRENT;
   const btn = burstTarget(ev);
   const stopBusy = setBusy(btn, '⏳ Queuing…');
+  const dlChat = document.getElementById('dlChat');
+  const chatVal = dlChat instanceof HTMLSelectElement ? dlChat.value : '';
+  const dlBody: Record<string, unknown> = { ref: cur.ref, latest: true };
+  if (chatVal) dlBody.chat_id = Number(chatVal);
   try {
-    await api('/api/download', { method: 'POST', body: { ref: cur.ref, latest: true } });
+    await api('/api/download', { method: 'POST', body: dlBody });
     if (cur.latest_key) {
       DL_DONE.add(`${cur.ref}:${cur.latest_key}`);
       markRowDone(cur.latest_key);
     }
     fx.pop(btn);
     fx.burstFrom(btn, ev, true);
-    toast('📥 Latest chapter queued — it arrives in your DM here');
+    toast(`📥 Latest chapter queued — it arrives in ${chatVal ? 'the channel' : 'your DM here'}`);
   } catch (e) {
     unlockHint(e);
   } finally {
@@ -529,6 +616,66 @@ async function followManga(ev?: MouseEvent): Promise<void> {
   } finally {
     stopBusy();
   }
+}
+
+/* ------------------------------------------------------------------ home */
+let lastQueue: QueueData = { tasks: [], auto: 0 };
+const homePrev: Record<string, number> = {};
+
+async function loadHome(): Promise<void> {
+  await Promise.allSettled([loadFollows(), loadChannels(), loadQueue()]);
+  renderHome();
+}
+
+function renderHome(): void {
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  el('homeGreet').textContent = ME ? `${greet}, ${ME.name || 'there'}` : greet;
+  const stats: Array<[string, number, string]> = [
+    ['following', FOLLOW_ITEMS.length, 'Following'],
+    ['paused', FOLLOW_ITEMS.filter((r) => r.paused).length, 'Paused'],
+    ['queue', lastQueue.tasks.length, 'In queue'],
+    ['channels', CHANNELS.length, 'Channels'],
+  ];
+  const box = el('homeStats');
+  box.innerHTML = stats
+    .map(([k, v, label]) => `<div class="mini-stat"><div class="v" data-home="${k}">${v}</div><div class="k">${label}</div></div>`)
+    .join('');
+  stats.forEach(([k, v]) => {
+    if (homePrev[k] !== v) {
+      const n = box.querySelector<HTMLElement>(`[data-home="${k}"]`);
+      if (n) fx.countUp(n, v);
+      homePrev[k] = v;
+    }
+  });
+  const updates = [...FOLLOW_ITEMS]
+    .filter((r) => r.latest != null)
+    .sort((a, b) => (b.latest ?? 0) - (a.latest ?? 0))
+    .slice(0, 6);
+  el('homeUpdates').innerHTML = updates.length
+    ? updates
+        .map(
+          (r) =>
+            `<div class="media-row" onclick="showView('library')"><div class="poster-fallback" style="width:48px;height:66px;border-radius:10px;font-size:20px;flex:0 0 auto">${esc((r.title || '?').trim().charAt(0).toUpperCase() || '?')}</div>` +
+            `<div style="min-width:0"><div class="tt">${esc(r.title)}</div><div class="ss">${esc(r.site)} · latest Ch ${r.latest}${r.paused ? ' · ⏸ paused' : ''}</div></div></div>`,
+        )
+        .join('')
+    : '<div class="empty"><span class="big">📚</span>Follow a manga and its newest chapters will show up here.</div>';
+  fx.revealIn('#homeUpdates .media-row', 'home-updates');
+  const tasks = lastQueue.tasks.slice(0, 3);
+  el('homeQueue').innerHTML = tasks.length
+    ? tasks
+        .map((t) => {
+          const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
+          return (
+            `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}</div>` +
+            (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
+            `</div>`
+          );
+        })
+        .join('')
+    : '<div class="empty"><span class="big">🎉</span>Nothing downloading right now.</div>';
 }
 
 /* ------------------------------------------------------------------ library */
@@ -569,7 +716,12 @@ function renderLibStats(): void {
 function renderFollows(): void {
   const filterEl = document.getElementById('followFilter');
   const f = filterEl instanceof HTMLInputElement ? filterEl.value.toLowerCase() : '';
-  const items = FOLLOW_ITEMS.filter((r) => !f || r.title.toLowerCase().includes(f));
+  const sortEl = document.getElementById('followSort');
+  const sort = sortEl instanceof HTMLSelectElement ? sortEl.value : 'recent';
+  const sorted = [...FOLLOW_ITEMS];
+  if (sort === 'az') sorted.sort((a, b) => a.title.localeCompare(b.title));
+  if (sort === 'latest') sorted.sort((a, b) => (b.latest ?? -1) - (a.latest ?? -1));
+  const items = sorted.filter((r) => !f || r.title.toLowerCase().includes(f));
   el('follows').innerHTML = items.length
     ? items
         .map(
@@ -677,6 +829,7 @@ async function loadQueue(): Promise<void> {
   if (!box.children.length) box.innerHTML = '<div class="skel" style="aspect-ratio:auto;height:74px"></div>'.repeat(3);
   try {
     const data = await api<{ tasks: import('./api').QueueTask[]; auto: number }>('/api/queue');
+    lastQueue = data;
     el('queueList').innerHTML = data.tasks.length
       ? data.tasks
           .map((t) => {
@@ -843,10 +996,12 @@ async function openSeries(sid: string): Promise<void> {
       `<div class="row" style="margin-top:6px"><button class="btn btn-glass" type="button" onclick="followAnime('${jsStr(sid)}',event)">🔔 Auto-upload new episodes</button></div>` +
       `<div class="row" style="margin-top:9px"><input id="aRange" class="glass-input" style="margin:0" placeholder="Episodes e.g. 1-12, 15"><button class="btn btn-primary narrow" type="button" onclick="downloadAnimeRange(event)">📥 Range</button></div>` +
       `<p class="hint" style="margin-top:10px">Tap an episode to download it — the file arrives in your DM.</p>` +
+      `<input id="epFilter" class="glass-input" placeholder="Jump to episode…">` +
       `<div class="ep-grid">${s.episodes
         .map((e) => `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}</button>`)
         .join('')}</div></div>`;
     fx.revealIn('#animeDetail .ep-chip', 'eps');
+    el<HTMLInputElement>('epFilter').addEventListener('input', filterEps);
     window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   } catch (e) {
     el('animeDetail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to load')}</p></div>`;
@@ -1106,6 +1261,46 @@ async function pollLogs(): Promise<void> {
   }
 }
 
+function filterSiteRows(): void {
+  const q = el<HTMLInputElement>('siteFilter').value.trim().toLowerCase();
+  all<HTMLElement>('#sitesManga tr, #sitesAnime tr').forEach((r) => {
+    r.style.display = !q || r.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+
+async function copyLogs(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(el('logbox').innerText);
+    toast('📋 Logs copied');
+  } catch {
+    toast('⚠️ Clipboard unavailable here');
+  }
+}
+
+function renderMeCard(): void {
+  const box = document.getElementById('meCard');
+  if (!box || !ME) return;
+  const role = ME.role === 'owner' ? 'Owner' : ME.role === 'admin' ? 'Admin' : ME.premium ? 'Premium' : 'Free';
+  const initial = esc((ME.name || '?').trim().charAt(0).toUpperCase() || '?');
+  box.innerHTML =
+    `<div class="me-av">${initial}</div><div style="min-width:0"><div style="font-weight:700;font-size:16px">${esc(ME.name || 'there')}</div>` +
+    `<div class="hint">${role} · ${ME.mode === 'anime' ? 'Anime mode' : 'Manga mode'}${ME.premium ? ' · ⚡ Premium' : ''}</div></div>`;
+}
+
+function applyAccent(name: string): void {
+  const valid = ['violet', 'cyan', 'rose', 'amber', 'emerald'];
+  const a = valid.includes(name) ? name : 'violet';
+  if (a === 'violet') delete document.documentElement.dataset.accent;
+  else document.documentElement.dataset.accent = a;
+  all<HTMLElement>('#accentRow .rchip').forEach((c) => c.classList.toggle('on', c.dataset.accentBtn === a));
+}
+
+function setAccent(name: string, ev?: MouseEvent): void {
+  storeSet('mh-accent', name);
+  applyAccent(name);
+  fx.pop(burstTarget(ev));
+}
+
 /* ------------------------------------------------------------------ wiring */
 let tick = 0;
 window.setInterval(() => {
@@ -1115,13 +1310,16 @@ window.setInterval(() => {
     if (tick % 4 === 0) void loadHealth();
   }
   if (VIEW === 'queue') void loadQueue();
+  if (VIEW === 'home' && tick % 3 === 0) void loadHome();
 }, 2500);
 
 el<HTMLSelectElement>('logLevel').addEventListener('change', resetLogs);
 el<HTMLInputElement>('logText').addEventListener('input', resetLogs);
 el<HTMLInputElement>('followFilter').addEventListener('input', renderFollows);
+el<HTMLSelectElement>('followSort').addEventListener('change', renderFollows);
 el<HTMLInputElement>('q').addEventListener('input', syncClearBtns);
 el<HTMLInputElement>('aq').addEventListener('input', syncClearBtns);
+el<HTMLInputElement>('siteFilter').addEventListener('input', filterSiteRows);
 
 let mTimer = 0;
 let aTimer = 0;
@@ -1198,6 +1396,16 @@ document.addEventListener(
   { passive: true },
 );
 
+/* accent theme from the last visit */
+applyAccent(storeGet('mh-accent') || 'violet');
+
+/* Esc closes an open detail sheet */
+document.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return;
+  if (el('detail').innerHTML) el('detail').innerHTML = '';
+  if (el('animeDetail').innerHTML) el('animeDetail').innerHTML = '';
+});
+
 /* '/' focuses the active search box (desktop browsers) */
 document.addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1254,6 +1462,11 @@ Object.assign(window, {
   clearRecent,
   scrollTopSmooth,
   setAQuality,
+  filterSite,
+  setRangePreset,
+  copyLogs,
+  setAccent,
+  usePreset,
 });
 
 try {

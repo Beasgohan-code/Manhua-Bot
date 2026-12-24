@@ -18,6 +18,8 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b1e">
+<meta name="description" content="Manhua Bot web app — search manga & anime, follow new chapters, download to your DM, and manage everything from one place.">
 <title>Manhua Bot · Web App</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
@@ -266,6 +268,21 @@ section.on{display:block}
 .chip .dot{animation:dotpulse 2.2s ease-in-out infinite}
 @keyframes dotpulse{0%,100%{transform:scale(1)}50%{transform:scale(1.45)}}
 :focus-visible{outline:2px solid rgba(165,180,252,.8);outline-offset:2px}
+[data-accent="cyan"]{--accent:linear-gradient(135deg,#0891b2,#22d3ee 48%,#818cf8);--accent-solid:#22d3ee}
+[data-accent="rose"]{--accent:linear-gradient(135deg,#e11d48,#f472b6 48%,#fb923c);--accent-solid:#fb7185}
+[data-accent="amber"]{--accent:linear-gradient(135deg,#d97706,#f59e0b 48%,#facc15);--accent-solid:#fbbf24}
+[data-accent="emerald"]{--accent:linear-gradient(135deg,#059669,#34d399 48%,#22d3ee);--accent-solid:#34d399}
+[data-accent="cyan"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#164e63 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#312e81 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#701a75 0%,transparent 55%),#070812}
+[data-accent="rose"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#881337 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#701a75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#7c2d12 0%,transparent 55%),#0a060e}
+[data-accent="amber"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#78350f 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#701a75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#164e63 0%,transparent 55%),#0a0805}
+[data-accent="emerald"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#064e3b 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#155e75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#312e81 0%,transparent 55%),#050a0a}
+.rchip.on{background:var(--accent);color:#fff;border-color:transparent}
+.qa-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0 4px}
+.qa-tile{padding:14px 6px;border-radius:16px;background:var(--glass);border:1px solid var(--stroke-soft);display:flex;flex-direction:column;align-items:center;gap:7px;font-size:10.5px;font-weight:600;color:var(--ink-dim);cursor:pointer;transition:transform .15s ease}
+.qa-tile:active{transform:scale(.94)}
+.qa-tile svg{width:22px;height:22px;color:#c7d2fe}
+.me-card{display:flex;align-items:center;gap:14px;padding:16px;margin-bottom:14px}
+.me-av{width:52px;height:52px;border-radius:50%;background:var(--accent);display:grid;place-items:center;font-family:'Sora';font-size:21px;font-weight:800;color:#fff;flex:0 0 auto;box-shadow:0 8px 22px rgba(139,92,246,.45)}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -291,7 +308,8 @@ section.on{display:block}
 <div id="app" class="hidden">
 <nav>
   <div id="navPill"></div>
-  <button data-view="search" class="on" onclick="showView('search')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>Search</button>
+  <button data-view="home" class="on" onclick="showView('home')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Home</button>
+  <button data-view="search" onclick="showView('search')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>Search</button>
   <button data-view="anime" onclick="showView('anime')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8z"/></svg>Anime</button>
   <button data-view="library" onclick="showView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Library</button>
   <button data-view="channels" onclick="showView('channels')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>Channels</button>
@@ -300,7 +318,25 @@ section.on{display:block}
   <button data-view="admin" id="navAdmin" class="hidden" onclick="showView('admin')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20a8 8 0 1 1 8-8"/><path d="M12 12l5-5"/><path d="M8.5 16.4a5 5 0 0 1 7 0"/></svg>Admin</button>
 </nav>
 
-<section id="view-search" class="on">
+<section id="view-home" class="on">
+  <div class="hero">
+    <div class="hint" id="homeGreet">Welcome</div>
+    <h1>Your command<br><span class="grad">center.</span></h1>
+  </div>
+  <div class="mini-stats" id="homeStats"></div>
+  <div class="qa-grid">
+    <div class="qa-tile" onclick="showView('search')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>Search</div>
+    <div class="qa-tile" onclick="showView('anime')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8z"/></svg>Anime</div>
+    <div class="qa-tile" onclick="showView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Library</div>
+    <div class="qa-tile" onclick="showView('queue')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="3"/></svg>Queue</div>
+  </div>
+  <h2>Latest updates</h2>
+  <div class="list" id="homeUpdates"></div>
+  <h2>In the queue now</h2>
+  <div class="list" id="homeQueue"></div>
+</section>
+
+<section id="view-search">
   <div class="hero">
     <h1>What are you<br><span class="grad">reading next?</span></h1>
     <div class="hint">Search across every manga site at once — covers, chapters and instant downloads to your DM.</div>
@@ -312,6 +348,7 @@ section.on{display:block}
     </div>
     <div class="hint" id="searchHint" style="margin-top:9px"></div>
     <div class="recents" id="recentM"></div>
+    <div class="recents" id="siteChips"></div>
   </div>
   <div class="poster-grid" id="results"></div>
   <div id="detail"></div>
@@ -341,6 +378,7 @@ section.on{display:block}
   <div class="hint">New chapters land in your DM (or channel) the moment they drop.</div>
   <div class="mini-stats" id="libStats"></div>
   <input id="followFilter" class="glass-input" placeholder="Filter followed manga…">
+  <select id="followSort" class="glass-input" style="margin-top:0"><option value="recent">Sort: recently added</option><option value="az">Sort: A to Z</option><option value="latest">Sort: latest chapter</option></select>
   <div class="list" id="follows"></div>
 </section>
 
@@ -363,6 +401,7 @@ section.on{display:block}
 
 <section id="view-settings">
   <h2>Settings</h2>
+  <div class="glass me-card" id="meCard"></div>
   <div class="glass" style="padding:6px 18px">
     <div class="set-row"><span class="lbl">File format</span>
       <select id="s-format" class="glass-input"><option value="pdf">PDF</option><option value="cbz">CBZ</option><option value="both">PDF + CBZ</option><option value="telegraph">Telegraph</option></select></div>
@@ -376,6 +415,13 @@ section.on{display:block}
     <div class="set-row"><span class="lbl">🔞 18+ sources</span><label class="switch"><input type="checkbox" id="s-adult"><span class="track"></span></label></div>
     <div class="set-row"><span class="lbl">🔔 New-chapter alerts</span><label class="switch"><input type="checkbox" id="s-watch"><span class="track"></span></label></div>
     <div class="set-row"><span class="lbl">💧 Watermark</span><label class="switch"><input type="checkbox" id="s-mark"><span class="track"></span></label></div>
+    <div class="set-row"><span class="lbl">Accent theme</span><div class="recents" id="accentRow" style="margin:0">
+      <button type="button" class="rchip on" data-accent-btn="violet" onclick="setAccent('violet',event)">🟣 Violet</button>
+      <button type="button" class="rchip" data-accent-btn="cyan" onclick="setAccent('cyan',event)">🔵 Cyan</button>
+      <button type="button" class="rchip" data-accent-btn="rose" onclick="setAccent('rose',event)">🔴 Rose</button>
+      <button type="button" class="rchip" data-accent-btn="amber" onclick="setAccent('amber',event)">🟠 Amber</button>
+      <button type="button" class="rchip" data-accent-btn="emerald" onclick="setAccent('emerald',event)">🟢 Emerald</button>
+    </div></div>
     <div class="set-row"><span class="lbl">Dump channel</span>
       <select id="s-dump" class="glass-input"></select></div>
     <div class="set-row"><span class="lbl">Update channel</span>
@@ -394,6 +440,7 @@ section.on{display:block}
     <button class="btn btn-glass btn-sm" type="button" onclick="resetAllSites()">♻️ Reset bad sites</button>
     <button class="btn btn-danger btn-sm hidden" type="button" id="btnRestart" onclick="restartBot()">♻️ Restart bot</button>
   </div>
+  <input id="siteFilter" class="glass-input" placeholder="Filter sites by name…">
   <h2>Site health · manga</h2>
   <div class="glass" style="padding:8px 14px"><table><thead><tr><th>Site</th><th>State</th><th>Fails</th><th></th></tr></thead><tbody id="sitesManga"></tbody></table></div>
   <p class="hint" id="sitesHintM" style="margin-top:8px"></p>
@@ -404,6 +451,7 @@ section.on{display:block}
   <div class="row">
     <select id="logLevel" class="glass-input" style="margin:0"><option value="">All levels</option><option value="INFO">INFO +</option><option value="WARNING">WARNING +</option><option value="ERROR">ERROR only</option></select>
     <input id="logText" class="glass-input" placeholder="Filter text…" style="margin:0">
+    <button class="btn btn-glass btn-sm narrow" type="button" title="Copy logs" onclick="copyLogs()">⧉</button>
     <button class="btn btn-glass btn-sm narrow" type="button" id="logToggle" onclick="toggleLogs()">⏸</button>
   </div>
   <div class="logbox" id="logbox" style="margin-top:10px"></div>

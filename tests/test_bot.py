@@ -6854,5 +6854,53 @@ def test_webapp_animation_layer_markers():
     library stats, pull-to-refresh spinner, skeleton lines)."""
     from manhua.webapp_page import PAGE
 
-    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{"):
+    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{", "view-home", "homeStats", "homeUpdates", "siteChips", "followSort", "siteFilter", "meCard", "accentRow", 'data-accent="cyan"', "theme-color"):
         assert marker in PAGE
+
+
+def test_webapp_download_to_channel(tmp_path, monkeypatch):
+    """Downloads can target a linked channel; unlinked chats are refused."""
+    from types import SimpleNamespace
+
+    from manhua import db as dbmod
+    from manhua import jobs as jobsmod
+
+    manga, _chapters = fake_site(monkeypatch)
+    many = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in range(5, 0, -1)]
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, many
+
+    monkeypatch.setattr(engine, "details", fake_details)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/search?q=solo%20leveling", token)
+        ref = data["items"][0]["ref"]
+
+        async def fake_channels(uid):
+            return [{"chat_id": -100123}]
+
+        seen = {}
+
+        async def fake_add(uid, chat, manga_, groups, backups=(), track=0, note=None):
+            seen["chat"] = chat
+            return SimpleNamespace(total=1, hints=[])
+
+        monkeypatch.setattr(dbmod, "user_channels", fake_channels)
+        monkeypatch.setattr(jobsmod, "add", fake_add)
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token,
+            {"ref": ref, "latest": True, "chat_id": -100999})
+        assert status == 403, data
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token,
+            {"ref": ref, "latest": True, "chat_id": -100123})
+        assert status == 200 and data["chapters"] == 1, data
+        assert seen["chat"] == -100123
+
+    run(tmp_path, body)

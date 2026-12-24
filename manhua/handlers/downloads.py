@@ -17,7 +17,7 @@ from .search import CHAPTERS, _is_direct_media, _manga_page, _select, chapter_li
 
 
 # ------------------------------------------------------------------ downloading
-async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: int = 1) -> None:
+async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: int = 1, chat_id: int = 0) -> None:
     """Put chapters (oldest first) into the queue and show a status message."""
     uid = target.from_user.id
     if await start.token_page(bot, target):
@@ -34,7 +34,7 @@ async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: in
     status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(manga.title, 80))}") + ui.note(
         esc(hint) or f"Added {len(groups)} file{'s' * (len(groups) != 1)} to the queue."))
     others = await siblings(uid, manga)
-    batch = await jobs.add(uid, uid, manga, groups, others[:4], note=(uid, status.id) if status else None)
+    batch = await jobs.add(uid, chat_id or uid, manga, groups, others[:4], note=(uid, status.id) if status else None)
     if hint:
         batch.hints.append(hint)
     if not batch.total and status:

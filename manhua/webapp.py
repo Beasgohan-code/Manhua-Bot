@@ -275,7 +275,7 @@ async def _manga_detail(uid: int, ref: str):
     }
 
 
-async def _download(uid: int, ref: str, keys, range_text: str = "", latest: bool = False):
+async def _download(uid: int, ref: str, keys, range_text: str = "", latest: bool = False, chat_id=None):
     from .router import Gone
     from .handlers.downloads import queue_up
 
@@ -300,9 +300,17 @@ async def _download(uid: int, ref: str, keys, range_text: str = "", latest: bool
     if await prefs.needs_token(uid):
         return 403, {"error": "unlock", "url": await prefs.token_link(_bot, uid),
                      "message": "Downloads are locked — open the unlock link once, then retry."}
+    target = uid
+    if chat_id:
+        try:
+            target = int(chat_id)
+        except (TypeError, ValueError):
+            return 400, {"error": "bad chat_id"}
+        if target != uid and target not in {r["chat_id"] for r in await db.user_channels(uid)}:
+            return 403, {"error": "Choose your DM or one of your linked channels."}
     merge = (await prefs.load(uid))["merge"]
     try:
-        await queue_up(_bot, SN(from_user=SN(id=uid)), manga, selected, merge)
+        await queue_up(_bot, SN(from_user=SN(id=uid)), manga, selected, merge, chat_id=target)
     except Gone as exc:
         return 403, {"error": "queue", "message": _strip_tags(str(exc))}
     return 200, {"ok": True, "chapters": len(selected)}
@@ -721,7 +729,8 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(*_run(_manga_detail(uid, parts[2])))
     if path == "/api/download" and method == "POST":
         return _json(*_run(_download(uid, str(data.get("ref") or ""), data.get("keys"),
-                                     str(data.get("range") or ""), bool(data.get("latest")))))
+                                     str(data.get("range") or ""), bool(data.get("latest")),
+                                     data.get("chat_id"))))
     if path == "/api/follow" and method == "POST":
         start = data.get("start")
         try:
