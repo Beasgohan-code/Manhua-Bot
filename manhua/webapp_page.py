@@ -283,6 +283,9 @@ section.on{display:block}
 .qa-tile svg{width:22px;height:22px;color:#c7d2fe}
 .me-card{display:flex;align-items:center;gap:14px;padding:16px;margin-bottom:14px}
 .me-av{width:52px;height:52px;border-radius:50%;background:var(--accent);display:grid;place-items:center;font-family:'Sora';font-size:21px;font-weight:800;color:#fff;flex:0 0 auto;box-shadow:0 8px 22px rgba(139,92,246,.45)}
+.qspin{width:17px;height:17px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#c7d2fe;animation:spin .7s linear infinite;flex:0 0 auto}
+mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
+.rchip .x{opacity:.6;font-weight:700;margin-left:2px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -343,12 +346,18 @@ section.on{display:block}
     <div class="searchbar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
       <input id="q" placeholder="Solo Leveling, One Piece…">
+      <span class="qspin hidden" id="qSpin"></span>
       <button class="clrbtn hidden" id="qClear" type="button" aria-label="Clear search" onclick="clearSearch('m')">×</button>
       <button class="btn btn-primary" type="button" onclick="doSearch()">Search</button>
     </div>
     <div class="hint" id="searchHint" style="margin-top:9px"></div>
     <div class="recents" id="recentM"></div>
     <div class="recents" id="siteChips"></div>
+    <div class="row hidden" id="resTools" style="margin-top:12px">
+      <input id="resFilter" class="glass-input" style="margin:0;min-width:0" placeholder="Filter results…">
+      <select id="searchSort" class="glass-input" style="margin:0;min-width:0"><option value="rel">Relevance</option><option value="az">A to Z</option><option value="sites">Most sites</option></select>
+      <button class="btn btn-glass btn-sm narrow" type="button" id="groupBtn" onclick="toggleGroup(event)">▦ Sites</button>
+    </div>
   </div>
   <div class="poster-grid" id="results"></div>
   <div id="detail"></div>
@@ -361,11 +370,17 @@ section.on{display:block}
     <div class="searchbar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
       <input id="aq" placeholder="Frieren, Jujutsu Kaisen…">
+      <span class="qspin hidden" id="aSpin"></span>
       <button class="clrbtn hidden" id="aqClear" type="button" aria-label="Clear search" onclick="clearSearch('a')">×</button>
       <button class="btn btn-primary" type="button" onclick="doAnimeSearch()">Search</button>
     </div>
     <div class="hint" id="animeHint" style="margin-top:9px"></div>
     <div class="recents" id="recentA"></div>
+    <div class="row hidden" id="animeTools" style="margin-top:12px">
+      <input id="aresFilter" class="glass-input" style="margin:0;min-width:0" placeholder="Filter titles…">
+      <select id="animeSort" class="glass-input" style="margin:0;min-width:0"><option value="rel">Relevance</option><option value="az">A to Z</option></select>
+      <button class="btn btn-glass btn-sm narrow" type="button" id="agroupBtn" onclick="toggleAgroup(event)">▦ Source</button>
+    </div>
   </div>
   <div class="list" id="animeResults"></div>
   <div id="animeDetail"></div>

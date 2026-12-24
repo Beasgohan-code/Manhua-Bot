@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from cbgram.errors import RPCError
+from wzgram.errors import RPCError
 
 import config
 from richgram import rich_reply

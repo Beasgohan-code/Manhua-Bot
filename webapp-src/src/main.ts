@@ -94,7 +94,7 @@ function renderRecents(kind: 'm' | 'a'): void {
   if (list.length) {
     box.innerHTML =
       `<span class="hint" style="font-size:12px">Recent</span>` +
-      list.map((q, i) => `<button type="button" class="rchip" onclick="useRecent('${kind}',${i})">🕘 ${esc(q)}</button>`).join('') +
+      list.map((q, i) => `<button type="button" class="rchip" onclick="useRecent('${kind}',${i})">🕘 ${esc(q)}<span class="x" onclick="event.stopPropagation();removeRecent('${kind}',${i})">×</span></button>`).join('') +
       `<button type="button" class="rchip" onclick="clearRecent('${kind}')">Clear</button>`;
   } else {
     const presets =
@@ -119,6 +119,13 @@ function useRecent(kind: 'm' | 'a', i: number): void {
   }
 }
 
+function removeRecent(kind: 'm' | 'a', i: number): void {
+  const list = recentList(kind);
+  list.splice(i, 1);
+  storeSet(kind === 'm' ? 'mh-recent' : 'mh-recent-a', JSON.stringify(list));
+  renderRecents(kind);
+}
+
 function usePreset(kind: 'm' | 'a', q: string): void {
   if (kind === 'm') {
     el<HTMLInputElement>('q').value = q;
@@ -141,12 +148,20 @@ function clearSearch(kind: 'm' | 'a'): void {
     el<HTMLInputElement>('q').value = '';
     el('results').innerHTML = '';
     el('siteChips').innerHTML = '';
+    el('resTools').classList.add('hidden');
+    el('qSpin').classList.add('hidden');
+    lastItems = [];
+    mSeq++;
     el('detail').innerHTML = '';
     el('searchHint').textContent = '';
     el<HTMLInputElement>('q').focus();
   } else {
     el<HTMLInputElement>('aq').value = '';
     el('animeResults').innerHTML = '';
+    el('animeTools').classList.add('hidden');
+    el('aSpin').classList.add('hidden');
+    lastAnimeItems = [];
+    aSeq++;
     el('animeDetail').innerHTML = '';
     el('animeHint').textContent = '';
     el<HTMLInputElement>('aq').focus();
@@ -285,14 +300,23 @@ function showView(v: string): void {
 }
 
 /* ------------------------------------------------------------------ manga */
-function posterHTML(m: SearchItem, onclick: string): string {
+function highlightTitle(title: string, q: string): string {
+  const t = esc(title);
+  const needle = esc(q.trim());
+  if (!needle) return t;
+  const idx = t.toLowerCase().indexOf(needle.toLowerCase());
+  if (idx < 0) return t;
+  return t.slice(0, idx) + '<mark>' + t.slice(idx, idx + needle.length) + '</mark>' + t.slice(idx + needle.length);
+}
+
+function posterHTML(m: SearchItem, onclick: string, q = ''): string {
   const initial = esc((m.title || '?').trim().charAt(0).toUpperCase() || '?');
   const img = m.poster
     ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
   return `<div class="poster-card" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
-    `<div class="poster-meta"><div class="poster-title">${esc(m.title)}</div><div class="poster-sub">${esc(sub)}</div></div></div>`;
+    `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}</div></div></div>`;
 }
 
 let siteFilter = 'all';
@@ -315,11 +339,58 @@ function filterSite(site: string, ev?: MouseEvent): void {
   siteFilter = site;
   all<HTMLElement>('#siteChips .rchip').forEach((c) => c.classList.toggle('on', c.dataset.siteChip === site));
   fx.pop(burstTarget(ev));
-  all<HTMLElement>('#results .poster-card').forEach((card) => {
-    const sites = (card.dataset.sites || card.dataset.site || '').split(',');
-    card.style.display = site === 'all' || sites.includes(site) ? '' : 'none';
-  });
+  renderResults();
 }
+
+function renderResults(): void {
+  const q = el<HTMLInputElement>('q').value.trim();
+  let items = [...lastItems];
+  const sort = el<HTMLSelectElement>('searchSort').value;
+  if (sort === 'az') items.sort((a, b) => a.title.localeCompare(b.title));
+  if (sort === 'sites') items.sort((a, b) => b.sites.length - a.sites.length);
+  const rf = el<HTMLInputElement>('resFilter').value.trim().toLowerCase();
+  if (rf) {
+    const terms = rf.split(/\s+/);
+    items = items.filter((m) => terms.every((t) => m.title.toLowerCase().includes(t)));
+  }
+  if (siteFilter !== 'all') items = items.filter((m) => [...m.sites, m.site].includes(siteFilter));
+  const card = (m: SearchItem): string => posterHTML(m, `openManga('${jsStr(m.ref)}')`, q);
+  const box = el('results');
+  if (!items.length) {
+    box.innerHTML = '<div class="empty" style="grid-column:1/-1"><span class="big">🔍</span>No titles match — clear the filter or try another search.</div>';
+    return;
+  }
+  if (searchGroup) {
+    const groups = new Map<string, SearchItem[]>();
+    items.forEach((m) => {
+      const arr = groups.get(m.site) || [];
+      arr.push(m);
+      groups.set(m.site, arr);
+    });
+    box.innerHTML = [...groups.entries()]
+      .map(
+        ([site, arr]) =>
+          `<div style="grid-column:1/-1"><h3 style="margin:14px 0 8px;font-size:14px">${esc(site)} <span class="hint">· ${arr.length}</span></h3><div class="poster-grid" style="margin-top:0">${arr.map(card).join('')}</div></div>`,
+      )
+      .join('');
+  } else {
+    box.innerHTML = items.map(card).join('');
+  }
+  fx.staggerIn('#results .poster-card');
+  fx.tiltCards('#results .poster-card');
+}
+
+function toggleGroup(ev?: MouseEvent): void {
+  searchGroup = !searchGroup;
+  el('groupBtn').textContent = searchGroup ? '▦ Grid' : '▦ Sites';
+  fx.pop(burstTarget(ev));
+  renderResults();
+}
+
+let lastItems: SearchItem[] = [];
+let searchGroup = false;
+let lastAnimeItems: AnimeItem[] = [];
+let animeGroup = false;
 
 let mSeq = 0;
 async function doSearch(): Promise<void> {
@@ -335,16 +406,18 @@ async function doSearch(): Promise<void> {
   el('searchHint').textContent = 'Searching all sites…';
   el('results').innerHTML = '<div class="skel"></div>'.repeat(9);
   el('siteChips').innerHTML = '';
+  el('resTools').classList.add('hidden');
+  el('qSpin').classList.remove('hidden');
   try {
     const data = await api<{ items: SearchItem[] }>(`/api/search?q=${encodeURIComponent(q)}`);
     if (seq !== mSeq) return;
     el('searchHint').textContent = data.items.length
       ? `${data.items.length} titles found`
       : 'Nothing found — try fewer words or the English title.';
-    el('results').innerHTML = data.items.map((m) => posterHTML(m, `openManga('${jsStr(m.ref)}')`)).join('');
-    fx.staggerIn('#results .poster-card');
-    fx.tiltCards('#results .poster-card');
+    lastItems = data.items;
     renderSiteChips(data.items);
+    el('resTools').classList.toggle('hidden', !data.items.length);
+    renderResults();
     if (data.items.length) pushRecent('m', q);
   } catch (e) {
     if (seq === mSeq) {
@@ -353,6 +426,7 @@ async function doSearch(): Promise<void> {
     }
   } finally {
     stopPulse();
+    el('qSpin').classList.add('hidden');
   }
 }
 
@@ -937,6 +1011,49 @@ async function saveSettings(ev?: MouseEvent): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ anime */
+function renderAnimeResults(): void {
+  const q = el<HTMLInputElement>('aq').value.trim();
+  let items = [...lastAnimeItems];
+  const sort = el<HTMLSelectElement>('animeSort').value;
+  if (sort === 'az') items.sort((a, b) => a.title.localeCompare(b.title));
+  const rf = el<HTMLInputElement>('aresFilter').value.trim().toLowerCase();
+  if (rf) {
+    const terms = rf.split(/\s+/);
+    items = items.filter((m) => terms.every((t) => m.title.toLowerCase().includes(t)));
+  }
+  const key = (r: AnimeItem): string => r.source || r.sid.split(':')[0];
+  const row = (r: AnimeItem): string =>
+    `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
+    (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.style.display='none'">` : '') +
+    `<div style="min-width:0"><div class="tt">${highlightTitle(r.title, q)}</div><div class="ss">${esc(key(r))}</div></div></div>`;
+  const box = el('animeResults');
+  if (!items.length) {
+    box.innerHTML = '<div class="empty"><span class="big">🔍</span>No titles match — clear the filter or try another search.</div>';
+    return;
+  }
+  if (animeGroup) {
+    const groups = new Map<string, AnimeItem[]>();
+    items.forEach((r) => {
+      const arr = groups.get(key(r)) || [];
+      arr.push(r);
+      groups.set(key(r), arr);
+    });
+    box.innerHTML = [...groups.entries()]
+      .map(([src, arr]) => `<div><h3 style="margin:12px 0 8px;font-size:14px">${esc(src)} <span class="hint">· ${arr.length}</span></h3><div class="list" style="margin-top:0">${arr.map(row).join('')}</div></div>`)
+      .join('');
+  } else {
+    box.innerHTML = items.map(row).join('');
+  }
+  fx.staggerIn('#animeResults .media-row');
+}
+
+function toggleAgroup(ev?: MouseEvent): void {
+  animeGroup = !animeGroup;
+  el('agroupBtn').textContent = animeGroup ? '▦ Grid' : '▦ Source';
+  fx.pop(burstTarget(ev));
+  renderAnimeResults();
+}
+
 let aSeq = 0;
 async function doAnimeSearch(): Promise<void> {
   const q = el<HTMLInputElement>('aq').value.trim();
@@ -950,6 +1067,8 @@ async function doAnimeSearch(): Promise<void> {
   el('animeDetail').innerHTML = '';
   el('animeHint').textContent = 'Searching anime sites…';
   el('animeResults').innerHTML = '<div class="skel" style="aspect-ratio:auto;height:82px"></div>'.repeat(4);
+  el('animeTools').classList.add('hidden');
+  el('aSpin').classList.remove('hidden');
   try {
     const data = await api<{ items: AnimeItem[] }>(`/api/anime/search?q=${encodeURIComponent(q)}`);
     if (seq !== aSeq) return;
@@ -958,15 +1077,9 @@ async function doAnimeSearch(): Promise<void> {
     data.items.forEach((r) => {
       animeTitles[r.sid] = r.title;
     });
-    el('animeResults').innerHTML = data.items
-      .map(
-        (r) =>
-          `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
-          (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.style.display='none'">` : '') +
-          `<div style="min-width:0"><div class="tt">${esc(r.title)}</div><div class="ss">${esc(r.source || r.sid.split(':')[0])}</div></div></div>`,
-      )
-      .join('');
-    fx.staggerIn('#animeResults .media-row');
+    lastAnimeItems = data.items;
+    el('animeTools').classList.toggle('hidden', !data.items.length);
+    renderAnimeResults();
     if (data.items.length) pushRecent('a', q);
   } catch (e) {
     if (seq === aSeq) {
@@ -975,6 +1088,7 @@ async function doAnimeSearch(): Promise<void> {
     }
   } finally {
     stopPulse();
+    el('aSpin').classList.add('hidden');
   }
 }
 
@@ -1320,13 +1434,25 @@ el<HTMLSelectElement>('followSort').addEventListener('change', renderFollows);
 el<HTMLInputElement>('q').addEventListener('input', syncClearBtns);
 el<HTMLInputElement>('aq').addEventListener('input', syncClearBtns);
 el<HTMLInputElement>('siteFilter').addEventListener('input', filterSiteRows);
+el<HTMLInputElement>('resFilter').addEventListener('input', () => {
+  if (lastItems.length) renderResults();
+});
+el<HTMLSelectElement>('searchSort').addEventListener('change', () => {
+  if (lastItems.length) renderResults();
+});
+el<HTMLInputElement>('aresFilter').addEventListener('input', () => {
+  if (lastAnimeItems.length) renderAnimeResults();
+});
+el<HTMLSelectElement>('animeSort').addEventListener('change', () => {
+  if (lastAnimeItems.length) renderAnimeResults();
+});
 
 let mTimer = 0;
 let aTimer = 0;
 el<HTMLInputElement>('q').addEventListener('input', () => {
   if (el<HTMLInputElement>('q').value.trim().length >= 2) {
     window.clearTimeout(mTimer);
-    mTimer = window.setTimeout(() => void doSearch(), 650);
+    mTimer = window.setTimeout(() => void doSearch(), 500);
   }
 });
 el<HTMLInputElement>('q').addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1338,7 +1464,7 @@ el<HTMLInputElement>('q').addEventListener('keydown', (e: KeyboardEvent) => {
 el<HTMLInputElement>('aq').addEventListener('input', () => {
   if (el<HTMLInputElement>('aq').value.trim().length >= 2) {
     window.clearTimeout(aTimer);
-    aTimer = window.setTimeout(() => void doAnimeSearch(), 650);
+    aTimer = window.setTimeout(() => void doAnimeSearch(), 500);
   }
 });
 el<HTMLInputElement>('aq').addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1467,6 +1593,9 @@ Object.assign(window, {
   copyLogs,
   setAccent,
   usePreset,
+  toggleGroup,
+  toggleAgroup,
+  removeRecent,
 });
 
 try {

@@ -464,7 +464,7 @@ async def picture_from(bot, message, alpha: bool = False, side: int = 1600) -> b
 
 async def _channel_picture(bot, chat: int) -> bytes | None:
     """The first picture among the first posts, which usually is the channel's cover post."""
-    from cbgram.errors import RPCError
+    from wzgram.errors import RPCError
 
     try:
         posts = await bot.get_messages(chat, list(range(1, 11)))

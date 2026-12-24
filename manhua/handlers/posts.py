@@ -6,9 +6,9 @@ import asyncio
 import logging
 import re
 
-from cbgram.enums import ParseMode
-from cbgram.errors import RPCError
-from cbgram.types import InputMediaDocument, InputMediaPhoto
+from wzgram.enums import ParseMode
+from wzgram.errors import RPCError
+from wzgram.types import InputMediaDocument, InputMediaPhoto
 
 import config
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from cbgram.errors import (
+from wzgram.errors import (
     ChannelInvalid,
     ChannelPrivate,
     ChatAdminRequired,
@@ -34,7 +34,7 @@ from cbgram.errors import (
     RPCError,
     UserIsBlocked,
 )
-from cbgram.types import InlineKeyboardMarkup, Message
+from wzgram.types import InlineKeyboardMarkup, Message
 
 import config
 

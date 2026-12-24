@@ -7,8 +7,8 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from cbgram.enums import ParseMode
-from cbgram.types import (
+from wzgram.enums import ParseMode
+from wzgram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQueryResultArticle,

@@ -10,8 +10,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from cbgram.errors import MessageNotModified, RPCError, UserIsBlocked
-from cbgram.types import CallbackQuery, Message
+from wzgram.errors import MessageNotModified, RPCError, UserIsBlocked
+from wzgram.types import CallbackQuery, Message
 
 import config
 

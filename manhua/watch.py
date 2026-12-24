@@ -10,7 +10,7 @@ import random
 import time
 from typing import Any
 
-from cbgram.errors import RPCError
+from wzgram.errors import RPCError
 
 import config
 

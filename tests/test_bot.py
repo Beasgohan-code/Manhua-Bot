@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as SN
 
 from PIL import Image
-from cbgram.enums import ChatMemberStatus, ChatType
+from wzgram.enums import ChatMemberStatus, ChatType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -971,7 +971,7 @@ def test_new_madara_sites_wired():
 
 
 def test_amain_starts_client_before_running(tmp_path, monkeypatch):
-    """Regression: cbgram's bot.run(coro) does not start the client, so amain
+    """Regression: wzgram's bot.run(coro) does not start the client, so amain
     must enter `async with bot` before the startup body touches the API
     (live crash on Render: 'Client has not been started yet', bot.me is None)."""
     async def body():
@@ -1403,7 +1403,7 @@ def test_manhwaclan_and_reaper_survive_bad_pages():
 def test_replacement_accepts_photo_or_document():
     from manhua.handlers.posts import _replacement
 
-    from cbgram.types import InputMediaDocument, InputMediaPhoto
+    from wzgram.types import InputMediaDocument, InputMediaPhoto
 
     media, label = _replacement(SN(document=SN(file_id="doc1", file_name="chapter.pdf"), photo=None))
     assert label == "chapter.pdf" and isinstance(media, InputMediaDocument)
@@ -2089,7 +2089,7 @@ def test_button_is_answered_before_the_handler_runs(tmp_path):
 def test_startup_waits_out_telegram_flood_limit():
     # A flood-limited sign-in must sleep and retry, not crash (which would loop the limit higher).
     import bot as botmod
-    from cbgram.errors import FloodWait
+    from wzgram.errors import FloodWait
 
     waits, calls = [], {"n": 0}
 
@@ -2107,7 +2107,7 @@ def test_startup_waits_out_telegram_flood_limit():
 
 def test_flood_wait_survives_process_restart(tmp_path, monkeypatch):
     import bot as botmod
-    from cbgram.errors import FloodWait
+    from wzgram.errors import FloodWait
 
     monkeypatch.setattr(botmod.config, "DATA_DIR", tmp_path)
     waits = []
@@ -6854,7 +6854,7 @@ def test_webapp_animation_layer_markers():
     library stats, pull-to-refresh spinner, skeleton lines)."""
     from manhua.webapp_page import PAGE
 
-    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{", "view-home", "homeStats", "homeUpdates", "siteChips", "followSort", "siteFilter", "meCard", "accentRow", 'data-accent="cyan"', "theme-color"):
+    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{", "view-home", "homeStats", "homeUpdates", "siteChips", "followSort", "siteFilter", "meCard", "accentRow", 'data-accent="cyan"', "theme-color", "resTools", "animeTools", "qSpin", "aSpin"):
         assert marker in PAGE
 
 

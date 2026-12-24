@@ -1,6 +1,6 @@
 """How the bot looks: premium emojis, coloured buttons and rich messages.
 
-Rich messages are built with richgram and sent through cbgram. Every message also has a
+Rich messages are built with richgram and sent through wzgram. Every message also has a
 simple version, which is used when Telegram or the user's app cannot show the rich one.
 """
 
@@ -18,9 +18,9 @@ from html import escape as html_escape
 from pathlib import Path
 from typing import Any, Union
 
-from cbgram.enums import ButtonStyle, ChatType, ParseMode
-from cbgram.errors import MessageNotModified, RPCError
-from cbgram.types import (
+from wzgram.enums import ButtonStyle, ChatType, ParseMode
+from wzgram.errors import MessageNotModified, RPCError
+from wzgram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     WebAppInfo,

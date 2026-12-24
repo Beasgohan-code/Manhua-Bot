@@ -178,13 +178,13 @@ def collect() -> dict[str, Any]:
     os_name, os_version = _os_name()
     try:
         import importlib.metadata as md
-        cbgram_version = md.version("cbgram")
+        wzgram_version = md.version("wzgram")
     except Exception:
         try:
-            import cbgram
-            cbgram_version = getattr(cbgram, "__version__", "?")
+            import wzgram
+            wzgram_version = getattr(wzgram, "__version__", "?")
         except Exception:
-            cbgram_version = "?"
+            wzgram_version = "?"
     try:
         boot = psutil.boot_time()
         system_uptime = max(0.0, time.time() - boot)
@@ -192,7 +192,7 @@ def collect() -> dict[str, Any]:
         system_uptime = None
     info["system"] = {
         "os": os_name, "os_version": os_version, "python": platform.python_version(),
-        "cbgram": cbgram_version, "hostname": socket.gethostname(),
+        "wzgram": wzgram_version, "hostname": socket.gethostname(),
         "uptime": system_uptime,
     }
     return info
@@ -268,7 +268,7 @@ def render(info: dict[str, Any], *, ping_ms: int | None = None, sites: int = 0, 
             ("OS", sysinfo["os"]),
             ("OS Version", sysinfo["os_version"]),
             ("Python", sysinfo["python"]),
-            ("Cbgram", sysinfo["cbgram"]),
+            ("Wzgram", sysinfo["wzgram"]),
             ("Host", sysinfo["hostname"]),
             ("System uptime", human_duration(sysinfo["uptime"]) if sysinfo.get("uptime") else None),
         ]))
