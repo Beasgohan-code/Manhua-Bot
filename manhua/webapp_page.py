@@ -19,6 +19,12 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0b1e">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="icon" type="image/png" href="/app-icon.png">
+<link rel="apple-touch-icon" href="/app-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="Manhua Bot web app — search manga & anime, follow new chapters, download to your DM, and manage everything from one place.">
 <title>Manhua Bot · Web App</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -287,6 +293,13 @@ section.on{display:block}
 mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
 .rchip .x{opacity:.6;font-weight:700;margin-left:2px}
 .progress>i.hot{background:linear-gradient(135deg,#f43f5e,#fb7185)}
+.viewed-row{display:flex;gap:12px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none}
+.viewed-row::-webkit-scrollbar{display:none}
+.viewed-card{position:relative;flex:0 0 auto;width:104px;cursor:pointer}
+.viewed-card img{width:104px;height:140px;object-fit:cover;border-radius:12px;display:block;background:rgba(255,255,255,.06)}
+.viewed-card .vt{font-size:12px;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.viewed-card .vx{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;background:rgba(10,10,24,.75);color:#fff;border:0;font-size:13px;line-height:1;cursor:pointer}
+.warn{color:#fbbf24;font-weight:600}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -334,6 +347,8 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
     <div class="qa-tile" onclick="showView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Library</div>
     <div class="qa-tile" onclick="showView('queue')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="3"/></svg>Queue</div>
   </div>
+  <h2 id="viewedH" class="hidden">Jump back in</h2>
+  <div class="viewed-row hidden" id="viewedRow"></div>
   <h2>Latest updates</h2>
   <div class="list" id="homeUpdates"></div>
   <h2>In the queue now</h2>

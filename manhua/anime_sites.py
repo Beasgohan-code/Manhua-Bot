@@ -2226,6 +2226,21 @@ def mark_bad(key: str) -> None:
     _down_at[key] = time.time()
 
 
+_latency: dict[str, float] = {}
+
+
+def latency_ms(key: str):
+    """How fast this site answered recently, in milliseconds (None if never tried)."""
+    value = _latency.get(key)
+    return round(value * 1000) if value is not None else None
+
+
+def _note_latency(key: str, seconds: float) -> None:
+    seconds = min(max(seconds, 0.0), 30.0)
+    prev = _latency.get(key)
+    _latency[key] = seconds if prev is None else 0.65 * prev + 0.35 * seconds
+
+
 def is_down(key: str) -> bool:
     return _fails.get(key, 0) >= 2 and time.time() - _down_at.get(key, 0) < HEALTH_COOLDOWN
 
@@ -2303,12 +2318,15 @@ def _search_and_mark(site: Site, query: str) -> list[dict[str, Any]]:
     searches was losing real results. Adapters that fetch nothing at all
     (e.g. in tests) keep the legacy empty-means-strike behaviour."""
     snap = _fetch_snapshot()
+    t0 = time.monotonic()
     try:
         rows = site.search(query)
     except Exception as exc:
+        _note_latency(site.key, time.monotonic() - t0)
         log.debug("search %s crashed: %r", site.key, exc)
         mark_bad(site.key)
         return []
+    _note_latency(site.key, time.monotonic() - t0)
     if rows:
         mark_good(site.key)
     else:
@@ -2364,7 +2382,8 @@ async def search_all(query: str, adult: bool = False, progress=None,
         if not sites:
             return []
     active = [s for s in sites if not is_down(s.key)] or sites
-    active.sort(key=lambda s: PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY))
+    active.sort(key=lambda s: (_latency.get(s.key, 3.0),
+                               PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY)))
     gate = asyncio.Semaphore(SEARCH_LANES)
     out, seen = [], set()
     done = 0

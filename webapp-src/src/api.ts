@@ -68,6 +68,8 @@ export interface QueueTask {
   done: number;
   total: number;
   track: number;
+  idle: number;
+  stuck: boolean;
 }
 
 export interface QueueData {
@@ -164,6 +166,7 @@ export interface SiteRow {
   state: 'good' | 'shaky' | 'down' | string;
   fails: number;
   error?: string;
+  ms?: number | null;
 }
 
 export interface SitesData {

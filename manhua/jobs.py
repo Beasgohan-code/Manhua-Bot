@@ -112,6 +112,8 @@ class Task:
     done: int = 0
     total: int = 0
     started: float = 0.0  # when the current step began (queue ETA)
+    touched: float = 0.0  # last sign of progress (stall watchdog)
+    stalled: bool = False  # owners already warned about this stall
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     job: asyncio.Task | None = None
     cancelled: bool = False
@@ -394,7 +396,7 @@ class Ready:
 
 
 async def _process(task: Task) -> None:
-    task.started = time.monotonic()
+    task.started = task.touched = time.monotonic()
     row = await db.track(task.track) if task.track else None
     if task.track and row is None:
         return  # deleted while it was waiting
@@ -423,7 +425,7 @@ async def _process(task: Task) -> None:
     if not all(item.row for item in ready):
         ready = await _build(task, ready, choice, pictures, values)
     task.step = "send"
-    task.started = time.monotonic()
+    task.started = task.touched = time.monotonic()
     await _my_turn(task)
     if not task.track and task.chat == task.uid:
         await _to_user(task, ready, choice, values)
@@ -462,12 +464,13 @@ async def _build(task: Task, ready: list[Ready], choice: dict, pictures: dict, v
         parts.append(files.Part(f"Chapter {num(chapter.number)}" if chapter.number is not None else chapter.title, pages))
         await asyncio.to_thread(memguard.trim)
         lost += missing
+        task.touched = time.monotonic()
     if lost:
         batch = batches.get(task.batch)
         if batch:
             batch.hints.append(f"{task.label}: {lost} page{'s' * (lost > 1)} missing on the site")
     task.step = "build"
-    task.started = time.monotonic()
+    task.started = task.touched = time.monotonic()
     first = await asyncio.to_thread(files.banner, pictures["first"], folder / "banner_first") if pictures["first"] else None
     last = await asyncio.to_thread(files.banner, pictures["last"], folder / "banner_last") if pictures["last"] else None
     count = sum(len(part.pages) for part in parts)
@@ -505,6 +508,7 @@ async def _pages(task: Task, chapter: Chapter, folder: Path, quality: int, mark,
     """The chapter's pages, from another site when the first one fails."""
     problem = "no pages"
     for number, manga in enumerate([task.manga, *task.backups]):
+        task.touched = time.monotonic()
         task.step, task.done, task.total = "find", 0, 0
         try:
             wanted = chapter
@@ -627,6 +631,8 @@ async def _send(task: Task, item: Ready, chat: int, caption: str, markup=None) -
 
     async def progress(done: int, total: int) -> None:
         task.done, task.total = done, total
+        task.touched = time.monotonic()
+        task.stalled = False
 
     sent = await calm(bot.send_document, chat, str(item.path), caption=caption, reply_markup=markup,
                        thumb=str(thumb) if thumb.exists() else None, file_name=item.name,
@@ -1103,6 +1109,52 @@ def status_buttons(batch: Batch) -> InlineKeyboardMarkup | None:
     return ui.kb([ui.btn("Stop", f"stop:{batch.id}", "⏹", "red"), ui.btn("Queue", "queue", "📋")])
 
 
+STALL_SECONDS = 600  # no progress for 10 minutes is worth warning the owners about
+
+
+async def flag_stalled(client=None) -> list[Task]:
+    """Flag running tasks that stopped making progress; warn the owners once each.
+
+    Purely observational: nothing is cancelled, a slow site may still finish.
+    """
+    from . import ownerlog
+
+    now = time.monotonic()
+    flagged: list[Task] = []
+    for task in list(running.values()):
+        if not task.touched:
+            continue
+        if now - task.touched <= STALL_SECONDS:
+            task.stalled = False
+            continue
+        if task.stalled:
+            continue
+        task.stalled = True
+        flagged.append(task)
+        log.warning("job %s (%s) has made no progress for %ds (step %s)",
+                    task.id, task.label, int(now - task.touched), task.step)
+    if client is not None and flagged:
+        lines = "".join(
+            f"<b>{esc(t.label)}</b> — step {esc(t.step)}, "
+            f"no progress for {int((now - t.touched) // 60)} min\n" for t in flagged)
+        try:
+            await ownerlog.notify(client, ui.head("⚠️ Downloads look stuck") + ui.note(
+                lines + "Nothing was cancelled — slow sites do finish. "
+                "Check the queue if it stays like this."))
+        except Exception:
+            log.exception("stall warning to owners failed")
+    return flagged
+
+
+async def _stall_loop(client) -> None:
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await flag_stalled(client)
+        except Exception:
+            log.exception("stall check failed")
+
+
 async def _board() -> None:
     """Keeps status messages up to date, at a pace Telegram allows."""
     while True:
@@ -1196,7 +1248,7 @@ async def start(client) -> int:
             except Exception:
                 pass
         await db.put("boot_history", [now])
-        _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board())]
+        _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board()), asyncio.create_task(_stall_loop(bot))]
         return 0
     for row in await db.all_tasks():
         if row["id"] in blocked:
@@ -1233,7 +1285,7 @@ async def start(client) -> int:
         except (KeyError, TypeError) as exc:
             log.warning("dropped an unreadable job: %r", exc)
             await db.del_task(row["id"])
-    _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board())]
+    _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board()), asyncio.create_task(_stall_loop(bot))]
     return restored
 
 

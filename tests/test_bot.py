@@ -6997,3 +6997,76 @@ def test_memguard_stats_counters(tmp_path, monkeypatch):
         assert after["paused"] is True
 
     run(tmp_path, body)
+
+
+def test_pick_sites_fastest_first(monkeypatch):
+    """pick_sites asks the sites that answered fastest recently first."""
+    from manhua import engine
+
+    lang = next(iter(engine.SITES.values())).lang
+    keys = [s.key for s in engine.SITES.values() if s.lang == lang][:3]
+    if len(keys) < 3:
+        return
+    fast, mid, slow = keys
+    monkeypatch.setattr(engine.health, "is_down", lambda site: False)
+    monkeypatch.setattr(engine.health, "latency", {fast: 0.1, slow: 9.0})
+    picked = engine.pick_sites([lang], True)
+    assert picked.index(fast) < picked.index(mid) < picked.index(slow)
+
+
+def test_search_cache_ttls():
+    """Positive results cache for 120s; an empty sweep only for 30s."""
+    from manhua import webapp
+
+    webapp._SEARCH_CACHE.clear()
+    webapp._cache_put(("m", "pos"), [{"title": "X"}])
+    webapp._cache_put(("m", "neg"), [])
+    assert webapp._cache_get(("m", "pos"))
+    assert webapp._cache_get(("m", "neg")) == []
+    expiry, items = webapp._SEARCH_CACHE[("m", "neg")]
+    webapp._SEARCH_CACHE[("m", "neg")] = (expiry - 90, items)  # pretend 90s passed
+    assert webapp._cache_get(("m", "neg")) is None
+    assert webapp._cache_get(("m", "pos")) is not None
+    webapp._SEARCH_CACHE.clear()
+
+
+def test_stall_watchdog_flags_once(tmp_path, monkeypatch):
+    """A running job with no progress gets flagged (and warned) exactly once."""
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        import time
+
+        from manhua import jobs, webapp
+
+        task = jobs.Task(999, UID, UID, 0, manga, chapters, [], 0, "b1")
+        task.step = "find"
+        task.touched = time.monotonic() - jobs.STALL_SECONDS - 5
+        jobs.running[task.id] = task
+        try:
+            assert [t.id for t in await jobs.flag_stalled()] == [999]
+            assert task.stalled is True
+            assert await jobs.flag_stalled() == []
+            row = next(t for t in webapp._queue(UID)["tasks"] if t["id"] == 999)
+            assert row["stuck"] is True and row["idle"] >= jobs.STALL_SECONDS
+            task.touched = time.monotonic()  # progress again: flag clears
+            assert await jobs.flag_stalled() == []
+            assert task.stalled is False
+        finally:
+            jobs.running.pop(task.id, None)
+
+    run(tmp_path, body)
+
+
+def test_webapp_pwa_routes():
+    """The install manifest and the generated home-screen icon are served."""
+    import json as _json
+
+    from manhua import webapp
+
+    status, ctype, payload = webapp.handle("GET", "/app.webmanifest", {}, b"")
+    assert status == 200 and "manifest+json" in ctype
+    data = _json.loads(payload)
+    assert data["short_name"] == "Manhua" and data["icons"][0]["sizes"] == "512x512"
+    status, ctype, payload = webapp.handle("GET", "/app-icon.png", {}, b"")
+    assert status == 200 and ctype == "image/png" and payload[:4] == b"\x89PNG"

@@ -82,6 +82,11 @@ async def _send_all(bot, text: str) -> None:
             log.exception("health log to owner %s failed", uid)
 
 
+async def notify(bot, text: str) -> None:
+    """One-off alert to every owner (stalls and other warnings)."""
+    await _send_all(bot, text)
+
+
 async def startup(bot, restored: int = 0) -> None:
     """The 'alive and healthy' report owners get on every start."""
     text = await report(bot, "💚 Bot health — started")

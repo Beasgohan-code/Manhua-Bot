@@ -251,14 +251,15 @@ def _cache_get(key: tuple):
     entry = _SEARCH_CACHE.get(key)
     if entry is None:
         return None
-    if time.monotonic() - entry[0] > 120:
+    if time.monotonic() > entry[0]:
         _SEARCH_CACHE.pop(key, None)
         return None
     return entry[1]
 
 
 def _cache_put(key: tuple, items: list[dict]) -> None:
-    _SEARCH_CACHE[key] = (time.monotonic(), items)
+    ttl = 120 if items else 30  # an empty sweep may just mean slow sites; retry sooner
+    _SEARCH_CACHE[key] = (time.monotonic() + ttl, items)
     while len(_SEARCH_CACHE) > 32:
         _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
 
@@ -540,9 +541,11 @@ async def _unlink_channel(uid: int, chat_id):
 
 # ------------------------------------------------------------------ queue + settings
 def _queue(uid: int) -> dict:
+    now = time.monotonic()
     tasks = [{"id": t.id, "label": t.label, "manga": t.manga.title,
               "step": jobs.STEPS.get(t.step, t.step), "running": t.id in jobs.running,
-              "done": t.done, "total": t.total, "track": t.track}
+              "done": t.done, "total": t.total, "track": t.track,
+              "idle": int(now - t.touched) if t.touched else 0, "stuck": bool(t.stalled)}
              for t in jobs.of_user(uid)]
     return {"tasks": tasks, "auto": sum(1 for t in jobs.waiting if t.uid == uid and t.track)}
 
@@ -745,10 +748,11 @@ def _sites() -> dict:
         fails = engine.health.fails.get(key, 0)
         state = "down" if engine.health.is_down(key) else "shaky" if fails else "good"
         manga.append({"key": key, "name": site.name, "lang": site.lang, "adult": bool(site.adult),
-                      "state": state, "fails": fails, "error": cut(str(engine.health.error.get(key, "")), 120)})
+                      "state": state, "fails": fails, "error": cut(str(engine.health.error.get(key, "")), 120),
+                      "ms": round(engine.health.latency[key] * 1000) if key in engine.health.latency else None})
     anime_list = [{"key": key, "name": site.name, "adult": bool(site.adult),
                    "state": anime_sites.health_state(key),
-                   "fails": getattr(anime_sites, "_fails", {}).get(key, 0)}
+                   "fails": getattr(anime_sites, "_fails", {}).get(key, 0), "ms": anime_sites.latency_ms(key)}
                   for key, site in anime_sites.SITES.items()]
     return {"manga": manga, "anime": anime_list, "anime_counts": list(anime_sites.health_counts())}
 
@@ -971,6 +975,44 @@ async def _anime_unsub(uid: int, track_id: str) -> bool:
     return await anime_watch.unfollow(uid, track_id)
 
 
+_MANIFEST = (
+    '{"name":"Manhua Bot","short_name":"Manhua",'
+    '"description":"Search, download and follow manga and anime",'
+    '"start_url":"/app","scope":"/app","display":"standalone",'
+    '"theme_color":"#0b0b1e","background_color":"#0b0b1e",'
+    '"icons":[{"src":"/app-icon.png","sizes":"512x512","type":"image/png","purpose":"any"}]}'
+)
+_ICON_PNG: bytes | None = None
+
+
+def _app_icon() -> bytes:
+    """The home-screen icon, drawn once with Pillow: violet-pink gradient, white M."""
+    global _ICON_PNG
+    if _ICON_PNG is None:
+        import io
+
+        from PIL import Image, ImageDraw, ImageFont
+
+        img = Image.new("RGB", (512, 512))
+        top, bottom = (124, 58, 237), (219, 39, 119)
+        for y in range(512):
+            f = y / 511
+            img.paste(tuple(round(top[i] + (bottom[i] - top[i]) * f) for i in range(3)), (0, y, 512, y + 1))
+        mask = Image.new("L", (512, 512), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, 511, 511], radius=96, fill=255)
+        out = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+        out.paste(img, (0, 0), mask)
+        try:
+            font = ImageFont.load_default(size=300)
+        except TypeError:
+            font = ImageFont.load_default()
+        ImageDraw.Draw(out).text((256, 272), "M", font=font, fill="white", anchor="mm")
+        buf = io.BytesIO()
+        out.save(buf, "PNG")
+        _ICON_PNG = buf.getvalue()
+    return _ICON_PNG
+
+
 def handle(method: str, raw_path: str, headers: dict, body: bytes):
     """Transport-free entry point (keep_alive adapts HTTP to this)."""
     try:
@@ -982,6 +1024,10 @@ def handle(method: str, raw_path: str, headers: dict, body: bytes):
             if method not in ("GET", "HEAD"):
                 return _json(405, {"error": "method not allowed"})
             return 200, "text/html; charset=utf-8", PAGE.encode("utf-8")
+        if path == "/app.webmanifest" and method == "GET":
+            return 200, "application/manifest+json", _MANIFEST.encode()
+        if path == "/app-icon.png" and method == "GET":
+            return 200, "image/png", _app_icon()
         if path.startswith("/api/"):
             query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
             lowered = {str(k).lower(): v for k, v in (headers or {}).items()}

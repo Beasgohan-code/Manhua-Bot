@@ -1147,6 +1147,13 @@ class Health:
         self.fails: dict[str, int] = {}
         self.error: dict[str, str] = {}
         self.at: dict[str, float] = {}
+        self.latency: dict[str, float] = {}  # EWMA seconds for an answer
+
+    def note_latency(self, site: str, seconds: float) -> None:
+        """Remember how fast a site answered, so searches ask the quick ones first."""
+        seconds = min(max(seconds, 0.0), 30.0)
+        prev = self.latency.get(site)
+        self.latency[site] = seconds if prev is None else 0.65 * prev + 0.35 * seconds
 
     def good(self, site: str) -> None:
         self.fails.pop(site, None)
@@ -1276,11 +1283,14 @@ def retarget_url(url: str, base: str) -> str:
 
 
 async def search(site: str, query: str, wait: float = SEARCH_TIMEOUT) -> list[Manga]:
+    t0 = time.monotonic()
     try:
         found = await _search(SITES[site], query, wait)
     except Exception as exc:
+        health.note_latency(site, time.monotonic() - t0)
         health.bad(site, explain(exc))
         raise SourceError(explain(exc)) from None
+    health.note_latency(site, time.monotonic() - t0)
     if found:
         health.good(site)
     return found
@@ -1313,8 +1323,11 @@ async def search_all(query: str, sites: list[str], wait: float = 14) -> AsyncIte
 
 
 def pick_sites(languages: list[str], adult: bool, skip_down: bool = True) -> list[str]:
-    return [s.key for s in SITES.values()
-            if s.lang in languages and (adult or not s.adult) and not (skip_down and health.is_down(s.key))]
+    picked = [s.key for s in SITES.values()
+              if s.lang in languages and (adult or not s.adult) and not (skip_down and health.is_down(s.key))]
+    # Fastest-recently sites get the search lanes first, so results stream in sooner.
+    picked.sort(key=lambda k: health.latency.get(k, 2.5))
+    return picked
 
 
 def score(query: str, title: str) -> float:

@@ -315,7 +315,7 @@ function highlightTitle(title: string, q: string): string {
 function posterHTML(m: SearchItem, onclick: string, q = ''): string {
   const initial = esc((m.title || '?').trim().charAt(0).toUpperCase() || '?');
   const img = m.poster
-    ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
+    ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
   return `<div class="poster-card" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
@@ -397,6 +397,22 @@ let animeGroup = false;
 
 let mPoll = 0;
 let mSeq = 0;
+function emptySearchHTML(kind: 'm' | 'a'): string {
+  return (
+    `<div class="empty"><span class="big">🔍</span>` +
+    (kind === 'm'
+      ? `No titles matched on any site.<br>Try fewer words, the English title, or another spelling.`
+      : `No anime matched on any source.<br>Try fewer words or the Japanese title.`) +
+    `<div style="margin-top:12px"><button class="btn btn-glass btn-sm" type="button" onclick="retrySearch('${kind}',event)">↻ Try again</button></div></div>`
+  );
+}
+
+function retrySearch(kind: 'm' | 'a', ev?: MouseEvent): void {
+  fx.pop(burstTarget(ev));
+  if (kind === 'm') void doSearch();
+  else void doAnimeSearch();
+}
+
 async function doSearch(): Promise<void> {
   const q = el<HTMLInputElement>('q').value.trim();
   if (q.length < 2) {
@@ -449,6 +465,8 @@ async function doSearch(): Promise<void> {
       el('resTools').classList.remove('hidden');
       renderResults(true);
       pushRecent('m', q);
+    } else {
+      el('results').innerHTML = emptySearchHTML('m');
     }
   } catch (e) {
     if (my === mPoll && seq === mSeq) {
@@ -465,7 +483,7 @@ async function doSearch(): Promise<void> {
           renderResults(true);
           pushRecent('m', q);
         } else {
-          el('results').innerHTML = '';
+          el('results').innerHTML = emptySearchHTML('m');
         }
       } catch (e2) {
         if (seq === mSeq) {
@@ -488,6 +506,7 @@ async function openManga(ref: string): Promise<void> {
   try {
     const m = await api<MangaDetail>(`/api/manga/${encodeURIComponent(ref)}`);
     CURRENT = m;
+    rememberViewed('m', m.ref, m.title, m.poster);
     const facts = Object.keys(m.info)
       .map((k) => `<span class="pill">${esc(k)}: ${esc(m.info[k])}</span>`)
       .join('');
@@ -751,7 +770,65 @@ async function loadHome(): Promise<void> {
   renderHome();
 }
 
+interface Viewed {
+  k: 'm' | 'a';
+  id: string;
+  title: string;
+  cover: string;
+}
+
+function viewedList(): Viewed[] {
+  try {
+    const raw = JSON.parse(storeGet('mh-viewed') || '[]') as Viewed[];
+    return Array.isArray(raw) ? raw.filter((v) => v && v.id && v.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberViewed(k: 'm' | 'a', id: string, title: string, cover: string): void {
+  const list = viewedList().filter((v) => !(v.k === k && v.id === id));
+  list.unshift({ k, id, title, cover });
+  storeSet('mh-viewed', JSON.stringify(list.slice(0, 8)));
+}
+
+function removeViewed(i: number, ev?: MouseEvent): void {
+  ev?.stopPropagation();
+  const list = viewedList();
+  list.splice(i, 1);
+  storeSet('mh-viewed', JSON.stringify(list));
+  renderViewed();
+}
+
+function openViewed(i: number): void {
+  const v = viewedList()[i];
+  if (!v) return;
+  if (v.k === 'm') {
+    showView('search');
+    void openManga(v.id);
+  } else {
+    showView('anime');
+    void openSeries(v.id);
+  }
+}
+
+function renderViewed(): void {
+  const list = viewedList();
+  el('viewedH').classList.toggle('hidden', !list.length);
+  el('viewedRow').classList.toggle('hidden', !list.length);
+  el('viewedRow').innerHTML = list
+    .map((v, i) => {
+      const initial = esc((v.title || '?').trim().charAt(0).toUpperCase() || '?');
+      const cover = v.cover
+        ? `<img src="${esc(v.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;height:140px&quot;>${initial}</div>'">`
+        : `<div class="poster-fallback" style="height:140px;border-radius:12px">${initial}</div>`;
+      return `<div class="viewed-card" onclick="openViewed(${i})">${cover}<button type="button" class="vx" title="Remove" onclick="removeViewed(${i},event)">×</button><div class="vt">${esc(v.title)}</div></div>`;
+    })
+    .join('');
+}
+
 function renderHome(): void {
+  renderViewed();
   const hour = new Date().getHours();
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   el('homeGreet').textContent = ME ? `${greet}, ${ME.name || 'there'}` : greet;
@@ -793,7 +870,7 @@ function renderHome(): void {
           const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
           return (
             `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}</div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
             (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
             `</div>`
           );
@@ -960,7 +1037,7 @@ async function loadQueue(): Promise<void> {
             const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
             return (
               `<div class="row-card"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-              `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}</div>` +
+              `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
               (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
               `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
             );
@@ -1074,7 +1151,7 @@ function renderAnimeResults(animate = true): void {
   const key = (r: AnimeItem): string => r.source || r.sid.split(':')[0];
   const row = (r: AnimeItem): string =>
     `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
-    (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.style.display='none'">` : '') +
+    (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" decoding="async" onerror="this.style.display='none'">` : '') +
     `<div style="min-width:0"><div class="tt">${highlightTitle(r.title, q)}</div><div class="ss">${esc(key(r))}</div></div></div>`;
   const box = el('animeResults');
   if (!items.length) {
@@ -1155,6 +1232,8 @@ async function doAnimeSearch(): Promise<void> {
       el('animeTools').classList.remove('hidden');
       renderAnimeResults(true);
       pushRecent('a', q);
+    } else {
+      el('animeResults').innerHTML = emptySearchHTML('a');
     }
   } catch (e) {
     if (my === aPoll && seq === aSeq) {
@@ -1172,7 +1251,7 @@ async function doAnimeSearch(): Promise<void> {
           renderAnimeResults(true);
           pushRecent('a', q);
         } else {
-          el('animeResults').innerHTML = '';
+          el('animeResults').innerHTML = emptySearchHTML('a');
         }
       } catch (e2) {
         if (seq === aSeq) {
@@ -1193,6 +1272,7 @@ async function openSeries(sid: string): Promise<void> {
   try {
     const s = await api<AnimeSeries>(`/api/anime/series?sid=${encodeURIComponent(sid)}`);
     curSeries = { sid, title: animeTitles[sid] || s.title };
+    rememberViewed('a', sid, curSeries.title, s.cover || '');
     const cover = s.cover
       ? `<img src="${esc(s.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
       : `<div class="poster-fallback" style="border-radius:14px;aspect-ratio:3/4">${esc((s.title || '?').charAt(0))}</div>`;
@@ -1311,6 +1391,16 @@ async function unsubAnime(id: string): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ admin */
+function fmtMs(ms: number): string {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtIdle(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${(seconds / 3600).toFixed(1)}h`;
+}
+
 function fmtRate(bytesPerSec: number | undefined): string {
   if (bytesPerSec == null) return '–';
   if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
@@ -1401,7 +1491,7 @@ function siteRow(r: SiteRow, kind: string): string {
   return (
     `<tr data-state="${esc(r.state)}"><td>${esc(r.name)}${r.adult ? ' 🔞' : ''}${r.lang ? ` <span class="hint">${esc(r.lang)}</span>` : ''}` +
     `${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</td>` +
-    `<td><span class="pill ${esc(r.state)}">${esc(r.state)}</span></td><td>${r.fails}</td>` +
+    `<td><span class="pill ${esc(r.state)}">${esc(r.state)}</span></td><td>${r.fails}${r.ms != null ? `<div class="hint">~${fmtMs(r.ms)}</div>` : ''}</td>` +
     `<td>${r.state !== 'good' ? `<button class="btn btn-glass btn-sm" type="button" onclick="resetSite('${kind}','${jsStr(r.key)}')">Reset</button>` : ''}</td></tr>`
   );
 }
@@ -1761,6 +1851,9 @@ Object.assign(window, {
   removeRecent,
   filterState,
   downloadLogs,
+  retrySearch,
+  removeViewed,
+  openViewed,
 });
 
 try {

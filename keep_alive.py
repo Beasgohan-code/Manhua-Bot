@@ -376,7 +376,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _respond(self, include_body: bool = True) -> None:
         path = self.path.split("?", 1)[0]
-        if path == "/app" or path.startswith("/api/"):
+        if path == "/app" or path.startswith("/api/") or path in ("/app.webmanifest", "/app-icon.png"):
             return _webapp_respond(self, include_body)
         if path not in ("/", "/health", "/ready", "/live", "/ping", "/selftest"):
             self.send_error(404)
