@@ -237,6 +237,16 @@ PORT = _int("PORT")
 SUPPORT = _text("SUPPORT_URL", default="https://t.me/ChisaSupport")
 if SUPPORT.lower() in ("off", "none", "-"):
     SUPPORT = ""
+
+# Web app + dashboard (manhua/webapp.py, served by keep_alive on the same PORT).
+# Point the bot's menu button (BotFather) or the /webapp command at this URL.
+WEBAPP_URL = (_text("WEBAPP_URL") or (os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+              or "https://manhua-bot.onrender.com")
+if not WEBAPP_URL.endswith("/app"):
+    WEBAPP_URL += "/app"
+# Optional owner-only browser login for the dashboard (UID + this key on the
+# login form). The normal path is Telegram Mini App initData, which needs no key.
+DASHBOARD_KEY = _text("DASHBOARD_KEY")
 # Page pictures: web addresses or local files (set START_PIC/PLAN_PIC/HELP_PIC to change).
 # Web ones are loaded by Telegram itself, so no download is needed.
 START_PIC = _text("START_PIC", default="https://iili.io/dvYuEtKj.jpg")

@@ -73,6 +73,8 @@ async def start(bot, message, argument):
         wanted = await db.ref(f"g{value}")
         if wanted:
             return await search.run(bot, message, wanted["q"])
+    if kind == "webapp":
+        return await webapp_cmd(bot, message, "")
     if kind == "m" and value:
         from . import search
         if await db.ref(value):
@@ -237,6 +239,18 @@ async def plan(bot, target, *_):
     await ui.show(bot, target, text, ui.kb(
         [not premium and config.SUPPORT and ui.btn("Get premium", url=config.SUPPORT, icon="👑", color="green")],
         [ui.btn("Home", "home", "🏠")]), picture)
+
+
+@command("webapp", "app", "dashboard", about="Open the web app: search, downloads, follows, dashboard",
+         section="Reading", everywhere=True, free=True)
+async def webapp_cmd(bot, message, _):
+    """Open the Mini App (same page also works as a normal website)."""
+    if ui.is_group(message):
+        return await in_private(bot, message, "Open the web app in our private chat.", "webapp")
+    await ui.send(bot, message.chat.id, ui.head("🌐 Web app") + ui.note(
+        "Search with covers, download chapters to this chat, follow manga and anime, manage "
+        "channels — and, for admins, bot health, site health and live logs. Everything in one page."),
+        ui.kb([ui.btn("Open web app", web_app=config.WEBAPP_URL, icon="🌐", color="blue")]))
 
 
 @command("ping", about="How fast the bot answers", section="Reading")

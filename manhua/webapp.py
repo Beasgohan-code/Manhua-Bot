@@ -1,0 +1,739 @@
+"""Web dashboard + Telegram Mini App API, served by keep_alive on the same PORT.
+
+One process, one port: the stdlib health server in ``keep_alive.py`` delegates
+``/app`` and ``/api/*`` here. The bot's asyncio loop runs in the main thread, so
+every API call that touches the database or a scraper is bridged onto that loop
+with ``run_coroutine_threadsafe`` (see :func:`bind`, called from ``bot.py``).
+
+Auth: Telegram Mini App ``initData`` is HMAC-verified with the bot token, so a
+visitor's identity is their real Telegram UID. A signed session token is then
+issued. Owners may also log in from a plain browser with UID + ``DASHBOARD_KEY``.
+Roles come from the bot's own tables: owner > admin > user.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+from collections import deque
+from types import SimpleNamespace as SN
+from urllib.parse import parse_qs, parse_qsl, urlparse
+
+import config
+
+from . import anime, anime_sites, anime_watch, db, engine, jobs, mode, prefs, sysinfo, ui, watch
+from .engine import Manga
+from .text import cut, esc
+from .webapp_page import PAGE
+
+log = logging.getLogger("webapp")
+
+_loop = None
+_bot = None
+_started = time.monotonic()
+
+
+def bind(loop, bot) -> None:
+    """Attach the running bot loop + client (called once from bot.py startup)."""
+    global _loop, _bot
+    _loop, _bot = loop, bot
+    install_log_buffer()
+    log.info("web dashboard bound to the bot loop")
+
+
+def _run(coro, timeout: float = 180):
+    """Run a coroutine on the bot loop from an HTTP thread and wait for it."""
+    if _loop is None:
+        raise RuntimeError("webapp is not bound to the bot loop yet")
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout)
+
+
+def _spawn(coro):
+    """Schedule a coroutine on the bot loop without waiting (downloads, checks)."""
+    if _loop is None:
+        raise RuntimeError("webapp is not bound to the bot loop yet")
+    fut = asyncio.run_coroutine_threadsafe(coro, _loop)
+
+    def _done(done) -> None:
+        try:
+            done.result()
+        except Exception:
+            log.exception("webapp background job failed")
+
+    fut.add_done_callback(_done)
+    return fut
+
+
+# ------------------------------------------------------------------ live logs
+class _LogBuffer(logging.Handler):
+    """A small ring buffer of recent log lines for the dashboard's live tail."""
+
+    def __init__(self, cap: int = 800) -> None:
+        super().__init__(level=0)
+        self.items: deque = deque(maxlen=cap)
+        self.seq = 0
+        # NOTE: not self.lock — logging.Handler already owns that name (an RLock
+        # it holds while calling emit); shadowing it deadlocks the handler.
+        self._lock = threading.Lock()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return
+        with self._lock:
+            self.seq += 1
+            self.items.append({"seq": self.seq, "ts": round(time.time(), 2),
+                               "level": record.levelname, "name": record.name,
+                               "msg": msg[:600]})
+
+
+_LOGBUF = _LogBuffer()
+
+
+def install_log_buffer() -> None:
+    root = logging.getLogger()
+    if _LOGBUF not in root.handlers:
+        root.addHandler(_LOGBUF)
+
+
+def log_entries(since: int = 0, limit: int = 250) -> tuple[list[dict], int]:
+    with _LOGBUF._lock:
+        rows = [dict(r) for r in _LOGBUF.items if r["seq"] > since]
+        nxt = _LOGBUF.seq
+    return rows[-limit:], nxt
+
+
+# ------------------------------------------------------------------ auth
+def _secret() -> bytes:
+    base = config.DASHBOARD_KEY or config.BOT_TOKEN or "manhua-webapp"
+    return hashlib.sha256(("webapp-v1:" + base).encode()).digest()
+
+
+def issue_token(uid: int, hours: int = 12) -> str:
+    payload = f"{uid}.{int(time.time()) + hours * 3600}"
+    sig = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def check_token(token: str) -> int | None:
+    try:
+        uid_s, exp_s, sig = (token or "").split(".")
+        payload = f"{uid_s}.{exp_s}"
+        expect = hmac.new(_secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expect, sig) or int(exp_s) < time.time():
+            return None
+        return int(uid_s)
+    except Exception:
+        return None
+
+
+def validate_init_data(init_data: str, max_age: int = 86400) -> dict | None:
+    """Verify Telegram Mini App initData (HMAC with the bot token). Returns the
+    Telegram user dict subset, or None when the signature/freshness fails."""
+    token = config.BOT_TOKEN
+    if not init_data or not token:
+        return None
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True))
+    except Exception:
+        return None
+    received = pairs.pop("hash", None)
+    if not received:
+        return None
+    check = "\n".join(f"{key}={pairs[key]}" for key in sorted(pairs))
+    secret = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    expect = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expect, received):
+        return None
+    try:
+        if max_age and time.time() - int(pairs.get("auth_date", "0")) > max_age:
+            return None
+        user = json.loads(pairs.get("user") or "{}")
+        uid = int(user["id"])
+    except Exception:
+        return None
+    return {"id": uid, "first_name": str(user.get("first_name") or ""),
+            "username": str(user.get("username") or "")}
+
+
+async def _role(uid: int) -> str:
+    if prefs.is_owner(uid):
+        return "owner"
+    return "admin" if await prefs.is_admin(uid) else "user"
+
+
+async def _me(uid: int) -> dict:
+    row = await db.user(uid)
+    return {"uid": uid, "role": await _role(uid), "name": row.get("name") or "",
+            "premium": await prefs.is_premium(uid), "banned": bool(row.get("banned")),
+            "mode": mode.current()}
+
+
+async def _auth_from_init(user: dict) -> dict | None:
+    uid = user["id"]
+    await db.seen(uid, user.get("first_name") or str(uid), user.get("username") or "")
+    me = await _me(uid)
+    if me["banned"]:
+        return None
+    return {**me, "token": issue_token(uid)}
+
+
+# ------------------------------------------------------------------ helpers
+def _json(status: int, payload):
+    return status, "application/json; charset=utf-8", json.dumps(
+        payload, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def _body_json(body: bytes) -> dict:
+    try:
+        data = json.loads(body.decode("utf-8")) if body else {}
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _strip_tags(text) -> str:
+    return re.sub(r"<[^>]+>", "", str(text or "")).strip()
+
+
+async def _admin_only(uid: int) -> tuple[int, dict] | None:
+    role = await _role(uid)
+    if role not in ("admin", "owner"):
+        return 403, {"error": "admins only"}
+    return None
+
+
+def _web_groups_key(uid: int) -> str:
+    return f"wq{uid}"
+
+
+async def _siblings(uid: int, manga: Manga) -> list[Manga]:
+    """Backup copies of this manga from the web search this user last ran."""
+    data = await db.ref(_web_groups_key(uid)) or {}
+    for ids in data.get("groups", []):
+        if manga.id in ids:
+            loaded = await db.batch_refs([i for i in ids if i != manga.id])
+            out, seen_sites = [], set()
+            for mid in ids:
+                if mid == manga.id or mid not in loaded:
+                    continue
+                other = Manga.load(loaded[mid])
+                if other.site != manga.site and other.site not in seen_sites:
+                    seen_sites.add(other.site)
+                    out.append(other)
+            return out[:4]
+    return []
+
+
+# ------------------------------------------------------------------ manga API
+async def _search(uid: int, query: str):
+    choice = await prefs.load(uid)
+    keys = engine.pick_sites(choice["langs"], choice["adult"])
+    found: list[Manga] = []
+    results = engine.search_all(query, keys, 14)
+    try:
+        async for _, mangas in results:
+            found += mangas
+    finally:
+        await results.aclose()
+    groups = [g for g in engine.group_results(query, found)[:30] if g]
+    await db.put_refs({**{m.id: m.dump() for g in groups for m in g},
+                       _web_groups_key(uid): {"groups": [[m.id for m in g] for g in groups]}})
+    return 200, {"items": [{"ref": g[0].id, "title": g[0].title, "poster": g[0].poster or "",
+                            "site": engine.site_name(g[0].site),
+                            "sites": [engine.site_name(m.site) for m in g]} for g in groups]}
+
+
+async def _manga_detail(uid: int, ref: str):
+    data = await db.ref(ref)
+    if not data:
+        return 404, {"error": "not found — search again"}
+    manga, chapters = await engine.details(Manga.load(data))
+    await db.put_refs({manga.id: manga.dump()})
+    tracked = await db.find_track(uid, uid, manga.site, manga.url)
+    info = {k: cut(str(manga.info[k]), 200)
+            for k in ("status", "type", "author", "artist", "rating", "year", "genres")
+            if manga.info.get(k)}
+    return 200, {
+        "ref": manga.id, "title": manga.title, "poster": manga.poster or "",
+        "site": engine.site_name(manga.site), "url": engine.site_url(manga),
+        "info": info, "summary": cut(str(manga.info.get("summary") or ""), 900),
+        "total_chapters": len(chapters),
+        "chapters": [{"key": c.key, "label": c.label, "number": c.number} for c in chapters[:600]],
+        "followed": bool(tracked), "track_id": tracked["id"] if tracked else None,
+    }
+
+
+async def _download(uid: int, ref: str, keys):
+    from .router import Gone
+    from .handlers.downloads import queue_up
+
+    data = await db.ref(ref)
+    if not data:
+        return 404, {"error": "not found — search again"}
+    manga, chapters = await engine.details(Manga.load(data))
+    wanted = set(keys or [])
+    selected = [c for c in chapters if c.key in wanted]
+    if not selected:
+        return 400, {"error": "no chapters selected"}
+    selected.sort(key=lambda c: (c.number is None, c.number or 0))  # oldest first, like the bot
+    if await prefs.needs_token(uid):
+        return 403, {"error": "unlock", "url": await prefs.token_link(_bot, uid),
+                     "message": "Downloads are locked — open the unlock link once, then retry."}
+    merge = (await prefs.load(uid))["merge"]
+    try:
+        await queue_up(_bot, SN(from_user=SN(id=uid)), manga, selected, merge)
+    except Gone as exc:
+        return 403, {"error": "queue", "message": _strip_tags(str(exc))}
+    return 200, {"ok": True, "chapters": len(selected)}
+
+
+async def _follow(uid: int, ref: str, chat_id, start):
+    data = await db.ref(ref)
+    if not data:
+        return 404, {"error": "not found — search again"}
+    manga, chapters = await engine.details(Manga.load(data))
+    chat = int(chat_id or uid)
+    known = await db.find_track(uid, chat, manga.site, manga.url)
+    if known:
+        return 200, {"id": known["id"], "exists": True, "queued": 0}
+    row, _created = await watch.follow(uid, chat, manga, chapters, start, await _siblings(uid, manga))
+    queued = 0
+    if start is not None:  # "from the first / a number" also downloads what is due now, like the bot
+        found = await watch.check([row])
+        value = found.get(row["id"], 0)
+        queued = value if isinstance(value, int) else 0
+    return 200, {"id": row["id"], "queued": queued}
+
+
+async def _own_track(uid: int, tid) -> dict | None:
+    row = await db.track(int(tid)) if str(tid).isdigit() else None
+    if row is None or (row["user_id"] != uid and not await prefs.is_admin(uid)):
+        return None
+    return row
+
+
+async def _follows(uid: int):
+    out = []
+    for row in await db.user_tracks(uid):
+        latest = row.get("last_number")
+        out.append({"id": row["id"], "title": row["title"], "site": engine.site_name(row["source"]),
+                    "chat_id": row["chat_id"], "latest": latest, "paused": bool(row["paused"]),
+                    "fails": row["fails"] or 0, "error": cut(str(row["error"] or ""), 120)})
+    return 200, {"items": out}
+
+
+async def _follow_action(uid: int, tid, action: str):
+    row = await _own_track(uid, tid)
+    if row is None:
+        return 404, {"error": "not found"}
+    if action == "pause":
+        await db.set_track(row["id"], paused=True, error="", fails=0, next_check=db.now())
+        await jobs.cancel(*[t for t in jobs.of_user(row["user_id"]) if t.track == row["id"]])
+        return 200, {"ok": True, "paused": True}
+    if action == "resume":
+        await db.set_track(row["id"], paused=False, error="", fails=0, next_check=db.now())
+        return 200, {"ok": True, "paused": False}
+    if action == "check":
+        found = await watch.check([row])
+        value = found.get(row["id"], "a check is already running")
+        return 200, {"ok": True, "result": value if isinstance(value, int) else _strip_tags(value)}
+    if action == "delete":
+        from .handlers.tracks import forget
+
+        await forget(row)
+        return 200, {"ok": True}
+    return 404, {"error": "not found"}
+
+
+# ------------------------------------------------------------------ channels API
+async def _channels(uid: int):
+    choice = await prefs.load(uid)
+    out = []
+    for row in await db.user_channels(uid):
+        count = sum(1 for t in await db.chat_tracks(row["chat_id"]) if t["user_id"] == uid)
+        role = ("dump" if choice.get("dump") == row["chat_id"]
+                else "news" if choice.get("news") == row["chat_id"] else "")
+        out.append({"chat_id": row["chat_id"], "title": row["title"] or str(row["chat_id"]),
+                    "username": row["username"] or "", "role": role, "manga": count})
+    return 200, {"items": out}
+
+
+async def _link_channel(uid: int, ref):
+    from .handlers import channels as channels_h
+
+    try:
+        row = await channels_h.link(_bot, uid, ref)
+    except channels_h.Refused as exc:
+        return 400, {"error": _strip_tags(str(exc))}
+    return 200, {"ok": True, "title": row["title"]}
+
+
+async def _unlink_channel(uid: int, chat_id):
+    from .handlers import channels as channels_h
+    from .handlers.tracks import forget
+
+    chat_id = int(chat_id)
+    for row in [t for t in await db.chat_tracks(chat_id) if t["user_id"] == uid]:
+        await forget(row)
+    await channels_h.unlink(uid, chat_id)
+    return 200, {"ok": True}
+
+
+# ------------------------------------------------------------------ queue + settings
+def _queue(uid: int) -> dict:
+    tasks = [{"id": t.id, "label": t.label, "manga": t.manga.title,
+              "step": jobs.STEPS.get(t.step, t.step), "running": t.id in jobs.running,
+              "done": t.done, "total": t.total, "track": t.track}
+             for t in jobs.of_user(uid)]
+    return {"tasks": tasks, "auto": sum(1 for t in jobs.waiting if t.uid == uid and t.track)}
+
+
+async def _stop(uid: int, task_id):
+    if task_id:
+        task = next((t for t in jobs.of_user(uid) if t.id == int(task_id)), None)
+        stopped = await jobs.cancel(task) if task else 0
+    else:
+        stopped = await jobs.cancel(*[t for t in jobs.of_user(uid) if not t.track])
+    return 200, {"ok": True, "stopped": stopped}
+
+
+_SETTING_KEYS = ("format", "quality", "merge", "adult", "langs", "every", "thumb", "watch", "mark", "dump", "news")
+_LANG_CODES = ("en", "es", "pt", "id", "18")
+_EVERY = (0, 30, 60, 180, 360, 720, 1440)
+
+
+async def _settings_get(uid: int) -> dict:
+    choice = await prefs.load(uid)
+    return {key: choice.get(key) for key in _SETTING_KEYS}
+
+
+async def _settings_set(uid: int, values):
+    channels = {r["chat_id"] for r in await db.user_channels(uid)}
+    clean = {}
+    for key, value in (values or {}).items():
+        if key == "format" and value in prefs.FORMATS:
+            clean[key] = value
+        elif key == "quality" and isinstance(value, int) and not isinstance(value, bool) and value in prefs.QUALITY:
+            clean[key] = value
+        elif key == "merge" and value in (1, 2, 5, 10, 20, 50):
+            clean[key] = value
+        elif key == "every" and value in _EVERY:
+            clean[key] = value
+        elif key == "thumb" and value in prefs.THUMBS:
+            clean[key] = value
+        elif key in ("adult", "watch", "mark") and isinstance(value, bool):
+            clean[key] = value
+        elif key == "langs" and isinstance(value, list) and all(v in _LANG_CODES for v in value):
+            clean[key] = list(dict.fromkeys(value))
+        elif key in ("dump", "news"):
+            if value is None:
+                clean[key] = None
+            elif value in channels:
+                clean[key] = value
+            else:
+                return 400, {"error": f"{key} is not one of your channels"}
+        else:
+            return 400, {"error": f"bad setting {key}: {value!r}"}
+    for key, value in clean.items():
+        await db.set_setting(uid, key, value)
+    return 200, await _settings_get(uid)
+
+
+# ------------------------------------------------------------------ anime API
+async def _anime_search(uid: int, query: str):
+    choice = await prefs.load(uid)
+    found = await anime.search(query, adult=bool(choice.get("adult")))
+    items = []
+    for row in found or []:
+        if not isinstance(row, dict):
+            continue
+        sid = row.get("id") or row.get("sid") or ""
+        if not sid:
+            continue
+        items.append({"sid": str(sid), "title": str(row.get("title") or "Anime"),
+                      "cover": str(row.get("cover") or row.get("poster") or ""),
+                      "source": str(row.get("source") or "")})
+    return 200, {"items": items[:30]}
+
+
+async def _anime_series(sid: str):
+    info = await anime.series(sid)
+    if not info:
+        return 404, {"error": "series not found"}
+    episodes = [e for e in (info.get("episodes") or []) if isinstance(e, dict)]
+    return 200, {
+        "sid": sid, "title": str(info.get("title") or "Anime"), "cover": str(info.get("cover") or ""),
+        "total": len(episodes),
+        "episodes": [{"num": str(e.get("num") or ""),
+                      "label": str(e.get("title") or (f"Episode {e.get('num')}" if e.get("num") else "Episode"))}
+                     for e in episodes[:800]],
+    }
+
+
+async def _anime_download(uid: int, sid: str, ep: str, quality: str, title: str) -> None:
+    """Runs on the bot loop: download the episode, send it to the user's DM."""
+    try:
+        path = await anime.download_episode(sid, ep, quality, title)
+        try:
+            await _bot.send_document(uid, str(path),
+                                     caption=f"🎬 {esc(cut(title or sid, 80))} · Episode {esc(str(ep))}")
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception as exc:
+        log.warning("web anime download failed for %s ep %s: %r", sid, ep, exc)
+        try:
+            await ui.send(_bot, uid, ui.note(
+                f"⚠️ Anime download failed for <b>{esc(cut(title or sid, 60))}</b> episode {esc(str(ep))}. "
+                "Try again from the web app or the bot."))
+        except Exception:
+            pass
+
+
+async def _anime_subs(uid: int):
+    return 200, {"items": [{"id": r.get("id"), "sid": r.get("sid"), "title": r.get("title"),
+                            "quality": r.get("quality"), "last": r.get("last"),
+                            "error": cut(str(r.get("error") or ""), 120)}
+                           for r in await anime_watch.user_tracks(uid)]}
+
+
+# ------------------------------------------------------------------ admin API
+async def _health(uid: int):
+    denied = await _admin_only(uid)
+    if denied:
+        return denied
+    stats = await db.stats()
+    info = await asyncio.to_thread(sysinfo.collect)
+    keepalive = {}
+    try:
+        import keep_alive
+
+        keepalive = keep_alive.health_snapshot()
+    except Exception:
+        pass
+    return 200, {
+        "role": await _role(uid), "mode": mode.current(),
+        "uptime_seconds": int(time.monotonic() - _started),
+        "system": info, "db": stats,
+        "jobs": {"running": len(jobs.running), "waiting": len(jobs.waiting), "batches": len(jobs.batches)},
+        "counts": {"manga_sites": len(engine.SITES), "anime_sites": len(anime_sites.SITES),
+                   "engines": engine.engine_count()},
+        "keepalive": keepalive, "log_buffer": len(_LOGBUF.items),
+    }
+
+
+def _sites() -> dict:
+    manga = []
+    for key, site in engine.SITES.items():
+        fails = engine.health.fails.get(key, 0)
+        state = "down" if engine.health.is_down(key) else "shaky" if fails else "good"
+        manga.append({"key": key, "name": site.name, "lang": site.lang, "adult": bool(site.adult),
+                      "state": state, "fails": fails, "error": cut(str(engine.health.error.get(key, "")), 120)})
+    anime_list = [{"key": key, "name": site.name, "adult": bool(site.adult),
+                   "state": anime_sites.health_state(key),
+                   "fails": getattr(anime_sites, "_fails", {}).get(key, 0)}
+                  for key, site in anime_sites.SITES.items()]
+    return {"manga": manga, "anime": anime_list, "anime_counts": list(anime_sites.health_counts())}
+
+
+def _restart_now() -> None:
+    os.chdir(config.ROOT)
+    os.execv(sys.executable, [sys.executable, "-B", str(config.ROOT / "bot.py")])
+
+
+async def _check_all(uid: int):
+    rows = [r for r in await db.user_tracks(uid) if not r["paused"]]
+    if rows:
+        asyncio.ensure_future(watch.check(rows))
+    return {"ok": True, "tracks": len(rows)}
+
+
+# ------------------------------------------------------------------ routing
+def _auth(data: dict):
+    init_data = str(data.get("initData") or "").strip()
+    if init_data:
+        user = validate_init_data(init_data)
+        if not user:
+            return _json(401, {"error": "bad initData — open the app from Telegram"})
+        me = _run(_auth_from_init(user), timeout=30)
+        if not me:
+            return _json(403, {"error": "banned"})
+        return _json(200, me)
+    try:
+        uid = int(data.get("uid"))
+    except Exception:
+        uid = 0
+    key = str(data.get("key") or "")
+    if config.DASHBOARD_KEY and uid in config.OWNERS and hmac.compare_digest(key, config.DASHBOARD_KEY):
+        me = _run(_auth_from_init({"id": uid, "first_name": "", "username": ""}), timeout=30)
+        return _json(200, me or {"token": issue_token(uid), "uid": uid, "role": "owner"})
+    return _json(401, {"error": "unauthorized"})
+
+
+def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
+    data = _body_json(body) if method == "POST" else {}
+    if path == "/api/auth" and method == "POST":
+        return _auth(data)
+    token = (headers.get("authorization") or "").removeprefix("Bearer ").strip() \
+        or headers.get("x-webapp-token") or ""
+    uid = check_token(token)
+    if not uid:
+        return _json(401, {"error": "unauthorized"})
+    parts = [p for p in path.split("/") if p]  # ["api", ...]
+    head = parts[1] if len(parts) > 1 else ""
+
+    if path == "/api/me" and method == "GET":
+        return _json(200, _run(_me(uid), timeout=30))
+    if path == "/api/health" and method == "GET":
+        return _json(*_run(_health(uid), timeout=60))
+    if path == "/api/logs" and method == "GET":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        try:
+            since = int(query.get("since") or 0)
+        except ValueError:
+            since = 0
+        entries, nxt = log_entries(since)
+        return _json(200, {"entries": entries, "next": nxt})
+    if path == "/api/sites" and method == "GET":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        return _json(200, _sites())
+    if path == "/api/admin/site-reset" and method == "POST":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        kind, key = str(data.get("kind") or ""), str(data.get("key") or "")
+        if kind == "manga" and key in engine.SITES:
+            engine.health.good(key)
+        elif kind == "anime" and key in anime_sites.SITES:
+            getattr(anime_sites, "_fails", {}).pop(key, None)
+            getattr(anime_sites, "_down_at", {}).pop(key, None)
+        else:
+            return _json(400, {"error": "unknown site"})
+        return _json(200, {"ok": True})
+    if path == "/api/admin/restart" and method == "POST":
+        if _run(_role(uid), timeout=30) != "owner":
+            return _json(403, {"error": "owner only"})
+        threading.Timer(0.3, _restart_now).start()
+        return _json(200, {"ok": True})
+    if path == "/api/admin/check-all" and method == "POST":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        return _json(200, _run(_check_all(uid), timeout=60))
+
+    if path == "/api/search" and method == "GET":
+        q = (query.get("q") or "").strip()
+        if len(q) < 2:
+            return _json(400, {"error": "type at least 2 characters"})
+        return _json(*_run(_search(uid, q[:120])))
+    if head == "manga" and len(parts) == 3 and method == "GET":
+        return _json(*_run(_manga_detail(uid, parts[2])))
+    if path == "/api/download" and method == "POST":
+        return _json(*_run(_download(uid, str(data.get("ref") or ""), data.get("keys"))))
+    if path == "/api/follow" and method == "POST":
+        start = data.get("start")
+        try:
+            start = None if start is None else max(float(start), 0.0)
+        except (TypeError, ValueError):
+            return _json(400, {"error": "bad start"})
+        return _json(*_run(_follow(uid, str(data.get("ref") or ""), data.get("chat_id"), start)))
+    if path == "/api/follows" and method == "GET":
+        return _json(*_run(_follows(uid)))
+    if head == "follow" and len(parts) == 4 and method == "POST":
+        return _json(*_run(_follow_action(uid, parts[2], parts[3])))
+    if head == "follow" and len(parts) == 3 and method == "DELETE":
+        return _json(*_run(_follow_action(uid, parts[2], "delete")))
+
+    if path == "/api/channels" and method == "GET":
+        return _json(*_run(_channels(uid)))
+    if path == "/api/channels/link" and method == "POST":
+        return _json(*_run(_link_channel(uid, data.get("ref"))))
+    if path == "/api/channels/unlink" and method == "POST":
+        return _json(*_run(_unlink_channel(uid, data.get("chat_id") or 0)))
+
+    if path == "/api/queue" and method == "GET":
+        return _json(200, _queue(uid))
+    if path == "/api/queue/stop" and method == "POST":
+        return _json(*_run(_stop(uid, data.get("task_id"))))
+
+    if path == "/api/settings" and method == "GET":
+        return _json(200, _run(_settings_get(uid)))
+    if path == "/api/settings" and method == "POST":
+        return _json(*_run(_settings_set(uid, data.get("values") or {})))
+
+    if path == "/api/anime/search" and method == "GET":
+        q = (query.get("q") or "").strip()
+        if len(q) < 2:
+            return _json(400, {"error": "type at least 2 characters"})
+        return _json(*_run(_anime_search(uid, q[:120])))
+    if path == "/api/anime/series" and method == "GET":
+        return _json(*_run(_anime_series(query.get("sid") or "")))
+    if path == "/api/anime/download" and method == "POST":
+        sid, ep = str(data.get("sid") or ""), str(data.get("ep") or "")
+        quality = str(data.get("quality") or "720")
+        if quality not in ("480", "720", "1080", "best"):
+            quality = "720"
+        if not sid or not ep:
+            return _json(400, {"error": "sid and ep are required"})
+        _spawn(_anime_download(uid, sid, ep, quality, str(data.get("title") or "")))
+        return _json(200, {"ok": True, "message": "The episode will arrive in your DM."})
+    if path == "/api/anime/subs" and method == "GET":
+        return _json(*_run(_anime_subs(uid)))
+    if path == "/api/anime/sub" and method == "POST":
+        return _json(*_run(_anime_sub(uid, data)))
+    if head == "anime" and len(parts) == 4 and parts[2] == "sub" and method == "DELETE":
+        return _json(200, {"ok": _run(_anime_unsub(uid, parts[3]), timeout=30)})
+
+    return _json(404, {"error": "not found"})
+
+
+async def _anime_sub(uid: int, data: dict):
+    sid = str(data.get("sid") or "")
+    if not sid:
+        return 400, {"error": "sid is required"}
+    quality = str(data.get("quality") or "720")
+    if quality not in ("480", "720", "1080", "best"):
+        quality = "720"
+    row = await anime_watch.follow(uid, uid, sid, str(data.get("title") or ""), quality)
+    return 200, {"ok": True, "id": row.get("id")}
+
+
+async def _anime_unsub(uid: int, track_id: str) -> bool:
+    return await anime_watch.unfollow(uid, track_id)
+
+
+def handle(method: str, raw_path: str, headers: dict, body: bytes):
+    """Transport-free entry point (keep_alive adapts HTTP to this)."""
+    try:
+        parsed = urlparse(raw_path)
+        path = parsed.path
+        if len(path) > 1:
+            path = path.rstrip("/")
+        if path == "/app":
+            if method not in ("GET", "HEAD"):
+                return _json(405, {"error": "method not allowed"})
+            return 200, "text/html; charset=utf-8", PAGE.encode("utf-8")
+        if path.startswith("/api/"):
+            query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            lowered = {str(k).lower(): v for k, v in (headers or {}).items()}
+            return _api(method, path, query, lowered, body or b"")
+        return _json(404, {"error": "not found"})
+    except Exception:
+        log.exception("webapp request failed")
+        return _json(500, {"error": "internal error"})

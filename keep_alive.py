@@ -344,11 +344,40 @@ def _watchdog_loop(stop_event: threading.Event) -> None:
         unhealthy_components = current_unhealthy
 
 
+def _webapp_respond(handler: BaseHTTPRequestHandler, include_body: bool = True) -> None:
+    """Delegate /app and /api/* to manhua.webapp (the Mini App + dashboard API)."""
+    try:
+        from manhua import webapp
+    except Exception:
+        handler.send_error(503)
+        return
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except ValueError:
+        length = 0
+    body = handler.rfile.read(length) if length > 0 and handler.command == "POST" else b""
+    headers = {key.lower(): value for key, value in handler.headers.items()}
+    status, content_type, payload = webapp.handle(handler.command, handler.path, headers, body)
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.send_header("Cache-Control", "no-store, max-age=0")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.end_headers()
+    if include_body:
+        try:
+            handler.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            log.debug("webapp client disconnected")
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "ManhuaHealth/1.1"
 
     def _respond(self, include_body: bool = True) -> None:
         path = self.path.split("?", 1)[0]
+        if path == "/app" or path.startswith("/api/"):
+            return _webapp_respond(self, include_body)
         if path not in ("/", "/health", "/ready", "/live", "/ping", "/selftest"):
             self.send_error(404)
             return
@@ -390,6 +419,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         self._respond(include_body=False)
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._respond()
 
     def log_message(self, format: str, *args: Any) -> None:
         log.debug("health HTTP %s - %s", self.address_string(), format % args)

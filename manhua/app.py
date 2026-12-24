@@ -95,6 +95,12 @@ def setup_logging() -> None:
     logger.remove()
     logger.add(lambda line: logging.getLogger("scraper").debug(line.rstrip()),
                level="WARNING", format="{name}: {message}", backtrace=False, diagnose=False)
+    try:
+        from . import webapp
+
+        webapp.install_log_buffer()  # the dashboard's live log tail reads from here
+    except Exception:
+        pass
 
 
 def make() -> Bot:

@@ -82,6 +82,12 @@ async def amain(bot) -> None:
 async def _run(bot) -> None:
     ui.emoji.load()
     wire(bot)
+    try:
+        from manhua import webapp
+
+        webapp.bind(asyncio.get_running_loop(), bot)
+    except Exception:
+        log.debug("web dashboard bind failed", exc_info=True)
 
     restored = 0
 

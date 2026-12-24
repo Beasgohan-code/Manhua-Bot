@@ -23,6 +23,7 @@ from wzgram.errors import MessageNotModified, RPCError
 from wzgram.types import (
     CallbackQuery,
     InlineKeyboardButton,
+    WebAppInfo,
     InlineKeyboardMarkup,
     InputMediaPhoto,
     InputRichMessage,
@@ -200,7 +201,7 @@ def _leading_emoji(text: str) -> tuple[str, str] | None:
 
 
 def btn(text: str, data: str | None = None, icon: str = "", color: str | None = None,
-        url: str | None = None, copy_text: str | None = None) -> InlineKeyboardButton:
+        url: str | None = None, copy_text: str | None = None, web_app: str | None = None) -> InlineKeyboardButton:
     """A button. ``icon`` is an emoji, shown as a premium icon where that is possible;
     a leading emoji in ``text`` is promoted to the icon the same way."""
     custom = emoji.id(icon) if icon else None
@@ -215,6 +216,7 @@ def btn(text: str, data: str | None = None, icon: str = "", color: str | None = 
         raise ValueError(f"button data is too long: {data}")
     return InlineKeyboardButton(
         text, callback_data=data, url=url, copy_text=copy_text,
+        web_app=WebAppInfo(url=web_app) if web_app else None,
         icon_custom_emoji_id=custom, style=STYLES[color],
     )
 

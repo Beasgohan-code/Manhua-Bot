@@ -13,7 +13,7 @@ from wzgram.enums import ChatMemberStatus, ChatType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from manhua import db, engine, files, jobs, prefs, router, ui, watch  # noqa: E402
+from manhua import db, engine, files, jobs, prefs, router, ui, watch, webapp  # noqa: E402
 from manhua.engine import Chapter, Manga  # noqa: E402
 from manhua.handlers import admin, channels, posts, search, settings, start, tracks  # noqa: E402,F401
 from manhua.handlers import anime as _anime_handlers  # noqa: E402,F401  (registers anime commands)
@@ -189,6 +189,8 @@ def fresh(tmp_path):
     settings._acting.clear()
     search._last.clear()
     search._results_page.clear()
+    webapp._loop = None
+    webapp._bot = None
     return tmp_path / "test.db"
 
 
@@ -6456,5 +6458,273 @@ def test_channels_page_notes_overflow(tmp_path):
         await router.on_button(bot, query("ch"))
         shown = bot.edits[-1][2]
         assert "more channels not shown" in shown
+
+    run(tmp_path, body)
+
+
+# ------------------------------------------------------------------ web app
+def _init_data(uid, token, first="Test", username="testuser"):
+    import hashlib
+    import hmac as _hmac
+    import json as _json
+    import time as _time
+    from urllib.parse import urlencode
+
+    pairs = {"auth_date": str(int(_time.time())), "query_id": "AAE",
+             "user": _json.dumps({"id": uid, "first_name": first, "username": username})}
+    check = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
+    secret = _hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+    pairs["hash"] = _hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    return urlencode(pairs)
+
+
+def _web_call(method, path, token="", body=None):
+    import json as _json
+
+    headers = {"authorization": f"Bearer {token}"} if token else {}
+    raw = _json.dumps(body).encode() if body is not None else b""
+    status, _ctype, payload = webapp.handle(method, path, headers, raw)
+    return status, _json.loads(payload or b"{}")
+
+
+async def _web_auth(bot, monkeypatch, uid=UID):
+    import config
+
+    monkeypatch.setattr(config, "BOT_TOKEN", "42:TESTTOKEN")
+    webapp.bind(asyncio.get_running_loop(), bot)
+    status, data = await asyncio.to_thread(
+        _web_call, "POST", "/api/auth", "", {"initData": _init_data(uid, "42:TESTTOKEN")})
+    assert status == 200 and data.get("token") and data.get("uid") == uid, data
+    return data["token"]
+
+
+def test_webapp_page_is_served():
+    status, ctype, payload = webapp.handle("GET", "/app", {}, b"")
+    assert status == 200 and ctype.startswith("text/html")
+    assert b"telegram-web-app.js" in payload and b"view-admin" in payload
+
+
+def test_webapp_init_data_auth_and_token(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        assert webapp.check_token(token) == UID
+
+        status, me = await asyncio.to_thread(_web_call, "GET", "/api/me", token)
+        assert status == 200 and me["uid"] == UID and me["role"] == "user"
+
+        bad = _init_data(UID, "42:TESTTOKEN")[:-1] + ("0" if _init_data(UID, "42:TESTTOKEN")[-1] != "0" else "1")
+        status, data = await asyncio.to_thread(_web_call, "POST", "/api/auth", "", {"initData": bad})
+        assert status == 401
+
+        status, _data = await asyncio.to_thread(_web_call, "GET", "/api/me", "")
+        assert status == 401  # no token, no access
+
+    run(tmp_path, body)
+
+
+def test_webapp_owner_key_login(tmp_path, monkeypatch):
+    import config
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "DASHBOARD_KEY", "sekret-key")
+        monkeypatch.setattr(config, "OWNERS", {UID})
+        webapp.bind(asyncio.get_running_loop(), bot)
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/auth", "", {"uid": UID, "key": "wrong"})
+        assert status == 401
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/auth", "", {"uid": UID, "key": "sekret-key"})
+        assert status == 200 and data["role"] == "owner", data
+
+    run(tmp_path, body)
+
+
+def test_webapp_health_sites_and_logs_admin_only(tmp_path, monkeypatch):
+    import config
+    import logging
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, _data = await asyncio.to_thread(_web_call, "GET", "/api/health", token)
+        assert status == 403  # plain users do not see the dashboard
+
+        monkeypatch.setattr(config, "OWNERS", {UID})
+        logging.getLogger("webtest").warning("marker-12345")
+        status, health = await asyncio.to_thread(_web_call, "GET", "/api/health", token)
+        assert status == 200 and health["counts"]["manga_sites"] == len(engine.SITES), health
+        assert health["db"]["users"] >= 1
+
+        status, sites = await asyncio.to_thread(_web_call, "GET", "/api/sites", token)
+        assert status == 200
+        asura = next(r for r in sites["manga"] if r["key"] == "asura")
+        assert asura["state"] in ("good", "shaky", "down")
+        assert sum(sites["anime_counts"]) == len(sites["anime"]) > 0
+
+        status, logs = await asyncio.to_thread(_web_call, "GET", "/api/logs?since=0", token)
+        assert status == 200 and any("marker-12345" in e["msg"] for e in logs["entries"])
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/site-reset", token, {"kind": "manga", "key": "asura"})
+        assert status == 200 and data["ok"]
+
+    run(tmp_path, body)
+
+
+def test_webapp_restart_is_owner_only(tmp_path, monkeypatch):
+    import config
+
+    calls = []
+    monkeypatch.setattr(webapp, "_restart_now", lambda: calls.append(1))
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, _data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/restart", token, {})
+        assert status == 403
+        monkeypatch.setattr(config, "OWNERS", {UID})
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/restart", token, {})
+        assert status == 200 and data["ok"]
+        for _ in range(20):
+            if calls:
+                break
+            await asyncio.sleep(0.1)
+        assert calls == [1]
+
+    run(tmp_path, body)
+
+
+def test_webapp_manga_search_detail_download(tmp_path, monkeypatch):
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/search?q=solo%20leveling", token)
+        assert status == 200 and data["items"] and data["items"][0]["title"] == "Solo Leveling", data
+        ref = data["items"][0]["ref"]
+
+        status, detail = await asyncio.to_thread(_web_call, "GET", f"/api/manga/{ref}", token)
+        assert status == 200 and detail["total_chapters"] == 3 and len(detail["chapters"]) == 3, detail
+
+        key = detail["chapters"][0]["key"]
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token, {"ref": ref, "keys": [key]})
+        assert status == 200 and data["chapters"] == 1, data
+        assert jobs.waiting, "the chapter was queued for DM delivery"
+
+        status, queue = await asyncio.to_thread(_web_call, "GET", "/api/queue", token)
+        assert status == 200 and queue["tasks"], queue
+
+    run(tmp_path, body)
+
+
+def test_webapp_follow_library_and_channels(tmp_path, monkeypatch):
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/search?q=solo%20leveling", token)
+        ref = data["items"][0]["ref"]
+        status, followed = await asyncio.to_thread(
+            _web_call, "POST", "/api/follow", token, {"ref": ref})
+        assert status == 200 and followed["id"], followed
+
+        status, mine = await asyncio.to_thread(_web_call, "GET", "/api/follows", token)
+        assert any(r["title"] == "Solo Leveling" for r in mine["items"])
+
+        status, paused = await asyncio.to_thread(
+            _web_call, "POST", f"/api/follow/{followed['id']}/pause", token, {})
+        assert status == 200 and paused["paused"] is True
+        status, mine = await asyncio.to_thread(_web_call, "GET", "/api/follows", token)
+        assert mine["items"][0]["paused"] is True
+
+        status, chans = await asyncio.to_thread(_web_call, "GET", "/api/channels", token)
+        assert status == 200 and chans["items"][0]["title"] == "My Channel", chans
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/channels/unlink", token, {"chat_id": CHAT})
+        assert status == 200 and data["ok"]
+        status, chans = await asyncio.to_thread(_web_call, "GET", "/api/channels", token)
+        assert chans["items"] == []
+
+    run(tmp_path, body)
+
+
+def test_webapp_settings_validation(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, current = await asyncio.to_thread(_web_call, "GET", "/api/settings", token)
+        assert status == 200 and current["format"] == "pdf" and current["merge"] == 1
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/settings", token, {"values": {"format": "bogus"}})
+        assert status == 400
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/settings", token,
+            {"values": {"format": "cbz", "merge": 5, "adult": True, "langs": ["en", "es"]}})
+        assert status == 200 and data["format"] == "cbz" and data["merge"] == 5 and data["adult"] is True
+
+    run(tmp_path, body)
+
+
+def test_webapp_anime_flow(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+
+    async def fake_search(q, adult=False, progress=None, on_found=None, keys=None, scope=""):
+        return [{"id": "gogo:frieren", "title": "Frieren", "cover": "https://x/c.jpg", "source": "GogoAnime"}]
+
+    async def fake_series(sid):
+        return {"id": sid, "title": "Frieren", "cover": "https://x/c.jpg",
+                "episodes": [{"num": "1", "title": "Episode 1"}, {"num": "2", "title": "Episode 2"}]}
+
+    async def fake_download(sid, ep, quality="720", title="", progress=None):
+        path = tmp_path / "ep.mp4job.mp4"
+        path.write_bytes(b"\x00" * 4096)
+        return path
+
+    monkeypatch.setattr(anime_mod, "search", fake_search)
+    monkeypatch.setattr(anime_mod, "series", fake_series)
+    monkeypatch.setattr(anime_mod, "download_episode", fake_download)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/anime/search?q=frieren", token)
+        assert status == 200 and data["items"][0]["sid"] == "gogo:frieren", data
+
+        status, series = await asyncio.to_thread(
+            _web_call, "GET", "/api/anime/series?sid=gogo:frieren", token)
+        assert status == 200 and series["total"] == 2 and series["episodes"][0]["num"] == "1", series
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/download", token,
+            {"sid": "gogo:frieren", "ep": "1", "quality": "720", "title": "Frieren"})
+        assert status == 200 and data["ok"]
+        for _ in range(30):
+            if bot.documents:
+                break
+            await asyncio.sleep(0.1)
+        assert bot.documents, "the episode file reached the user's DM"
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/sub", token, {"sid": "gogo:frieren", "title": "Frieren"})
+        assert status == 200 and data["ok"]
+        status, subs = await asyncio.to_thread(_web_call, "GET", "/api/anime/subs", token)
+        assert len(subs["items"]) == 1
+        status, data = await asyncio.to_thread(
+            _web_call, "DELETE", f"/api/anime/sub/{subs['items'][0]['id']}", token)
+        assert status == 200 and data["ok"]
 
     run(tmp_path, body)
