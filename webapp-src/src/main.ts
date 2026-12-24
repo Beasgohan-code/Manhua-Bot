@@ -54,14 +54,96 @@ let FOLLOW_ITEMS: FollowRow[] = [];
 let animeTitles: Record<string, string> = {};
 let curSeries: { sid: string; title: string } | null = null;
 
+/* ------------------------------------------------------- local storage */
+function storeGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function storeSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* private mode / quota — feature just stays off */
+  }
+}
+
+function recentList(kind: 'm' | 'a'): string[] {
+  try {
+    const raw: unknown = JSON.parse(storeGet(kind === 'm' ? 'mh-recent' : 'mh-recent-a') || '[]');
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function pushRecent(kind: 'm' | 'a', q: string): void {
+  const list = [q, ...recentList(kind).filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 6);
+  storeSet(kind === 'm' ? 'mh-recent' : 'mh-recent-a', JSON.stringify(list));
+  renderRecents(kind);
+}
+
+function renderRecents(kind: 'm' | 'a'): void {
+  const box = document.getElementById(kind === 'm' ? 'recentM' : 'recentA');
+  if (!box) return;
+  const list = recentList(kind);
+  box.innerHTML = list.length
+    ? `<span class="hint" style="font-size:12px">Recent</span>` +
+      list.map((q, i) => `<button type="button" class="rchip" onclick="useRecent('${kind}',${i})">🕘 ${esc(q)}</button>`).join('') +
+      `<button type="button" class="rchip" onclick="clearRecent('${kind}')">Clear</button>`
+    : '';
+}
+
+function useRecent(kind: 'm' | 'a', i: number): void {
+  const q = recentList(kind)[i];
+  if (!q) return;
+  if (kind === 'm') {
+    el<HTMLInputElement>('q').value = q;
+    syncClearBtns();
+    void doSearch();
+  } else {
+    el<HTMLInputElement>('aq').value = q;
+    syncClearBtns();
+    void doAnimeSearch();
+  }
+}
+
+function clearRecent(kind: 'm' | 'a'): void {
+  storeSet(kind === 'm' ? 'mh-recent' : 'mh-recent-a', '[]');
+  renderRecents(kind);
+}
+
+function clearSearch(kind: 'm' | 'a'): void {
+  if (kind === 'm') {
+    el<HTMLInputElement>('q').value = '';
+    el('results').innerHTML = '';
+    el('detail').innerHTML = '';
+    el('searchHint').textContent = '';
+    el<HTMLInputElement>('q').focus();
+  } else {
+    el<HTMLInputElement>('aq').value = '';
+    el('animeResults').innerHTML = '';
+    el('animeDetail').innerHTML = '';
+    el('animeHint').textContent = '';
+    el<HTMLInputElement>('aq').focus();
+  }
+  syncClearBtns();
+}
+
+function syncClearBtns(): void {
+  document.getElementById('qClear')?.classList.toggle('hidden', !el<HTMLInputElement>('q').value);
+  document.getElementById('aqClear')?.classList.toggle('hidden', !el<HTMLInputElement>('aq').value);
+}
+
 function toast(msg: string): void {
   const t = el('toast');
   t.textContent = msg;
-  t.style.display = 'block';
+  t.classList.add('show');
   window.clearTimeout(t._hide);
-  t._hide = window.setTimeout(() => {
-    t.style.display = 'none';
-  }, 3400);
+  t._hide = window.setTimeout(() => t.classList.remove('show'), 3400);
   tg?.HapticFeedback?.notificationOccurred('success');
 }
 
@@ -92,6 +174,22 @@ function enterApp(me: Me): void {
   void loadChannels();
   void loadQueue();
   void loadAnimeSubs();
+  renderRecents('m');
+  renderRecents('a');
+  syncClearBtns();
+  const placePill = (animate: boolean): void => {
+    const pill = document.getElementById('navPill');
+    const btn = document.querySelector<HTMLButtonElement>(`nav button[data-view="${VIEW}"]`);
+    if (pill && btn) fx.movePill(pill, btn, animate);
+  };
+  const saved = storeGet('mh-view') || '';
+  if (saved && saved !== 'search' && VIEW_ORDER.includes(saved) && !(saved === 'admin' && el('navAdmin').classList.contains('hidden'))) {
+    showView(saved);
+  } else {
+    window.requestAnimationFrame(() => placePill(false));
+  }
+  /* webfonts can shift button widths after first paint — re-seat the pill */
+  window.setTimeout(() => placePill(false), 700);
 }
 
 async function boot(): Promise<void> {
@@ -128,10 +226,28 @@ async function loginKey(): Promise<void> {
   }
 }
 
+const VIEW_ORDER = ['search', 'anime', 'library', 'channels', 'queue', 'settings', 'admin'];
+let pillInit = false;
+
 function showView(v: string): void {
+  const dir = Math.sign(VIEW_ORDER.indexOf(v) - VIEW_ORDER.indexOf(VIEW)) || 1;
   VIEW = v;
+  storeSet('mh-view', v);
+  try {
+    tg?.HapticFeedback?.selectionChanged();
+  } catch {
+    /* haptics are decorative */
+  }
   all<HTMLButtonElement>('nav button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   all<HTMLElement>('section').forEach((s) => s.classList.toggle('on', s.id === `view-${v}`));
+  const section = document.getElementById(`view-${v}`);
+  if (section) fx.viewIn(section, dir);
+  const pill = document.getElementById('navPill');
+  const btn = document.querySelector<HTMLButtonElement>(`nav button[data-view="${v}"]`);
+  if (pill && btn) {
+    fx.movePill(pill, btn, pillInit);
+    pillInit = true;
+  }
   if (v === 'library') void loadFollows();
   if (v === 'channels') void loadChannels();
   if (v === 'queue') void loadQueue();
@@ -148,7 +264,7 @@ function showView(v: string): void {
 function posterHTML(m: SearchItem, onclick: string): string {
   const initial = esc((m.title || '?').trim().charAt(0).toUpperCase() || '?');
   const img = m.poster
-    ? `<img src="${esc(m.poster)}" loading="lazy" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
+    ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
   return `<div class="poster-card" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
@@ -176,6 +292,7 @@ async function doSearch(): Promise<void> {
       : 'Nothing found — try fewer words or the English title.';
     el('results').innerHTML = data.items.map((m) => posterHTML(m, `openManga('${jsStr(m.ref)}')`)).join('');
     fx.staggerIn('#results .poster-card');
+    if (data.items.length) pushRecent('m', q);
   } catch (e) {
     if (seq === mSeq) {
       el('searchHint').textContent = e instanceof Error ? e.message : 'search failed';
@@ -187,7 +304,10 @@ async function doSearch(): Promise<void> {
 }
 
 async function openManga(ref: string): Promise<void> {
-  el('detail').innerHTML = '<div class="glass sheet"><p class="hint">Opening…</p></div>';
+  el('detail').innerHTML =
+    '<div class="glass sheet"><div class="sheet-head"><div class="skel" style="width:104px;flex:0 0 auto"></div>' +
+    '<div style="flex:1"><div class="skel-line" style="width:72%"></div><div class="skel-line" style="width:44%"></div><div class="skel-line" style="width:88%"></div></div></div>' +
+    '<div class="skel-line" style="width:100%"></div><div class="skel-line" style="width:82%"></div><div class="skel-line" style="width:64%"></div></div>';
   try {
     const m = await api<MangaDetail>(`/api/manga/${encodeURIComponent(ref)}`);
     CURRENT = m;
@@ -195,7 +315,7 @@ async function openManga(ref: string): Promise<void> {
       .map((k) => `<span class="pill">${esc(k)}: ${esc(m.info[k])}</span>`)
       .join('');
     const cover = m.poster
-      ? `<img src="${esc(m.poster)}" onerror="this.style.display='none'">`
+      ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
       : `<div class="poster-fallback" style="border-radius:14px;aspect-ratio:3/4">${esc((m.title || '?').charAt(0))}</div>`;
     el('detail').innerHTML =
       `<div class="glass sheet"><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
@@ -223,22 +343,32 @@ async function openManga(ref: string): Promise<void> {
       `<button class="btn btn-glass" type="button" style="width:100%;margin-top:4px" onclick="followManga(event)">${m.followed ? '🔔 Following in DM — tap to re-follow / post' : '🔔 Follow this manga'}</button>` +
       `<div class="action-bar">` +
       (m.latest_key ? `<button class="btn btn-glass" type="button" onclick="downloadLatest(event)">📥 Latest<br><span style="font-size:11px;opacity:.75">${esc(m.latest_label)}</span></button>` : '') +
-      `<button class="btn btn-primary" type="button" onclick="downloadSelected(event)">📥 Download to DM</button></div></div>`;
+      `<button class="btn btn-primary" type="button" id="dlBtn" onclick="downloadSelected(event)">📥 Download to DM</button></div></div>`;
     el<HTMLSelectElement>('followStart').onchange = () =>
       el('followFrom').classList.toggle('hidden', el<HTMLSelectElement>('followStart').value !== 'num');
     el<HTMLSelectElement>('followChat').innerHTML =
       '<option value="">My DM</option>' +
       CHANNELS.map((c) => `<option value="${c.chat_id}">📢 ${esc(c.title)}</option>`).join('');
+    fx.revealIn('#detail .chap-row', 'chaps');
+    fx.pop(document.querySelector<HTMLElement>('#detail .sheet-cover'));
     window.setTimeout(() => el('detail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   } catch (e) {
     el('detail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to open')}</p></div>`;
   }
 }
 
+function updateDlCount(): void {
+  const btn = document.getElementById('dlBtn');
+  if (!btn) return;
+  const n = all<HTMLInputElement>('.ch:checked').length;
+  btn.textContent = n ? `📥 Download (${n}) to DM` : '📥 Download to DM';
+}
+
 function checkChapters(on: boolean): void {
   all<HTMLInputElement>('.ch').forEach((c) => {
     c.checked = on;
   });
+  updateDlCount();
 }
 
 function selectRange(): void {
@@ -261,6 +391,7 @@ function selectRange(): void {
     c.checked = hit;
     if (hit) picked++;
   });
+  updateDlCount();
   toast(`${picked} chapters selected`);
 }
 
@@ -353,6 +484,28 @@ async function loadFollows(): Promise<void> {
   }
 }
 
+const libPrev: Record<string, number> = {};
+
+function renderLibStats(): void {
+  const box = document.getElementById('libStats');
+  if (!box) return;
+  const stats: Array<[string, number, string]> = [
+    ['following', FOLLOW_ITEMS.length, 'Following'],
+    ['paused', FOLLOW_ITEMS.filter((r) => r.paused).length, 'Paused'],
+    ['channels', CHANNELS.length, 'Channels'],
+  ];
+  box.innerHTML = stats
+    .map(([k, v, label]) => `<div class="mini-stat"><div class="v" data-lib="${k}">${v}</div><div class="k">${label}</div></div>`)
+    .join('');
+  stats.forEach(([k, v]) => {
+    if (libPrev[k] !== v) {
+      const n = box.querySelector<HTMLElement>(`[data-lib="${k}"]`);
+      if (n) fx.countUp(n, v);
+      libPrev[k] = v;
+    }
+  });
+}
+
 function renderFollows(): void {
   const filterEl = document.getElementById('followFilter');
   const f = filterEl instanceof HTMLInputElement ? filterEl.value.toLowerCase() : '';
@@ -374,7 +527,8 @@ function renderFollows(): void {
         )
         .join('')
     : `<p class="hint">${FOLLOW_ITEMS.length ? 'Nothing matches the filter.' : 'Nothing followed yet — search a manga and press Follow.'}</p>`;
-  fx.staggerIn('#follows .row-card');
+  fx.revealIn('#follows .row-card', 'follows');
+  renderLibStats();
 }
 
 async function followAct(id: number, action: string, ev?: MouseEvent): Promise<void> {
@@ -408,7 +562,8 @@ async function loadChannels(): Promise<void> {
           .join('')
       : '<p class="hint">No channels linked yet.</p>';
     fillChannelSelects();
-    fx.staggerIn('#channels .row-card');
+    fx.revealIn('#channels .row-card', 'channels');
+    renderLibStats();
   } catch {
     /* silent */
   }
@@ -585,11 +740,12 @@ async function doAnimeSearch(): Promise<void> {
       .map(
         (r) =>
           `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
-          (r.cover ? `<img src="${esc(r.cover)}" onerror="this.style.display='none'">` : '') +
+          (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">` : '') +
           `<div style="min-width:0"><div class="tt">${esc(r.title)}</div><div class="ss">${esc(r.source || r.sid.split(':')[0])}</div></div></div>`,
       )
       .join('');
     fx.staggerIn('#animeResults .media-row');
+    if (data.items.length) pushRecent('a', q);
   } catch (e) {
     if (seq === aSeq) {
       el('animeHint').textContent = e instanceof Error ? e.message : 'search failed';
@@ -601,12 +757,13 @@ async function doAnimeSearch(): Promise<void> {
 }
 
 async function openSeries(sid: string): Promise<void> {
-  el('animeDetail').innerHTML = '<div class="glass sheet"><p class="hint">Loading episodes…</p></div>';
+  el('animeDetail').innerHTML =
+    '<div class="glass sheet"><div class="skel-line" style="width:55%"></div><div class="skel-line" style="width:80%"></div><div class="skel-line" style="width:35%"></div></div>';
   try {
     const s = await api<AnimeSeries>(`/api/anime/series?sid=${encodeURIComponent(sid)}`);
     curSeries = { sid, title: animeTitles[sid] || s.title };
     const cover = s.cover
-      ? `<img src="${esc(s.cover)}" onerror="this.style.display='none'">`
+      ? `<img src="${esc(s.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
       : `<div class="poster-fallback" style="border-radius:14px;aspect-ratio:3/4">${esc((s.title || '?').charAt(0))}</div>`;
     el('animeDetail').innerHTML =
       `<div class="glass sheet"><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
@@ -620,7 +777,7 @@ async function openSeries(sid: string): Promise<void> {
       `<div class="ep-grid">${s.episodes
         .map((e) => `<button type="button" class="ep-chip" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}</button>`)
         .join('')}</div></div>`;
-    fx.staggerIn('#animeDetail .ep-chip');
+    fx.revealIn('#animeDetail .ep-chip', 'eps');
     window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   } catch (e) {
     el('animeDetail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to load')}</p></div>`;
@@ -695,6 +852,7 @@ async function loadAnimeSubs(): Promise<void> {
           )
           .join('')
       : '<p class="hint">No anime auto-uploads yet.</p>';
+    fx.revealIn('#animeSubs .row-card', 'asubs');
   } catch {
     /* silent */
   }
@@ -757,6 +915,7 @@ async function loadHealth(): Promise<void> {
       (mem.percent != null ? ` · system RAM ${mem.percent}%` : '') +
       (h.keepalive?.status ? ` · server ${h.keepalive.status}` : '');
     all<HTMLElement>('#healthCards [data-count]').forEach((n) => fx.countUp(n, Number(n.dataset.count || 0)));
+    fx.revealIn('#healthCards .stat-tile', 'stats');
   } catch (e) {
     el('healthCards').innerHTML = `<p class="hint">${esc(e instanceof Error ? e.message : 'health unavailable')}</p>`;
   }
@@ -883,6 +1042,8 @@ window.setInterval(() => {
 el<HTMLSelectElement>('logLevel').addEventListener('change', resetLogs);
 el<HTMLInputElement>('logText').addEventListener('input', resetLogs);
 el<HTMLInputElement>('followFilter').addEventListener('input', renderFollows);
+el<HTMLInputElement>('q').addEventListener('input', syncClearBtns);
+el<HTMLInputElement>('aq').addEventListener('input', syncClearBtns);
 
 let mTimer = 0;
 let aTimer = 0;
@@ -910,6 +1071,54 @@ el<HTMLInputElement>('aq').addEventListener('keydown', (e: KeyboardEvent) => {
     void doAnimeSearch();
   }
 });
+
+/* live chapter count on the detail download button */
+el('detail').addEventListener('change', updateDlCount);
+
+/* keep the nav pill aligned when the layout shifts */
+window.addEventListener('resize', () => {
+  const pill = document.getElementById('navPill');
+  const btn = document.querySelector<HTMLButtonElement>(`nav button[data-view="${VIEW}"]`);
+  if (pill && btn) fx.movePill(pill, btn, false);
+});
+
+/* pull-to-refresh (ignored inside nested scrollers like the chapter list) */
+let ptrY: number | null = null;
+document.addEventListener(
+  'touchstart',
+  (e: TouchEvent) => {
+    const inNested = e.target instanceof HTMLElement && e.target.closest('.chap-list,.logbox');
+    ptrY = window.scrollY <= 4 && !inNested ? e.touches[0].clientY : null;
+  },
+  { passive: true },
+);
+document.addEventListener(
+  'touchend',
+  (e: TouchEvent) => {
+    if (ptrY == null) return;
+    const dy = e.changedTouches[0].clientY - ptrY;
+    ptrY = null;
+    if (dy < 85 || window.scrollY > 4) return;
+    const ptr = document.getElementById('ptr');
+    ptr?.classList.add('on');
+    const done = (): void => {
+      window.setTimeout(() => ptr?.classList.remove('on'), 450);
+    };
+    if (VIEW === 'library') void loadFollows().then(done);
+    else if (VIEW === 'channels') void loadChannels().then(done);
+    else if (VIEW === 'queue') void loadQueue().then(done);
+    else if (VIEW === 'settings') void loadSettings().then(done);
+    else if (VIEW === 'anime') void loadAnimeSubs().then(done);
+    else if (VIEW === 'admin') {
+      void loadHealth();
+      void loadSites();
+      resetLogs();
+      done();
+    } else if (el<HTMLInputElement>('q').value.trim().length >= 2) void doSearch().then(done);
+    else done();
+  },
+  { passive: true },
+);
 
 // Inline onclick attributes call these globals.
 Object.assign(window, {
@@ -941,6 +1150,9 @@ Object.assign(window, {
   restartBot,
   toggleLogs,
   loginKey,
+  clearSearch,
+  useRecent,
+  clearRecent,
 });
 
 try {

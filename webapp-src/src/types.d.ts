@@ -18,7 +18,11 @@ interface TelegramWebAppLike {
   ready(): void;
   expand(): void;
   openLink(url: string): void;
-  HapticFeedback?: { notificationOccurred(kind: string): void };
+  HapticFeedback?: {
+    notificationOccurred(kind: string): void;
+    selectionChanged(): void;
+    impactOccurred(style: string): void;
+  };
 }
 
 interface Window {

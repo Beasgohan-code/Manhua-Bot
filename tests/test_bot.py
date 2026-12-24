@@ -6847,3 +6847,12 @@ def test_webapp_timeout_maps_to_504(tmp_path, monkeypatch):
         assert status == 504 and "busy" in data["error"], data
 
     run(tmp_path, body)
+
+
+def test_webapp_animation_layer_markers():
+    """The TS/animation pass ships its shell hooks (nav pill, recents,
+    library stats, pull-to-refresh spinner, skeleton lines)."""
+    from manhua.webapp_page import PAGE
+
+    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear"):
+        assert marker in PAGE

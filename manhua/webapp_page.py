@@ -100,7 +100,7 @@ button{font-family:inherit;cursor:pointer}
   border:1px solid var(--stroke-soft);background:rgba(255,255,255,.05);
   box-shadow:0 10px 28px rgba(2,2,12,.5);transition:transform .22s ease,box-shadow .22s ease}
 .poster-card:hover{transform:translateY(-4px) scale(1.015);box-shadow:0 18px 44px rgba(2,2,12,.65)}
-.poster-card img{width:100%;height:100%;object-fit:cover;display:block}
+.poster-card img{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .45s ease}
 .poster-fallback{width:100%;height:100%;display:grid;place-items:center;font-family:'Sora';font-size:42px;font-weight:800;
   background:linear-gradient(150deg,#312e81,#701a75 55%,#155e75);color:rgba(255,255,255,.85)}
 .poster-shade{position:absolute;inset:auto 0 0 0;height:62%;background:linear-gradient(to top,rgba(4,4,14,.92) 8%,transparent);pointer-events:none}
@@ -117,7 +117,7 @@ button{font-family:inherit;cursor:pointer}
 .sheet{margin-top:18px;padding:18px;animation:rise .4s cubic-bezier(.2,.8,.25,1) both}
 .sheet-head{display:flex;gap:16px}
 .sheet-cover{width:104px;flex:0 0 auto}
-.sheet-cover img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:14px;border:1px solid var(--stroke-soft);box-shadow:0 12px 30px rgba(2,2,12,.55);display:block}
+.sheet-cover img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:14px;border:1px solid var(--stroke-soft);box-shadow:0 12px 30px rgba(2,2,12,.55);display:block;opacity:0;transition:opacity .45s ease}
 .sheet-title{font-family:'Sora';font-size:20px;font-weight:800;line-height:1.2;margin:2px 0 6px}
 .pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .pill{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;
@@ -155,7 +155,7 @@ select.glass-input{appearance:none;-webkit-appearance:none}
   border:1px solid var(--stroke-soft);box-shadow:0 8px 28px rgba(2,2,12,.4),inset 0 1px 0 rgba(255,255,255,.1);
   transition:transform .18s ease}
 .media-row:hover{transform:translateY(-2px)}
-.media-row img{width:48px;height:66px;object-fit:cover;border-radius:10px;flex:0 0 auto;background:rgba(255,255,255,.08)}
+.media-row img{width:48px;height:66px;object-fit:cover;border-radius:10px;flex:0 0 auto;background:rgba(255,255,255,.08);opacity:0;transition:opacity .4s ease}
 .media-row .tt{font-weight:600;font-size:15px}
 .media-row .ss{color:var(--ink-dim);font-size:12.5px;margin-top:2px}
 .progress{height:7px;border-radius:99px;background:rgba(255,255,255,.1);margin-top:10px;overflow:hidden;border:1px solid var(--stroke-soft)}
@@ -212,18 +212,40 @@ nav{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(sa
   border:1px solid var(--stroke);box-shadow:0 18px 50px rgba(2,2,12,.6),inset 0 1px 0 rgba(255,255,255,.18)}
 nav::-webkit-scrollbar{display:none}
 nav button{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;color:var(--ink-faint);
-  font-size:10px;font-weight:600;padding:8px 12px;border-radius:16px;transition:all .2s ease;min-width:56px}
+  font-size:10px;font-weight:600;padding:8px 12px;border-radius:16px;transition:color .2s ease;min-width:56px;position:relative;z-index:1}
 nav button svg{width:20px;height:20px}
-nav button.on{background:var(--accent);color:#fff;box-shadow:0 8px 22px rgba(139,92,246,.5)}
+nav button.on{color:#fff}
+#navPill{position:absolute;top:7px;bottom:7px;left:0;width:0;border-radius:16px;background:var(--accent);z-index:0;opacity:0;
+  transition:opacity .25s ease;box-shadow:0 8px 22px rgba(139,92,246,.5)}
+#navPill.ready{opacity:1}
 
-section{display:none;padding-top:4px;animation:rise .35s cubic-bezier(.2,.8,.25,1) both}
+section{display:none;padding-top:4px}
 section.on{display:block}
-#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--nav-h) + 26px);z-index:50;display:none;max-width:92vw;text-align:center;
-  padding:12px 18px;border-radius:16px;font-size:14px;font-weight:500;
+#toast{position:fixed;left:50%;transform:translate(-50%,14px);opacity:0;visibility:hidden;bottom:calc(var(--nav-h) + 26px);z-index:50;max-width:92vw;text-align:center;
+  padding:12px 18px;border-radius:16px;font-size:14px;font-weight:500;pointer-events:none;
+  transition:opacity .3s ease,transform .32s cubic-bezier(.2,.8,.25,1),visibility .3s;
   background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(255,255,255,.07));
   backdrop-filter:blur(22px) saturate(190%);-webkit-backdrop-filter:blur(22px) saturate(190%);
   border:1px solid var(--stroke);box-shadow:0 16px 44px rgba(2,2,12,.6),inset 0 1px 0 rgba(255,255,255,.18)}
+#toast.show{opacity:1;transform:translate(-50%,0);visibility:visible}
 #login{margin-top:34px;padding:24px}
+.recents{display:flex;flex-wrap:wrap;gap:7px;margin-top:11px;align-items:center}
+.rchip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;font-size:12px;font-weight:600;color:var(--ink-dim);
+  background:rgba(255,255,255,.08);border:1px solid var(--stroke-soft);cursor:pointer;transition:transform .15s ease}
+.rchip:active{transform:scale(.94)}
+.clrbtn{flex:0 0 auto;width:30px;height:30px;border-radius:50%;border:1px solid var(--stroke-soft);background:rgba(255,255,255,.08);color:var(--ink-dim);font-size:15px;line-height:1;display:grid;place-items:center}
+.mini-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 4px}
+.mini-stat{padding:11px 12px;border-radius:16px;background:var(--glass);border:1px solid var(--stroke-soft);text-align:center}
+.mini-stat .v{font-family:'Sora';font-size:17px;font-weight:800}
+.mini-stat .k{color:var(--ink-dim);font-size:10.5px;margin-top:2px}
+.skel-line{height:13px;border-radius:8px;margin:10px 0;border:1px solid var(--stroke-soft);
+  background:linear-gradient(120deg,rgba(255,255,255,.05) 30%,rgba(255,255,255,.13) 50%,rgba(255,255,255,.05) 70%);background-size:220% 100%;animation:shimmer 1.3s infinite linear}
+#ptr{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translate(-50%,-48px);z-index:55;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;
+  background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(255,255,255,.07));backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid var(--stroke);transition:transform .3s cubic-bezier(.2,.8,.25,1);box-shadow:0 10px 30px rgba(2,2,12,.55)}
+#ptr.on{transform:translate(-50%,0)}
+#ptr i{width:19px;height:19px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#c7d2fe;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -248,6 +270,7 @@ section.on{display:block}
 
 <div id="app" class="hidden">
 <nav>
+  <div id="navPill"></div>
   <button data-view="search" class="on" onclick="showView('search')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>Search</button>
   <button data-view="anime" onclick="showView('anime')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8z"/></svg>Anime</button>
   <button data-view="library" onclick="showView('library')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>Library</button>
@@ -264,9 +287,11 @@ section.on{display:block}
     <div class="searchbar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
       <input id="q" placeholder="Solo Leveling, One Piece…">
+      <button class="clrbtn hidden" id="qClear" type="button" aria-label="Clear search" onclick="clearSearch('m')">×</button>
       <button class="btn btn-primary" type="button" onclick="doSearch()">Search</button>
     </div>
     <div class="hint" id="searchHint" style="margin-top:9px"></div>
+    <div class="recents" id="recentM"></div>
   </div>
   <div class="poster-grid" id="results"></div>
   <div id="detail"></div>
@@ -279,9 +304,11 @@ section.on{display:block}
     <div class="searchbar">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
       <input id="aq" placeholder="Frieren, Jujutsu Kaisen…">
+      <button class="clrbtn hidden" id="aqClear" type="button" aria-label="Clear search" onclick="clearSearch('a')">×</button>
       <button class="btn btn-primary" type="button" onclick="doAnimeSearch()">Search</button>
     </div>
     <div class="hint" id="animeHint" style="margin-top:9px"></div>
+    <div class="recents" id="recentA"></div>
   </div>
   <div class="list" id="animeResults"></div>
   <div id="animeDetail"></div>
@@ -292,6 +319,7 @@ section.on{display:block}
 <section id="view-library">
   <h2>Your library</h2>
   <div class="hint">New chapters land in your DM (or channel) the moment they drop.</div>
+  <div class="mini-stats" id="libStats"></div>
   <input id="followFilter" class="glass-input" placeholder="Filter followed manga…">
   <div class="list" id="follows"></div>
 </section>
@@ -361,6 +389,8 @@ section.on{display:block}
   <div class="logbox" id="logbox" style="margin-top:10px"></div>
 </section>
 </div>
+
+<div id="ptr"><i></i></div>
 
 <div id="toast"></div>
 

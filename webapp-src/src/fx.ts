@@ -147,3 +147,105 @@ export function burstFrom(target: HTMLElement | null, ev?: MouseEvent, big = fal
   const r = target.getBoundingClientRect();
   burstAt(r.left + r.width / 2, r.top + r.height / 2, big);
 }
+
+/** Sliding active-pill for the floating bottom nav. */
+export function movePill(pill: HTMLElement, btn: HTMLElement | null, animate = true): void {
+  if (!btn) return;
+  const nav = pill.parentElement;
+  if (!nav) return;
+  const nr = nav.getBoundingClientRect();
+  const br = btn.getBoundingClientRect();
+  const x = br.left - nr.left + nav.scrollLeft;
+  const w = br.width;
+  const cur = { x: parseFloat(pill.dataset.x || '0'), w: parseFloat(pill.dataset.w || '0') };
+  const apply = (cx: number, cw: number): void => {
+    pill.style.transform = `translateX(${cx}px)`;
+    pill.style.width = `${cw}px`;
+    pill.dataset.x = String(cx);
+    pill.dataset.w = String(cw);
+  };
+  pill.classList.add('ready');
+  if (!animate || !cur.w) {
+    apply(x, w);
+    return;
+  }
+  const state = { x: cur.x, w: cur.w };
+  try {
+    anime({
+      targets: state,
+      x,
+      w,
+      duration: 440,
+      easing: 'easeOutExpo',
+      update: () => apply(state.x, state.w),
+    });
+  } catch {
+    apply(x, w);
+  }
+}
+
+/** Directional entrance for a view section (slides with the nav order). */
+export function viewIn(section: HTMLElement, dir: number): void {
+  try {
+    anime({
+      targets: section,
+      opacity: [0, 1],
+      translateX: [dir * 26, 0],
+      translateY: [8, 0],
+      duration: 380,
+      easing: 'easeOutExpo',
+      complete: () => {
+        section.style.transform = '';
+        section.style.opacity = '';
+      },
+    });
+  } catch {
+    /* section is already visible; animation is decorative */
+  }
+}
+
+const revealObservers = new Map<string, IntersectionObserver>();
+
+/** Reveal long-list items as they scroll into view (one observer per list). */
+export function revealIn(itemSel: string, key: string): void {
+  const items = Array.from(document.querySelectorAll<HTMLElement>(itemSel));
+  if (!items.length) return;
+  revealObservers.get(key)?.disconnect();
+  revealObservers.delete(key);
+  if (!('IntersectionObserver' in window)) {
+    staggerIn(itemSel);
+    return;
+  }
+  items.forEach((n) => {
+    n.style.opacity = '0';
+    n.style.transform = 'translateY(16px)';
+  });
+  const io = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        const n = en.target as HTMLElement;
+        io.unobserve(n);
+        try {
+          anime({
+            targets: n,
+            opacity: [0, 1],
+            translateY: [16, 0],
+            duration: 480,
+            easing: 'easeOutExpo',
+            complete: () => {
+              n.style.opacity = '';
+              n.style.transform = '';
+            },
+          });
+        } catch {
+          n.style.opacity = '';
+          n.style.transform = '';
+        }
+      });
+    },
+    { threshold: 0.08 },
+  );
+  revealObservers.set(key, io);
+  items.forEach((n) => io.observe(n));
+}
