@@ -53,9 +53,14 @@ def plain(value: Any, depth: int = 0) -> Any:
     if depth > 5:
         return None
     if isinstance(value, (list, tuple)):
-        return [plain(item, depth + 1) for item in value]
+        return [plain(item, depth + 1) for item in value[:2000]]
     if type(value) is dict:
-        return {str(key): plain(item, depth + 1) for key, item in value.items()}
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if len(out) >= 1000:
+                break
+            out[str(key)] = plain(item, depth + 1)
+        return out
     return None
 
 
@@ -79,8 +84,14 @@ class Manga:
 
     @classmethod
     def load(cls, data: dict) -> Manga:
-        return cls(**{k: data.get(k) for k in ("site", "engine", "title", "url", "poster")},
-                   raw=data.get("raw") or {}, info=data.get("info") or {})
+        if not isinstance(data, dict):
+            data = {}
+        poster = data.get("poster")
+        return cls(site=str(data.get("site") or ""), engine=str(data.get("engine") or ""),
+                   title=str(data.get("title") or ""), url=str(data.get("url") or ""),
+                   poster=poster if isinstance(poster, str) and poster else None,
+                   raw=data.get("raw") if isinstance(data.get("raw"), dict) else {},
+                   info=data.get("info") if isinstance(data.get("info"), dict) else {})
 
 
 @dataclass
@@ -114,7 +125,13 @@ class Chapter:
 
     @classmethod
     def load(cls, data: dict) -> Chapter:
-        return cls(data["title"], data["url"], data.get("number"), data.get("group") or "", data.get("raw") or {})
+        if not isinstance(data, dict):
+            data = {}
+        number = data.get("number")
+        return cls(str(data.get("title") or ""), str(data.get("url") or ""),
+                   number if isinstance(number, (int, float)) and not isinstance(number, bool) else None,
+                   str(data.get("group") or ""),
+                   data.get("raw") if isinstance(data.get("raw"), dict) else {})
 
 
 # ------------------------------------------------------------------ the sites
@@ -895,7 +912,9 @@ class Engine:
     @property
     def base(self) -> str:
         url = getattr(self.scraper, "url", None) or getattr(self.scraper, "base_url", "")
-        return url if isinstance(url, str) else url.geturl()
+        if isinstance(url, str):
+            return url
+        return url.geturl() if hasattr(url, "geturl") else ""
 
     def retarget(self, manga: Manga) -> Manga:
         """This series on this engine's current domain, when the site has moved."""
@@ -919,16 +938,24 @@ class WebsEngine(Engine):
 
     def __init__(self, name: str, scraper: Any):
         super().__init__(name, scraper)
-        first = next(iter(inspect.signature(scraper.get_pictures).parameters))
-        self.data_first = first == "data"
+        params = list(inspect.signature(scraper.get_pictures).parameters)
+        self.data_first = bool(params) and params[0] == "data"
 
     async def search(self, query: str) -> list[dict]:
-        found = await self.scraper.search(query)
+        found = self.scraper.search(query)
+        if inspect.isawaitable(found):
+            found = await found
         out = []
         for item in found or []:
-            if isinstance(item, dict) and item.get("title") and item.get("url"):
-                raw = plain(item)
-                out.append({"title": raw["title"], "url": raw["url"], "poster": _picture(raw.get("poster"), self.base), "raw": raw})
+            if not isinstance(item, dict):
+                continue
+            title = " ".join(str(item.get("title") or "").split())
+            url = str(item.get("url") or "").strip()
+            if not title or not url:
+                continue
+            raw = plain(item)
+            out.append({"title": str(raw.get("title") or title), "url": str(raw.get("url") or url),
+                        "poster": _picture(raw.get("poster"), self.base), "raw": raw})
         return out
 
     async def _rows(self, data: dict) -> list[dict]:
@@ -942,7 +969,9 @@ class WebsEngine(Engine):
     async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
         start = {**manga.raw, "title": manga.title, "url": manga.url}
         start.setdefault("poster", manga.poster)
-        data = await self.scraper.get_chapters(dict(start))
+        data = self.scraper.get_chapters(dict(start))
+        if inspect.isawaitable(data):
+            data = await data
         if not data:
             raise SourceError("no answer from the site")
         rows = await self._rows(data)
@@ -953,7 +982,10 @@ class WebsEngine(Engine):
             group = str(row.get("group") or row.get("group_name") or row.get("scanlator") or "")
             if not group and title.endswith(")") and self.name == "S:comick":
                 title, _, group = title[:-1].rpartition(" (")
-            chapters.append(Chapter(title, str(row["url"]), group=group, raw=raw))
+            url = str(row.get("url") or "").strip()
+            if not url:
+                continue
+            chapters.append(Chapter(title, url, group=group, raw=raw))
         extra = {"title": data.get("title"), "poster": data.get("poster"), "info": read_info(data.get("msg") or "")}
         return extra, chapters
 
@@ -961,7 +993,10 @@ class WebsEngine(Engine):
         data = {**chapter.raw, "title": chapter.title, "url": chapter.url,
                 "manga_title": manga.title, "poster": manga.poster}
         call = self.scraper.get_pictures
-        return await (call(data, chapter.url) if self.data_first else call(chapter.url, data)) or []
+        result = call(data, chapter.url) if self.data_first else call(chapter.url, data)
+        if inspect.isawaitable(result):
+            result = await result
+        return _clean_pages(result, chapter.url)
 
 
 class ClientEngine(Engine):
@@ -969,13 +1004,22 @@ class ClientEngine(Engine):
 
     async def search(self, query: str) -> list[dict]:
         found = await self.scraper.search(query)
-        return [{"title": str(card.name), "url": str(card.url), "poster": _picture(card.picture_url, self.base), "raw": {}}
-                for card in found or [] if card and card.name and card.url]
+        out = []
+        for card in found or []:
+            name, url = getattr(card, "name", None), getattr(card, "url", None)
+            if not name or not url:
+                continue
+            out.append({"title": " ".join(str(name).split()), "url": str(url).strip(),
+                        "poster": _picture(getattr(card, "picture_url", None), self.base), "raw": {}})
+        return out
 
     async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
         out: list[Chapter] = []
         async for item in self.scraper.iter_chapters(manga.url, manga.title):
-            out.append(Chapter(str(item.name), str(item.url)))
+            name, url = getattr(item, "name", None), getattr(item, "url", None)
+            if name is None or url is None or not str(url).strip():
+                continue
+            out.append(Chapter(str(name), str(url).strip()))
             if len(out) >= MAX_CHAPTERS:
                 break
         return {}, out
@@ -985,7 +1029,9 @@ class ClientEngine(Engine):
 
         card = MangaCard(self.scraper, manga.title, manga.url, manga.poster or "")
         item = MangaChapter(self.scraper, chapter.title, chapter.url, card, [])
-        return (await self.scraper.set_pictures(item)).pictures or []
+        result = await self.scraper.set_pictures(item)
+        pictures = result if isinstance(result, (list, tuple)) else getattr(result, "pictures", None)
+        return _clean_pages(pictures, chapter.url)
 
 
 # ------------------------------------------------------------------ the scraper thread
@@ -1145,10 +1191,15 @@ async def _search(site: Site, query: str, wait: float) -> list[Manga]:
                 if rows:
                     seen, out = set(), []
                     for row in rows:
-                        if row["url"] not in seen:
-                            seen.add(row["url"])
-                            out.append(Manga(site.key, name, " ".join(row["title"].split()), row["url"],
-                                             _picture(row["poster"]), row["raw"]))
+                        if not isinstance(row, dict):
+                            continue
+                        row_url = str(row.get("url") or "").strip()
+                        row_title = " ".join(str(row.get("title") or "").split())
+                        if not row_url or not row_title or row_url in seen:
+                            continue
+                        seen.add(row_url)
+                        out.append(Manga(site.key, name, row_title, row_url,
+                                         _picture(row.get("poster")), row.get("raw") or {}))
                     return out
         finally:
             for task in tasks:
@@ -1169,23 +1220,55 @@ def _picture(url: Any, base: str = "") -> str | None:
     if not isinstance(url, str) or not url.strip():
         return None
     url = url.strip()
+    if any(ch.isspace() for ch in url) or any(ch in url for ch in '<>"\''):
+        return None
     if url.startswith("file://"):
         return url  # pages a scraper reassembled on disk (vinetheme fragments)
     if url.startswith("//"):
         return "https:" + url
-    if url.startswith("http"):
+    if url.startswith(("http://", "https://")):
         return url
     if base:
         joined = urljoin(base, url)
-        return joined if joined.startswith("http") else None
+        return joined if joined.startswith(("http://", "https://")) else None
     return None
+
+
+def _clean_pages(values: Any, base: str = "") -> list[str]:
+    """Page URLs from a scraper, sanitised: absolute http(s)/file URLs only
+    (site-relative ones resolved against the chapter URL), deduped in
+    order and capped. A scraper returning a bare string, a generator of
+    junk or None yields [] instead of feeding characters to the downloader."""
+    if not isinstance(values, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if isinstance(value, str):
+            v = value.strip()
+            # a bare word ("junk") is not a page path; only resolve values
+            # that look like one (contain a path separator or a dot)
+            if v and not v.startswith(("http://", "https://", "//", "file://")) \
+                    and "/" not in v and "." not in v:
+                continue
+        url = _picture(value, base)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+        if len(out) >= 5000:
+            break
+    return out
 
 
 def retarget_url(url: str, base: str) -> str:
     """The same address on a site's current domain (sites move domains often)."""
-    if not url or not base:
+    if not isinstance(url, str) or not isinstance(base, str) or not url or not base:
         return url
-    here, there = urlparse(url), urlparse(base)
+    try:
+        here, there = urlparse(url), urlparse(base)
+    except ValueError:
+        return url
     if not here.netloc or not there.netloc or here.netloc == there.netloc:
         return url
     return urlunparse((there.scheme or here.scheme, there.netloc, here.path,

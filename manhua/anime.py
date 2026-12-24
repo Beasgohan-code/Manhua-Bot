@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -47,13 +48,35 @@ query($showId: String!, $episodeString: String!) {
 }"""
 
 
+def _http_get(url: str, timeout: float = 15, **kw):
+    """requests.get with one retry on transient failures (connection errors
+    and 429/5xx, honouring Retry-After) and split connect/read timeouts.
+    The direct-fetch scrapers below (AllAnime/Pahe/Gogo) all go through
+    this instead of trusting a single attempt."""
+    limit = tuple(timeout) if isinstance(timeout, (tuple, list)) else (min(5, timeout), timeout)
+    for attempt in (0, 1):
+        try:
+            resp = requests.get(url, timeout=limit, **kw)
+        except Exception as exc:
+            if attempt == 0:
+                time.sleep(0.25)
+                continue
+            log.debug("GET %s failed: %r", url, exc)
+            return None
+        if getattr(resp, "status_code", None) in (429, 500, 502, 503, 504) and attempt == 0:
+            time.sleep(anime_sites._retry_delay(resp))
+            continue
+        return resp
+    return None
+
+
 def _blocking_gql(query: str, variables: dict[str, Any]) -> dict | None:
     import json
 
     try:
-        reply = requests.get(API, params={"variables": json.dumps(variables), "query": query},
-                             headers=HEADERS, timeout=20)
-        if reply.status_code != 200:
+        reply = _http_get(API, params={"variables": json.dumps(variables), "query": query},
+                          headers=HEADERS, timeout=20)
+        if reply is None or reply.status_code != 200:
             return None
         data = reply.json()
         return data if isinstance(data, dict) else None
@@ -82,7 +105,7 @@ async def _search_allanime(query: str) -> list[dict[str, Any]]:
             "id": sid,
             "title": " ".join(str(show.get("name") or sid).split()),
             "url": f"{BASE}/anime/{sid}",
-            "cover": show.get("thumbnail") or "",
+            "cover": str(show.get("thumbnail") or ""),
             "source": "AllAnime",
         })
     return out
@@ -90,20 +113,23 @@ async def _search_allanime(query: str) -> list[dict[str, Any]]:
 
 def _blocking_pahe_search(query: str) -> list[dict[str, Any]]:
     try:
-        reply = requests.get("https://animepahe.ru/api", params={"m": "search", "q": query},
-                             headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
-                             timeout=15)
-        data = reply.json() if reply.status_code == 200 else {}
+        reply = _http_get("https://animepahe.ru/api", params={"m": "search", "q": query},
+                          headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
+                          timeout=15)
+        data = reply.json() if reply is not None and reply.status_code == 200 else {}
     except Exception as exc:
         log.debug("animepahe search failed: %r", exc)
         return []
+    items = data.get("data") if isinstance(data, dict) else None
     out = []
-    for item in (data.get("data") or [])[:15]:
+    for item in (items if isinstance(items, list) else [])[:15]:
+        if not isinstance(item, dict):
+            continue
         sess = item.get("session")
         if not sess:
             continue
         out.append({"id": f"pahe:{sess}", "title": " ".join(str(item.get("title") or sess).split()),
-                    "url": f"https://animepahe.ru/anime/{sess}", "cover": item.get("poster") or "",
+                    "url": f"https://animepahe.ru/anime/{sess}", "cover": str(item.get("poster") or ""),
                     "source": "AnimePahe"})
     return out
 
@@ -114,8 +140,8 @@ def _blocking_gogo_search(query: str) -> list[dict[str, Any]]:
 
     base = "https://anitaku.io"
     try:
-        reply = requests.get(f"{base}/search.html", params={"keyword": query}, headers=HEADERS, timeout=15)
-        if reply.status_code != 200:
+        reply = _http_get(f"{base}/search.html", params={"keyword": query}, headers=HEADERS, timeout=15)
+        if reply is None or reply.status_code != 200:
             return []
         soup = BeautifulSoup(reply.text, "html.parser")
     except Exception as exc:
@@ -309,20 +335,26 @@ def group_results(query: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]
 async def _pahe_series(sid: str) -> dict[str, Any] | None:
     def fetch():
         episodes = []
+        seen_sessions: set = set()
         title = ""   # the release API has no series title; callers fall back to the search result title
         cover = ""
         for page in range(1, 6):
             try:
-                reply = requests.get("https://animepahe.ru/api", params={"m": "release", "id": sid,
-                                     "sort": "episode_asc", "page": page},
-                                     headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
-                                     timeout=15)
-                data = reply.json() if reply.status_code == 200 else {}
+                reply = _http_get("https://animepahe.ru/api", params={"m": "release", "id": sid,
+                                  "sort": "episode_asc", "page": page},
+                                  headers={**HEADERS, "Cookie": "__ddg2_=1", "Referer": "https://animepahe.ru/"},
+                                  timeout=15)
+                data = reply.json() if reply is not None and reply.status_code == 200 else {}
             except Exception:
                 break
-            if not data.get("data"):
+            if not isinstance(data, dict) or not isinstance(data.get("data"), list) or not data["data"]:
                 break
             for ep in data["data"]:
+                if not isinstance(ep, dict) or not ep.get("session"):
+                    continue
+                if ep["session"] in seen_sessions:
+                    continue  # API pages can repeat an episode; fetch it once
+                seen_sessions.add(ep["session"])
                 if not title:
                     # only unambiguous series-title fields; a plain "title" here would be the episode's
                     for field in ("anime_title", "animeTitle", "series_title"):
@@ -332,7 +364,8 @@ async def _pahe_series(sid: str) -> dict[str, Any] | None:
                             break
                 if not cover:
                     cover = str(ep.get("poster") or ep.get("cover") or ep.get("image") or "")
-                num = str(ep.get("episode"))
+                raw_num = ep.get("episode")
+                num = str(raw_num) if raw_num is not None else str(len(episodes) + 1)
                 sess = ep.get("session")
                 episodes.append({"num": num, "title": f"Episode {num}", "url": f"https://animepahe.ru/play/{sid}/{sess}",
                                  "session": sess})
@@ -349,8 +382,8 @@ def _gogo_series(slug: str) -> dict[str, Any] | None:
 
     base = "https://anitaku.io"
     try:
-        reply = requests.get(f"{base}/category/{slug}", headers=HEADERS, timeout=15)
-        if reply.status_code != 200:
+        reply = _http_get(f"{base}/category/{slug}", headers=HEADERS, timeout=15)
+        if reply is None or reply.status_code != 200:
             return None
         soup = BeautifulSoup(reply.text, "html.parser")
     except Exception as exc:
@@ -401,10 +434,13 @@ async def series(sid: str) -> dict[str, Any] | None:
         except (TypeError, ValueError):
             return 0.0
 
-    episodes = [{"num": str(n), "title": f"Episode {n}", "url": f"{BASE}/watch/{sid}/{n}"}
-                for n in sorted(nums, key=order)]
+    episodes, seen_nums = [], set()
+    for n in sorted(nums, key=order):
+        if str(n) not in seen_nums:
+            seen_nums.add(str(n))
+            episodes.append({"num": str(n), "title": f"Episode {n}", "url": f"{BASE}/watch/{sid}/{n}"})
     return {"id": sid, "title": " ".join(str(show.get("name") or sid).split()),
-            "cover": show.get("thumbnail") or "", "episodes": episodes}
+            "cover": str(show.get("thumbnail") or ""), "episodes": episodes}
 
 
 def _decode_source(url: str) -> str:
@@ -771,8 +807,8 @@ def _headers_for(url: str, referer: str = "") -> dict[str, str]:
 def _sniff_streams(url: str) -> list[str]:
     """Fetch a watch/embed page and pull out direct mp4/m3u8/iframe URLs."""
     try:
-        reply = anime_sites._session().get(url, headers=_headers_for(url), timeout=10)
-        if reply.status_code != 200:
+        reply = anime_sites._get(url, headers=_headers_for(url), timeout=10)
+        if reply is None or reply.status_code != 200:
             return []
         return anime_sites._streams_from_html(reply.text, url)
     except Exception as exc:

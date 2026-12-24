@@ -5346,3 +5346,288 @@ def test_episode_listing_sorted_deduped_with_range(tmp_path, monkeypatch):
         assert "Episodes" in shown and "41" in shown
 
     run(tmp_path, body)
+
+
+def test_fetch_layer_retries_caps_and_blocks(monkeypatch):
+    from types import SimpleNamespace
+
+    from manhua import anime_sites
+
+    def SN(**kw):
+        return SimpleNamespace(**kw)
+
+    class ScriptedSession:
+        def __init__(self, items):
+            self.items = list(items)
+            self.calls = []
+
+        def get(self, url, headers=None, timeout=None, **kw):
+            self.calls.append(url)
+            item = self.items.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        post = get
+
+    def use(items):
+        fake = ScriptedSession(items)
+        monkeypatch.setattr(anime_sites, "_session", lambda: fake)
+        return fake
+
+    # transient 503 then success: exactly one retry, success counted
+    fake = use([SN(status_code=503, text="", headers={}),
+                SN(status_code=200, text="<html>ok</html>", headers={})])
+    snap = anime_sites._fetch_snapshot()
+    resp = anime_sites._get("https://x.example/a")
+    assert resp is not None and resp.status_code == 200 and len(fake.calls) == 2
+    ok_delta, _ = anime_sites._fetch_delta(snap)
+    assert ok_delta == 1
+
+    # a plain 404 is not retried, and the response still reaches the caller
+    fake = use([SN(status_code=404, text="nope", headers={})])
+    resp = anime_sites._get("https://x.example/missing")
+    assert resp is not None and resp.status_code == 404 and len(fake.calls) == 1
+
+    # connection error once, then success
+    fake = use([ConnectionError("reset"), SN(status_code=200, text="ok", headers={})])
+    resp = anime_sites._get("https://x.example/b")
+    assert resp is not None and resp.status_code == 200 and len(fake.calls) == 2
+
+    # two connection errors: give up as None (adapters treat it as "no page")
+    fake = use([ConnectionError("down"), ConnectionError("down")])
+    assert anime_sites._get("https://x.example/c") is None and len(fake.calls) == 2
+
+    # a bot-wall 200 page is a failure, not content
+    wall = ("<html><title>Just a moment...</title><script src="
+            "'https://challenges.cloudflare.com/turnstile'></script>Checking your browser</html>")
+    fake = use([SN(status_code=200, text=wall, headers={})])
+    assert anime_sites._get("https://x.example/protected") is None
+    assert anime_sites._looks_blocked(wall)
+    assert not anime_sites._looks_blocked("<title>Watch One Piece</title> cloudflareinsights")
+
+    # oversized pages are refused before they reach the parser
+    fake = use([SN(status_code=200, text="x", headers={"Content-Length": "99999999"})])
+    assert anime_sites._get("https://x.example/huge") is None
+
+    # non-http(s) URLs never reach the session at all
+    fake = use([])
+    assert anime_sites._get("javascript:alert(1)") is None
+    assert anime_sites._get("file:///etc/passwd") is None
+    assert anime_sites._get("") is None
+    assert fake.calls == []
+
+    # HiAnime mirrors: a gated mirror fails fast (no same-mirror retry),
+    # a transient 503 gets its one retry
+    class FakeCurl:
+        def __init__(self, items):
+            self.items = list(items)
+            self.calls = 0
+
+        def get(self, url, headers=None, impersonate=None, timeout=None):
+            self.calls += 1
+            return self.items.pop(0)
+
+    curl = FakeCurl([SN(status_code=403, text="blocked")])
+    monkeypatch.setattr(anime_sites, "_hianime_curl", lambda: curl)
+    assert anime_sites._hianime_get("https://hianime.at/x") == "" and curl.calls == 1
+    curl = FakeCurl([SN(status_code=503, text=""), SN(status_code=200, text="<html>eps</html>")])
+    monkeypatch.setattr(anime_sites, "_hianime_curl", lambda: curl)
+    assert anime_sites._hianime_get("https://hianime.at/x") == "<html>eps</html>" and curl.calls == 2
+
+    # coercion guards: scraped junk types must not crash the shared helpers
+    assert anime_sites._clean(None) == "" and anime_sites._clean(12.5) == "12.5"
+    assert anime_sites._soup(None).find("h1") is None
+    assert anime_sites._soup(b"<h1>x</h1>").select_one("h1").get_text() == "x"
+    assert anime_sites._url_is_junk("https://[::1/bad.mp4") is False  # malformed, not a crash
+    found = anime_sites._streams_from_html(
+        '<video src="https://[::1/v.mp4"></video><script>var u="https://cdn.example/ep1.mp4";</script>',
+        "https://s.example/watch/1")
+    assert "https://cdn.example/ep1.mp4" in found
+
+
+def test_search_health_answered_empty_is_not_down(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from manhua import anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        site = anime_sites.SITES["9anime"]
+
+        class OkSession:
+            def get(self, url, headers=None, timeout=None, **kw):
+                return SimpleNamespace(status_code=200, text="<html><body>no results</body></html>", headers={})
+
+            post = get
+
+        monkeypatch.setattr(anime_sites, "_session", lambda: OkSession())
+
+        def answered_empty(q):
+            anime_sites._get("https://9anime.example/search")  # a successful fetch, zero matches
+            return []
+
+        monkeypatch.setattr(site, "search", answered_empty)
+        await anime_sites.search_site("9anime", "definitely-not-a-show-xyz")
+        await anime_sites.search_site("9anime", "definitely-not-a-show-xyz")
+        assert not anime_sites.is_down("9anime")  # answered twice, no matches: still healthy
+
+        def silent_empty(q):
+            return []  # no fetch at all: legacy behaviour (strike) is preserved
+
+        monkeypatch.setattr(site, "search", silent_empty)
+        await anime_sites.search_site("9anime", "x")
+        await anime_sites.search_site("9anime", "x")
+        assert anime_sites.is_down("9anime") is True
+
+    run(tmp_path, body)
+
+
+def test_series_for_swallows_crashes_and_normalises(tmp_path, monkeypatch):
+    from manhua import anime_sites
+
+    async def body():
+        site = anime_sites.SITES["9anime"]
+        monkeypatch.setattr(site, "series", lambda raw: (_ for _ in ()).throw(RuntimeError("boom")))
+        assert await anime_sites.series_for("9anime:whatever") is None  # crash -> graceful None
+
+        monkeypatch.setattr(site, "series", lambda raw: {
+            "id": "x", "title": "  My   Show  ",
+            "episodes": [{"num": "10", "url": "u10"}, {"num": "2", "url": "u2"},
+                         {"num": "2", "url": "u2-duplicate"}, "junk",
+                         {"num": "1", "url": "u1"}, {"title": "no-num", "url": "u-special"}]})
+        info = await anime_sites.series_for("9anime:whatever")
+        assert info["title"] == "My Show"
+        assert [e["num"] for e in info["episodes"][:3]] == ["1", "2", "10"]  # numeric order
+        assert {e.get("url") for e in info["episodes"]} == {"u1", "u2", "u10", "u-special"}
+        assert len(info["episodes"]) == 4  # duplicate E2 and the junk entry are gone
+
+        monkeypatch.setattr(site, "sources",
+                            lambda ep, h="": (_ for _ in ()).throw(RuntimeError("boom")))
+        assert await anime_sites.streams_for("9anime:whatever", "1") == []
+
+    run(tmp_path, body)
+
+
+def test_extractor_key_validation_and_source_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    from manhua import anime_extractors as x
+
+    assert x._plausible_key("404: Not Found") == ""
+    assert x._plausible_key("<html>error page</html>") == ""
+    assert x._plausible_key("short") == ""
+    assert x._plausible_key("has space in it......") == ""
+    assert x._plausible_key("1234567890abcdef") == "1234567890abcdef"
+    assert x._plausible_key("a" * 48) == "a" * 48
+    assert x._plausible_key("  " + "0123456789abcdef" * 2 + "\n") == "0123456789abcdef" * 2
+
+    # first entries junk/empty: a later usable source still wins
+    got = x._file_from_sources({"sources": [{"file": ""}, {"file": "javascript:alert(1)"},
+                                            {"file": "https://cdn.example/ep.m3u8"}]})
+    assert got == "https://cdn.example/ep.m3u8"
+    # plain string URL in sources survives when no decryption key exists
+    monkeypatch.setattr(x, "_decryption_key", lambda: None)
+    assert x._file_from_sources({"sources": "https://cdn.example/plain.mp4"}) == "https://cdn.example/plain.mp4"
+    assert x._file_from_sources({"sources": [{"file": "//cdn.example/p.mp4"}]}) == "https://cdn.example/p.mp4"
+    assert x._file_from_sources("not a dict") == ""
+
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            return SimpleNamespace(status_code=503, headers={}, text="", content=b"")
+        return SimpleNamespace(status_code=200, headers={}, text="ok", content=b"ok")
+
+    monkeypatch.setattr(x.requests, "get", fake_get)
+    resp = x._get("https://embed.example/e-1/abc")
+    assert resp is not None and resp.status_code == 200 and len(calls) == 2
+    calls.clear()
+    assert x._get("javascript:alert(1)") is None and calls == []
+
+
+def test_pahe_and_gogo_malformed_payloads(monkeypatch):
+    from manhua import anime
+
+    class FakeReply:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    monkeypatch.setattr(anime.requests, "get",
+                        lambda url, **kw: FakeReply({"data": {"not": "a list"}}))
+    assert anime._blocking_pahe_search("x") == []
+
+    monkeypatch.setattr(anime.requests, "get", lambda url, **kw: FakeReply(
+        {"data": ["junk", {"session": "s1", "title": "Show"}, {"title": "no session"}]}))
+    rows = anime._blocking_pahe_search("x")
+    assert [r["id"] for r in rows] == ["pahe:s1"] and rows[0]["cover"] == ""
+
+    async def body():
+        payload = {"data": ["junk", {"episode": 1, "session": "s1"},
+                            {"episode": 1, "session": "s1"}, {"session": "s2"}], "last_page": 1}
+        monkeypatch.setattr(anime.requests, "get", lambda url, **kw: FakeReply(payload))
+        info = await anime.series("pahe:xyz")
+        assert [(e["num"], e["session"]) for e in info["episodes"]] == [("1", "s1"), ("2", "s2")]
+
+    asyncio.run(body())
+
+
+def test_engine_output_hygiene():
+    from types import SimpleNamespace
+
+    from manhua import engine
+    from manhua.engine import Chapter, Manga, _clean_pages, _picture, plain
+
+    assert _picture("httpxyz") is None
+    assert _picture("https://x.com/a b.jpg") is None
+    assert _picture("javascript:alert(1)", "https://x.com/") is None
+    assert _picture("http://x.com/a.jpg") == "http://x.com/a.jpg"
+
+    assert _clean_pages("https://x.com/only.jpg") == []  # a bare string is not a page list
+    assert _clean_pages(None) == []
+    got = _clean_pages(["https://x.com/1.jpg", "https://x.com/1.jpg", "", None, 7,
+                        "https://x.com/2.jpg"], "https://s.example/ch/1")
+    assert got == ["https://x.com/1.jpg", "https://x.com/2.jpg"]
+    assert _clean_pages(["/p1.jpg"], "https://s.example/ch/1") == ["https://s.example/p1.jpg"]
+
+    assert len(plain(list(range(3000)))) == 2000
+    assert len(plain({str(i): i for i in range(1500)})) == 1000
+
+    empty = Manga.load({})
+    assert empty.site == "" and empty.url == "" and empty.poster is None and empty.raw == {}
+    assert Manga.load("junk").title == ""
+    chapter = Chapter.load({"title": "Ch 1"})
+    assert chapter.url == "" and chapter.raw == {}
+
+    class StringPages:
+        def __init__(self, value):
+            self.value = value
+
+        def get_pictures(self, url, data):
+            return self.value
+
+    async def body():
+        manga = Manga("x", "S:fake", "T", "https://s.example/m")
+        chapter = Chapter("Ch 1", "https://s.example/ch/1")
+        eng = engine.WebsEngine("S:fake", StringPages("https://x.com/only.jpg"))
+        assert await eng.pages(manga, chapter) == []  # string result sanitised away
+        eng = engine.WebsEngine("S:fake", StringPages(["https://x.com/1.jpg", "https://x.com/1.jpg", "junk"]))
+        assert await eng.pages(manga, chapter) == ["https://x.com/1.jpg"]
+
+        class Cards:
+            async def search(self, q):
+                return [SimpleNamespace(name="Good", url="https://s.example/m"),
+                        SimpleNamespace(name=None, url="https://s.example/n"),
+                        object(), None]
+
+        rows = await engine.ClientEngine("P:fake", Cards()).search("q")
+        assert [r["title"] for r in rows] == ["Good"]
+
+    asyncio.run(body())

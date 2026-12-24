@@ -56,34 +56,162 @@ def _session() -> requests.Session:
     return session
 
 
-def _get(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
+MAX_PAGE_BYTES = 12_000_000  # pages bigger than this are not worth parsing (512 MB host)
+_RETRY_STATUSES = (429, 500, 502, 503, 504)
+
+
+def _note_fetch(ok: bool) -> None:
+    """Per-thread fetch outcome counters, used to tell 'site is down' apart
+    from 'site answered but simply has no match for this query'."""
+    if ok:
+        _local.fetch_ok = getattr(_local, "fetch_ok", 0) + 1
+    else:
+        _local.fetch_fail = getattr(_local, "fetch_fail", 0) + 1
+
+
+def _fetch_snapshot() -> tuple[int, int]:
+    return (getattr(_local, "fetch_ok", 0), getattr(_local, "fetch_fail", 0))
+
+
+def _fetch_delta(before: tuple[int, int]) -> tuple[int, int]:
+    ok, fail = _fetch_snapshot()
+    return (ok - before[0], fail - before[1])
+
+
+def _fetchable_url(url: Any) -> bool:
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
+
+
+def _looks_blocked(text: Any) -> bool:
+    """True when a 200 page is really a bot-wall (Cloudflare/DDOS-Guard
+    challenge) rather than content: no adapter can parse results out of it,
+    and for mirror fleets the next mirror should be tried instead."""
+    if not isinstance(text, str) or not text:
+        return False
+    head = text[:8192].lower()
+    if "/cdn-cgi/challenge-platform/" in head:
+        return True
+    if "checking your browser" in head and "cloudflare" in head:
+        return True
+    if "attention required" in head and "| cloudflare" in head:
+        return True
+    if "just a moment" in head and ("challenges.cloudflare.com" in head
+                                    or "cf-turnstile" in head
+                                    or "checking your browser" in head):
+        return True
+    if "enable javascript and cookies to continue" in head:
+        return True
+    return "verify you are human" in head and ("cloudflare" in head or "turnstile" in head)
+
+
+def _retry_delay(resp: Any) -> float:
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:
+        raw = None
+    if raw:
+        try:
+            return max(0.0, min(float(str(raw).strip()), 3.0))
+        except ValueError:
+            pass
+    return 0.25
+
+
+def _resp_too_big(resp: Any) -> bool:
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        length = headers.get("Content-Length") or headers.get("content-length")
+    except Exception:
+        length = None
+    if length:
+        try:
+            if int(length) > MAX_PAGE_BYTES:
+                return True
+        except (TypeError, ValueError):
+            pass
+    content = getattr(resp, "content", None)
+    return isinstance(content, (bytes, bytearray)) and len(content) > MAX_PAGE_BYTES
+
+
+def _request(method: str, url: str, base: str = "", timeout: Any = 15, **kw) -> requests.Response | None:
+    """One hardened fetch used by every site adapter: http(s) URLs only,
+    separate connect/read timeouts, one retry on transient failures
+    (connection errors and 429/5xx, honouring Retry-After), a page-size cap,
+    bot-wall detection, and per-thread outcome counters for health."""
+    if not _fetchable_url(url):
+        _note_fetch(False)
+        return None
     headers = {**BASE_HEADERS, **kw.pop("headers", {})}
     if base:
         headers["Referer"] = base
-    try:
-        return _session().get(url, headers=headers, timeout=timeout, **kw)
-    except Exception as exc:
-        log.debug("GET %s failed: %r", url, exc)
-        return None
+    if isinstance(timeout, (tuple, list)):
+        limit: Any = tuple(timeout)
+    else:
+        limit = (min(5, timeout), timeout)
+    for attempt in (0, 1):
+        try:
+            resp = getattr(_session(), method)(url, headers=headers, timeout=limit, **kw)
+        except Exception as exc:
+            log.debug("%s %s failed: %r", method.upper(), url, exc)
+            if attempt == 0:
+                time.sleep(0.25)
+                continue
+            _note_fetch(False)
+            return None
+        if getattr(resp, "status_code", None) in _RETRY_STATUSES and attempt == 0:
+            time.sleep(_retry_delay(resp))
+            continue
+        if getattr(resp, "status_code", None) != 200:
+            _note_fetch(False)
+            return resp
+        if _resp_too_big(resp):
+            log.debug("GET %s page too large, skipped", url)
+            _note_fetch(False)
+            return None
+        if _looks_blocked(getattr(resp, "text", "")):
+            log.debug("GET %s returned a bot-wall page, skipped", url)
+            _note_fetch(False)
+            return None
+        _note_fetch(True)
+        return resp
+    return None
+
+
+def _get(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
+    return _request("get", url, base, timeout, **kw)
 
 
 def _post(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
-    headers = {**BASE_HEADERS, **kw.pop("headers", {})}
-    if base:
-        headers["Referer"] = base
-    try:
-        return _session().post(url, headers=headers, timeout=timeout, **kw)
-    except Exception as exc:
-        log.debug("POST %s failed: %r", url, exc)
-        return None
+    return _request("post", url, base, timeout, **kw)
 
 
-def _soup(html: str) -> BeautifulSoup:
-    return BeautifulSoup(html or "", "html.parser")
+def _soup(html: Any) -> BeautifulSoup:
+    if html is None:
+        html = ""
+    elif isinstance(html, (bytes, bytearray)):
+        html = bytes(html).decode("utf-8", "ignore")
+    elif not isinstance(html, str):
+        html = str(html)
+    if len(html) > MAX_PAGE_BYTES:  # keep the parser (and RAM) bounded
+        html = html[:MAX_PAGE_BYTES]
+    return BeautifulSoup(html, "html.parser")
 
 
-def _clean(text: str) -> str:
-    return " ".join((text or "").split())
+def _clean(text: Any) -> str:
+    """Whitespace-collapsed text from anything a scraper hands us: scraped
+    JSON fields are not always strings, and .split() must never crash."""
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        text = str(text)
+    return " ".join(text.split())
 
 
 # ------------------------------------------------------------------ stream extraction
@@ -107,8 +235,8 @@ _MEDIA_ATTRS = ("data-video", "data-source", "data-file", "data-mp4", "data-hls"
 _EMBED_HINTS = ("/embed", "/e/", "player", "stream", "/play", "iframe", "/v/")
 
 
-def _clean_found_url(u: str) -> str:
-    u = _htmlmod.unescape(u or "")
+def _clean_found_url(u: Any) -> str:
+    u = _htmlmod.unescape(u if isinstance(u, str) else str(u or ""))
     u = (u.replace("\\/", "/").replace("\\u002F", "/")
           .replace("\\u0026", "&").replace("\\u003D", "="))
     return u.strip().rstrip(",;)")
@@ -118,18 +246,29 @@ _AD_SEGMENTS = {"ad", "ads", "promo", "commercial", "advertisement", "sponsor",
                 "preroll", "midroll", "banner"}
 
 
-def _url_is_junk(u: str) -> bool:
+def _safe_urlsplit(u: Any):
+    """urlsplit that never raises: scraped URLs regularly contain broken
+    bracket literals, which make urlsplit raise ValueError."""
+    try:
+        return urlsplit(u if isinstance(u, str) else str(u or ""))
+    except ValueError:
+        return urlsplit("")
+
+
+def _url_is_junk(u: Any) -> bool:
+    u = u if isinstance(u, str) else str(u or "")
     low = u.lower()
     if any(x in low for x in _JUNK_TOKENS):
         return True
-    host = urlsplit(u).netloc.lower() if "://" in u else ""
+    parts = _safe_urlsplit(u) if "://" in u else None
+    host = parts.netloc.lower() if parts else ""
     if any(x in host for x in _AD_HOSTS):
         return True
     if host.split(".")[0] in ("ad", "ads"):
         return True
     # whole path/filename tokens like /ads/, promo-clip.mp4, ad123 — exact
     # tokens only, so "download"/"adventure" episodes are never caught
-    path = urlsplit(u).path.lower() if "://" in u else low
+    path = parts.path.lower() if parts else low
     return bool(set(re.split(r"[/._\-]+", path)) & _AD_SEGMENTS)
 
 
@@ -191,22 +330,29 @@ def _streams_from_html(html: str, page_url: str = "") -> list[str]:
     """Find playable URLs in an episode page: direct mp4/m3u8/webm first,
     then embed-player pages. Looks through packed JS and base64 blobs too —
     plenty of players hide the real stream URL in one of those."""
-    if not html:
+    if isinstance(html, (bytes, bytearray)):
+        html = bytes(html).decode("utf-8", "ignore")
+    if not isinstance(html, str) or not html:
         return []
+    if len(html) > MAX_PAGE_BYTES:
+        html = html[:MAX_PAGE_BYTES]
     direct: list[str] = []
     embeds: list[str] = []
     seen: set[str] = set()
 
-    def add(lst: list[str], u: str) -> None:
-        u = _clean_found_url(u)
-        if not u or u in seen:
-            return
-        if u.startswith("//"):
-            u = "https:" + u
-        elif page_url and not u.startswith(("http://", "https://")):
-            u = urljoin(page_url, u)
-        if _url_is_junk(u):
-            return
+    def add(lst: list[str], u: Any) -> None:
+        try:
+            u = _clean_found_url(u)
+            if not u or u in seen:
+                return
+            if u.startswith("//"):
+                u = "https:" + u
+            elif page_url and not u.startswith(("http://", "https://")):
+                u = urljoin(page_url, u)
+            if _url_is_junk(u):
+                return
+        except Exception:
+            return  # one broken harvested URL must not lose the rest
         seen.add(u)
         lst.append(u)
 
@@ -303,9 +449,10 @@ def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
         for item in items:
             if not isinstance(item, dict):
                 continue
-            if item.get("aggregateRating"):
+            agg = item.get("aggregateRating")
+            if isinstance(agg, dict):
                 try:
-                    meta["rating"] = round(float(item["aggregateRating"].get("ratingValue")), 1)
+                    meta["rating"] = round(float(agg.get("ratingValue")), 1)
                 except (TypeError, ValueError):
                     pass
             if item.get("datePublished") and not meta.get("year"):
@@ -1460,6 +1607,9 @@ def _hianime_curl():
 
 def _hianime_get(url: str, headers: dict | None = None) -> str:
     hdrs = {**BASE_HEADERS, **(headers or {})}
+    if not _fetchable_url(url):
+        _note_fetch(False)
+        return ""
     curl = _hianime_curl()
     if curl is not None:
         for attempt in (1, 2):
@@ -1467,11 +1617,22 @@ def _hianime_get(url: str, headers: dict | None = None) -> str:
                 resp = curl.get(url, headers=hdrs, impersonate="chrome124", timeout=(6, 15))
             except Exception:
                 if attempt == 2:
+                    _note_fetch(False)
                     return ""
                 continue
-            if resp.status_code == 200:
-                return resp.text
+            status = getattr(resp, "status_code", None)
+            if status == 200:
+                text = getattr(resp, "text", "") or ""
+                if _looks_blocked(text) or len(text) > MAX_PAGE_BYTES:
+                    _note_fetch(False)  # gated/oversized mirror: fleet walker tries the next
+                    return ""
+                _note_fetch(True)
+                return text
+            if status in (403, 429) or _looks_blocked(getattr(resp, "text", "")):
+                _note_fetch(False)  # gated mirror: retrying it only wastes the budget
+                return ""
             if attempt == 2:
+                _note_fetch(False)
                 return ""
         return ""
     r = _get(url, headers=headers)
@@ -2133,29 +2294,53 @@ def import_health(data: dict | None) -> None:
             _down_at[key] = at
 
 
+def _search_and_mark(site: Site, query: str) -> list[dict[str, Any]]:
+    """Run one adapter search in a worker thread and score its health.
+
+    A site that crashes or never answers earns a strike. A site that
+    answered (at least one successful fetch) but simply has no match for
+    this query does not: exiling healthy sites after a couple of obscure
+    searches was losing real results. Adapters that fetch nothing at all
+    (e.g. in tests) keep the legacy empty-means-strike behaviour."""
+    snap = _fetch_snapshot()
+    try:
+        rows = site.search(query)
+    except Exception as exc:
+        log.debug("search %s crashed: %r", site.key, exc)
+        mark_bad(site.key)
+        return []
+    if rows:
+        mark_good(site.key)
+    else:
+        ok_delta, _fail_delta = _fetch_delta(snap)
+        if ok_delta <= 0:
+            mark_bad(site.key)
+    return rows or []
+
+
 async def search_site(key: str, query: str) -> list[dict[str, Any]]:
     """Search a single configured site by key."""
     site = SITES.get(key)
     if site is None:
         return []
     try:
-        rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=15.0)
+        rows = await asyncio.wait_for(asyncio.to_thread(_search_and_mark, site, query), timeout=15.0)
     except Exception:
-        mark_bad(key)
         return []
-    if rows:
-        mark_good(key)
-    else:
-        mark_bad(key)
     out, seen = [], set()
     for item in rows or []:
-        if not isinstance(item, dict) or not item.get("title"):
+        if not isinstance(item, dict):
             continue
-        k = (str(item["title"]).lower(), item.get("source", ""))
+        title = _clean(item.get("title"))
+        if not title:
+            continue
+        source = str(item.get("source") or site.name)
+        k = (title.lower(), source)
         if k in seen:
             continue
         seen.add(k)
-        out.append(item)
+        out.append({**item, "title": title, "source": source,
+                    "cover": str(item.get("cover") or "")})
     return out[:40]
 
 
@@ -2188,15 +2373,9 @@ async def search_all(query: str, adult: bool = False, progress=None,
         nonlocal done
         async with gate:
             try:
-                rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=8.0)
+                rows = await asyncio.wait_for(asyncio.to_thread(_search_and_mark, site, query), timeout=8.0)
             except Exception:
-                mark_bad(site.key)
                 rows = []
-            else:
-                if rows:
-                    mark_good(site.key)
-                else:
-                    mark_bad(site.key)
             done += 1
             if progress:
                 try:
@@ -2227,12 +2406,19 @@ async def search_all(query: str, adult: bool = False, progress=None,
                     continue
                 fresh = []
                 for item in rows or []:
-                    key = (item["title"].lower(), item["source"])
+                    if not isinstance(item, dict):
+                        continue
+                    title = _clean(item.get("title"))
+                    if not title:
+                        continue
+                    source = str(item.get("source") or "")
+                    key = (title.lower(), source)
                     if key in seen:
                         continue
                     seen.add(key)
-                    out.append(item)
-                    fresh.append(item)
+                    clean_item = {**item, "title": title, "source": source}
+                    out.append(clean_item)
+                    fresh.append(clean_item)
                 if fresh and on_found:
                     try:
                         res = on_found(fresh, len(out))
@@ -2287,22 +2473,67 @@ def sid_for_url(url: str) -> str | None:
     return site.sid(clean)
 
 
+def _ep_sort_key(ep: dict[str, Any]) -> tuple[int, float, str]:
+    num = str(ep.get("num") or "")
+    return (0, float(num), "") if num.replace(".", "", 1).isdigit() else (1, 0.0, num)
+
+
+def _normalise_info(info: Any) -> dict[str, Any] | None:
+    """One shape for every adapter's series dict: string title, episodes
+    deduped by number (or URL) and sorted numerically, junk entries out.
+    Applied centrally so batch/range downloads never double-fetch repeats."""
+    if not isinstance(info, dict):
+        return None
+    info = dict(info)
+    info["title"] = _clean(info.get("title"))
+    episodes = info.get("episodes")
+    if isinstance(episodes, list):
+        seen: set[str] = set()
+        out: list[dict[str, Any]] = []
+        for ep in episodes:
+            if not isinstance(ep, dict):
+                continue
+            marker = str(ep.get("num") or "") or str(ep.get("url") or "")
+            if marker in seen:
+                continue
+            seen.add(marker)
+            out.append(ep)
+        out.sort(key=_ep_sort_key)
+        info["episodes"] = out
+    return info
+
+
 async def series_for(sid: str) -> dict[str, Any] | None:
     site = find_site(sid)
-    if site is None:
+    if site is None or site.series is None:
         return None
-    raw = sid.split(":", 1)[1]
-    return await asyncio.to_thread(site.series, raw)
+    raw = sid.split(":", 1)[1] if ":" in sid else sid
+    try:
+        info = await asyncio.to_thread(site.series, raw)
+    except Exception as exc:
+        log.debug("series %s crashed: %r", sid, exc)
+        return None
+    return _normalise_info(info)
 
 
 async def streams_for(sid: str, ep: str, hash_: str = "") -> list[str]:
     site = find_site(sid)
-    if site is None:
+    if site is None or site.sources is None:
         return []
     info = await series_for(sid)
-    match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
+    episodes = [e for e in ((info or {}).get("episodes") or []) if isinstance(e, dict)]
+    match = next((e for e in episodes if str(e.get("num")) == str(ep)), None)
     if not match:
         return []
     ep_url = match.get("url") or ""
     h = match.get("hash") or hash_
-    return await asyncio.to_thread(site.sources, ep_url, h)
+    try:
+        found = await asyncio.to_thread(site.sources, ep_url, h)
+    except Exception as exc:
+        log.debug("sources %s ep %s crashed: %r", sid, ep, exc)
+        return []
+    out: list[str] = []
+    for u in found or []:
+        if isinstance(u, str) and u.strip() and u.strip() not in out:
+            out.append(u.strip())
+    return out

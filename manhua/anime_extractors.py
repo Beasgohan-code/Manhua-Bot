@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 import requests
@@ -50,13 +51,58 @@ _cached_key: str | None = None
 _key_at = 0.0
 
 
-def _get(url: str, headers: dict | None = None, timeout: int = 15):
+_RETRY_STATUSES = (429, 500, 502, 503, 504)
+_MAX_BYTES = 8_000_000
+
+
+def _retry_delay(resp) -> float:
+    headers = getattr(resp, "headers", None) or {}
     try:
-        resp = requests.get(url, headers=headers or _HEADERS, timeout=timeout)
-    except Exception as exc:
-        log.debug("extractor GET %s failed: %r", url, exc)
+        raw = headers.get("Retry-After") or headers.get("retry-after")
+    except Exception:
+        raw = None
+    if raw:
+        try:
+            return max(0.0, min(float(str(raw).strip()), 3.0))
+        except ValueError:
+            pass
+    return 0.25
+
+
+def _get(url: str, headers: dict | None = None, timeout: int = 15):
+    """Extractor fetch with one retry on transient errors/5xx (honouring
+    Retry-After), split connect/read timeouts and a body-size cap."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return None
-    return resp if resp.status_code == 200 else None
+    limit = tuple(timeout) if isinstance(timeout, (tuple, list)) else (min(5, timeout), timeout)
+    for attempt in (0, 1):
+        try:
+            resp = requests.get(url, headers=headers or _HEADERS, timeout=limit)
+        except Exception as exc:
+            log.debug("extractor GET %s failed: %r", url, exc)
+            if attempt == 0:
+                time.sleep(0.25)
+                continue
+            return None
+        status = getattr(resp, "status_code", None)
+        if status in _RETRY_STATUSES and attempt == 0:
+            time.sleep(_retry_delay(resp))
+            continue
+        if status != 200:
+            return None
+        headers_resp = getattr(resp, "headers", None) or {}
+        try:
+            declared = int(headers_resp.get("Content-Length")
+                           or headers_resp.get("content-length") or 0)
+        except (TypeError, ValueError, AttributeError):
+            declared = 0
+        content = getattr(resp, "content", None)
+        if declared > _MAX_BYTES or (isinstance(content, (bytes, bytearray))
+                                     and len(content) > _MAX_BYTES):
+            log.debug("extractor GET %s page too large, skipped", url)
+            return None
+        return resp
+    return None
 
 
 # --------------------------------------------------------------------- AES
@@ -93,6 +139,23 @@ def _aes_cbc_encrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 # ------------------------------------------------------------- megacloud key
+def _plausible_key(text: Any) -> str:
+    """Accept only tokens that could be an AES key: 16/24/32 raw chars, or
+    32/48/64 hex chars, single token, no markup. Anything else (a 404 page,
+    an error string) is rejected instead of being cached for an hour and
+    silently breaking every encrypted source until the TTL expires."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    key = text.strip().splitlines()[0].strip()
+    if not key or any(ch.isspace() for ch in key) or "<" in key or "/" in key:
+        return ""
+    if len(key) in (16, 24, 32):
+        return key
+    if len(key) in (48, 64) and all(ch in "0123456789abcdefABCDEF" for ch in key):
+        return key
+    return ""
+
+
 def _decryption_key() -> str | None:
     """Rotating megacloud key, tried across the whole KEY_URLS chain (1h cache)."""
     global _cached_key, _key_at
@@ -103,8 +166,8 @@ def _decryption_key() -> str | None:
         resp = _get(url, timeout=12)
         if resp is None:
             continue
-        key = (resp.text or "").strip()
-        if len(key) >= 16 and " " not in key and "<" not in key:
+        key = _plausible_key(getattr(resp, "text", ""))
+        if key:
             _cached_key, _key_at = key, now
             return key
     return _cached_key
@@ -201,23 +264,59 @@ def _get_json(url: str, headers: dict | None = None):
         return None
 
 
+def _usable_file(u: Any) -> str:
+    """A playable-looking absolute URL, or "" — rejects javascript:/data:/
+    relative junk that would only fail later, less clearly."""
+    if not isinstance(u, str):
+        return ""
+    u = u.strip().strip("\"'")
+    if u.startswith("//"):
+        u = "https:" + u
+    return u if u.lower().startswith(("http://", "https://")) else ""
+
+
 def _file_from_sources(data) -> str:
+    """First usable stream URL in a getSources payload. Every entry is tried
+    (the first source is often empty or an ad slot), media-extension URLs
+    win, and anything that is not an absolute http(s) URL is rejected."""
     if not isinstance(data, dict):
         return ""
+    candidates: list[str] = []
+    if isinstance(data.get("file"), str) and data["file"]:
+        candidates.append(data["file"])
     sources = data.get("sources")
-    if isinstance(sources, list) and sources:
-        first = sources[0]
-        if isinstance(first, dict) and first.get("file"):
-            return str(first["file"])
-    if isinstance(sources, dict) and sources.get("file"):
-        return str(sources["file"])
-    if isinstance(sources, str) and sources:
+    if isinstance(sources, list):
+        for item in sources:
+            if isinstance(item, dict):
+                for field in ("file", "url", "src"):
+                    if item.get(field):
+                        candidates.append(str(item[field]))
+                        break
+            elif isinstance(item, str):
+                candidates.append(item)
+    elif isinstance(sources, dict):
+        for field in ("file", "url", "src"):
+            if sources.get(field):
+                candidates.append(str(sources[field]))
+                break
+    elif isinstance(sources, str) and sources:
         key = _decryption_key()
-        if key:
-            decrypted = _decrypt_sources(sources, key)
-            if decrypted and isinstance(decrypted[0], dict) and decrypted[0].get("file"):
-                return str(decrypted[0]["file"])
-    return ""
+        decrypted = _decrypt_sources(sources, key) if key else None
+        for item in decrypted or []:
+            if isinstance(item, dict) and item.get("file"):
+                candidates.append(str(item["file"]))
+        if not candidates:
+            candidates.append(sources)  # maybe a plain URL after all
+    first_usable = ""
+    for cand in candidates:
+        u = _usable_file(cand)
+        if not u:
+            continue
+        if not first_usable:
+            first_usable = u
+        if u.lower().split("?", 1)[0].endswith((".m3u8", ".mp4", ".webm")):
+            return u
+    return first_usable
 
 
 # ------------------------------------------- keyless e-1 path (no key repo)
@@ -370,9 +469,13 @@ def _gogoplay_streams(embed_url: str) -> list[str]:
                              .decode("utf-8", "ignore"))
     except Exception:
         return []
+    if not isinstance(payload, dict):
+        return []
     found: list[tuple[int, str]] = []
     for bucket in ("source", "source_bk"):
         for item in payload.get(bucket, []) or []:
+            if not isinstance(item, dict):
+                continue
             url = str(item.get("file") or "")
             if not url:
                 continue
@@ -402,8 +505,9 @@ def _is_gogoplay(url: str) -> bool:
 def resolve_embed(embed_url: str, referer: str = "") -> list[str]:
     """Run the right extractor for a known embed host. Unknown hosts cost
     nothing (no network call) and return []."""
-    if not embed_url.startswith("http"):
+    if not isinstance(embed_url, str) or not embed_url.strip().startswith(("http://", "https://")):
         return []
+    embed_url = embed_url.strip()
     if _is_gogoplay(embed_url):
         return gogoplay_streams(embed_url)
     if _is_megacloud(embed_url):
@@ -417,8 +521,9 @@ def deepen(found: list[str], referer: str = "") -> list[str]:
 
     Only pays the network cost when the harvested list has no direct media
     URL yet; resolved streams go first, original embeds stay as fallback."""
+    found = [u.strip() for u in (found or []) if isinstance(u, str) and u.strip()]
     if not found:
-        return found
+        return []
     direct = [u for u in found
               if u.lower().split("?")[0].endswith((".m3u8", ".mp4", ".webm"))]
     if direct:
@@ -432,8 +537,9 @@ def deepen(found: list[str], referer: str = "") -> list[str]:
             continue
         tried += 1
         for stream in resolve_embed(url, referer):
-            if stream not in resolved:
-                resolved.append(stream)
+            usable = _usable_file(stream)
+            if usable and usable not in resolved:
+                resolved.append(usable)
     if not resolved:
         return found
     return resolved + [u for u in found if u not in resolved]
