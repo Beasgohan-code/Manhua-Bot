@@ -30,6 +30,8 @@ INTERVAL = 20
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
 pressure.set()
 _share = 0.0  # share of the limit at the last watchdog reading (0..1); 0 = unknown
+_last_rss = 0.0
+_soft_hits = _hard_hits = _sheds = _restarts = 0
 
 
 def rss_mb() -> float:
@@ -69,6 +71,13 @@ def share() -> float:
 def tight() -> bool:
     """True when the last reading was at/over the soft threshold (no fresh reading)."""
     return _share >= SOFT
+
+
+def stats() -> dict:
+    """Watchdog counters for the dashboard: readings, sheds, restarts, current pause."""
+    return {"rss_mb": round(_last_rss, 1), "share": round(_share, 3),
+            "soft": _soft_hits, "hard": _hard_hits, "sheds": _sheds,
+            "restarts": _restarts, "paused": not pressure.is_set()}
 
 
 def trim() -> None:
@@ -127,6 +136,8 @@ def scratch_cleanup(max_age_h: float = 1.0) -> int:
 
 def _shed() -> None:
     """Soft-pressure shedding: drop cached images and stale scratch, then trim."""
+    global _sheds
+    _sheds += 1
     try:
         from . import files
 
@@ -165,6 +176,8 @@ async def _tell(bot, text: str) -> None:
 
 def _restart() -> None:
     """Exit now; the host restarts the bot and queued jobs come back from the database."""
+    global _restarts
+    _restarts += 1
     log.warning("memory watchdog: restarting before the limit")
     try:  # leave a marker so the crash-loop guard knows which job was running
         from . import jobs
@@ -176,8 +189,9 @@ def _restart() -> None:
 
 async def tick(bot, state: dict) -> str:
     """One watchdog reading. Returns what it did: ok / soft / hard."""
-    global _share
+    global _share, _soft_hits, _hard_hits, _last_rss
     rss = rss_mb()
+    _last_rss = rss
     _share = rss / config.MEMORY_LIMIT if rss > 0 and config.MEMORY_LIMIT > 0 else 0.0
     stage = assess(rss, config.MEMORY_LIMIT)
     if stage == "ok":
@@ -188,6 +202,7 @@ async def tick(bot, state: dict) -> str:
     _shed()
     pressure.clear()
     if stage == "soft":
+        _soft_hits += 1
         state["hard"] = 0
         now = time.monotonic()
         told = state.get("told")
@@ -198,6 +213,7 @@ async def tick(bot, state: dict) -> str:
                 f"Using {rss:.0f} of {config.MEMORY_LIMIT} MB. I freed memory and paused new "
                 "page downloads; they continue as it calms down."))
         return stage
+    _hard_hits += 1
     state["hard"] = state.get("hard", 0) + 1
     log.warning("memory hard pressure (%s/%s): %.0f of %s MB",
                 state["hard"], HARD_READS, rss, config.MEMORY_LIMIT)

@@ -18,6 +18,7 @@ import {
   type MangaDetail,
   type Me,
   type QueueData,
+  type LiveSearch,
   type SearchItem,
   type SettingsData,
   type SiteRow,
@@ -152,6 +153,7 @@ function clearSearch(kind: 'm' | 'a'): void {
     el('qSpin').classList.add('hidden');
     lastItems = [];
     mSeq++;
+    mPoll++;
     el('detail').innerHTML = '';
     el('searchHint').textContent = '';
     el<HTMLInputElement>('q').focus();
@@ -162,6 +164,7 @@ function clearSearch(kind: 'm' | 'a'): void {
     el('aSpin').classList.add('hidden');
     lastAnimeItems = [];
     aSeq++;
+    aPoll++;
     el('animeDetail').innerHTML = '';
     el('animeHint').textContent = '';
     el<HTMLInputElement>('aq').focus();
@@ -342,7 +345,7 @@ function filterSite(site: string, ev?: MouseEvent): void {
   renderResults();
 }
 
-function renderResults(): void {
+function renderResults(animate = true): void {
   const q = el<HTMLInputElement>('q').value.trim();
   let items = [...lastItems];
   const sort = el<HTMLSelectElement>('searchSort').value;
@@ -376,7 +379,7 @@ function renderResults(): void {
   } else {
     box.innerHTML = items.map(card).join('');
   }
-  fx.staggerIn('#results .poster-card');
+  if (animate) fx.staggerIn('#results .poster-card');
   fx.tiltCards('#results .poster-card');
 }
 
@@ -392,6 +395,7 @@ let searchGroup = false;
 let lastAnimeItems: AnimeItem[] = [];
 let animeGroup = false;
 
+let mPoll = 0;
 let mSeq = 0;
 async function doSearch(): Promise<void> {
   const q = el<HTMLInputElement>('q').value.trim();
@@ -400,6 +404,7 @@ async function doSearch(): Promise<void> {
     return;
   }
   const seq = ++mSeq;
+  const my = ++mPoll;
   const btn = el('q').closest('.searchbar')?.querySelector('button');
   const stopPulse = fx.pulse(btn instanceof HTMLElement ? btn : null);
   el('detail').innerHTML = '';
@@ -408,21 +413,66 @@ async function doSearch(): Promise<void> {
   el('siteChips').innerHTML = '';
   el('resTools').classList.add('hidden');
   el('qSpin').classList.remove('hidden');
+  lastItems = [];
+  let chipsShown = false;
+  const t0 = Date.now();
+  const secs = (): string => ((Date.now() - t0) / 1000).toFixed(1);
   try {
-    const data = await api<{ items: SearchItem[] }>(`/api/search?q=${encodeURIComponent(q)}`);
-    if (seq !== mSeq) return;
-    el('searchHint').textContent = data.items.length
-      ? `${data.items.length} titles found`
-      : 'Nothing found — try fewer words or the English title.';
-    lastItems = data.items;
-    renderSiteChips(data.items);
-    el('resTools').classList.toggle('hidden', !data.items.length);
-    renderResults();
-    if (data.items.length) pushRecent('m', q);
+    const live = await api<{ id: string }>('/api/search/live', { method: 'POST', body: { q } });
+    for (;;) {
+      await new Promise((r) => window.setTimeout(r, 600));
+      if (my !== mPoll || seq !== mSeq) return;
+      const st = await api<LiveSearch<SearchItem>>(`/api/search/live/${live.id}`);
+      lastItems = st.items;
+      if (st.items.length) {
+        if (!chipsShown) {
+          chipsShown = true;
+          renderSiteChips(st.items);
+          el('resTools').classList.remove('hidden');
+        }
+        renderResults(false);
+      }
+      el('searchHint').textContent = st.done
+        ? st.items.length
+          ? `${st.items.length} titles · ${st.total} sites in ${secs()}s`
+          : 'Nothing found — try fewer words or the English title.'
+        : st.items.length
+          ? `${st.items.length} titles so far · ${st.sites_done}/${st.total} sites · ${secs()}s`
+          : `Searching… ${st.sites_done}/${st.total} sites · ${secs()}s`;
+      if (st.done) {
+        if (st.error && !st.items.length) throw new Error(st.error);
+        break;
+      }
+    }
+    if (lastItems.length) {
+      renderSiteChips(lastItems);
+      el('resTools').classList.remove('hidden');
+      renderResults(true);
+      pushRecent('m', q);
+    }
   } catch (e) {
-    if (seq === mSeq) {
-      el('searchHint').textContent = e instanceof Error ? e.message : 'search failed';
-      el('results').innerHTML = '';
+    if (my === mPoll && seq === mSeq) {
+      try {
+        const data = await api<{ items: SearchItem[] }>(`/api/search?q=${encodeURIComponent(q)}`);
+        if (seq !== mSeq) return;
+        lastItems = data.items;
+        el('searchHint').textContent = data.items.length
+          ? `${data.items.length} titles found`
+          : 'Nothing found — try fewer words or the English title.';
+        if (data.items.length) {
+          renderSiteChips(data.items);
+          el('resTools').classList.remove('hidden');
+          renderResults(true);
+          pushRecent('m', q);
+        } else {
+          el('results').innerHTML = '';
+        }
+      } catch (e2) {
+        if (seq === mSeq) {
+          el('searchHint').textContent = e2 instanceof Error ? e2.message : 'search failed';
+          el('results').innerHTML = '';
+        }
+      }
     }
   } finally {
     stopPulse();
@@ -1011,7 +1061,7 @@ async function saveSettings(ev?: MouseEvent): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ anime */
-function renderAnimeResults(): void {
+function renderAnimeResults(animate = true): void {
   const q = el<HTMLInputElement>('aq').value.trim();
   let items = [...lastAnimeItems];
   const sort = el<HTMLSelectElement>('animeSort').value;
@@ -1044,7 +1094,7 @@ function renderAnimeResults(): void {
   } else {
     box.innerHTML = items.map(row).join('');
   }
-  fx.staggerIn('#animeResults .media-row');
+  if (animate) fx.staggerIn('#animeResults .media-row');
 }
 
 function toggleAgroup(ev?: MouseEvent): void {
@@ -1054,6 +1104,7 @@ function toggleAgroup(ev?: MouseEvent): void {
   renderAnimeResults();
 }
 
+let aPoll = 0;
 let aSeq = 0;
 async function doAnimeSearch(): Promise<void> {
   const q = el<HTMLInputElement>('aq').value.trim();
@@ -1062,6 +1113,7 @@ async function doAnimeSearch(): Promise<void> {
     return;
   }
   const seq = ++aSeq;
+  const my = ++aPoll;
   const btn = el('aq').closest('.searchbar')?.querySelector('button');
   const stopPulse = fx.pulse(btn instanceof HTMLElement ? btn : null);
   el('animeDetail').innerHTML = '';
@@ -1069,22 +1121,65 @@ async function doAnimeSearch(): Promise<void> {
   el('animeResults').innerHTML = '<div class="skel" style="aspect-ratio:auto;height:82px"></div>'.repeat(4);
   el('animeTools').classList.add('hidden');
   el('aSpin').classList.remove('hidden');
+  lastAnimeItems = [];
+  animeTitles = {};
+  const t0 = Date.now();
+  const secs = (): string => ((Date.now() - t0) / 1000).toFixed(1);
   try {
-    const data = await api<{ items: AnimeItem[] }>(`/api/anime/search?q=${encodeURIComponent(q)}`);
-    if (seq !== aSeq) return;
-    el('animeHint').textContent = data.items.length ? `${data.items.length} titles` : 'Nothing found.';
-    animeTitles = {};
-    data.items.forEach((r) => {
-      animeTitles[r.sid] = r.title;
-    });
-    lastAnimeItems = data.items;
-    el('animeTools').classList.toggle('hidden', !data.items.length);
-    renderAnimeResults();
-    if (data.items.length) pushRecent('a', q);
+    const live = await api<{ id: string }>('/api/anime/search/live', { method: 'POST', body: { q } });
+    for (;;) {
+      await new Promise((r) => window.setTimeout(r, 600));
+      if (my !== aPoll || seq !== aSeq) return;
+      const st = await api<LiveSearch<AnimeItem>>(`/api/anime/search/live/${live.id}`);
+      lastAnimeItems = st.items;
+      st.items.forEach((r) => {
+        animeTitles[r.sid] = r.title;
+      });
+      if (st.items.length) {
+        el('animeTools').classList.remove('hidden');
+        renderAnimeResults(false);
+      }
+      el('animeHint').textContent = st.done
+        ? st.items.length
+          ? `${st.items.length} titles · ${st.total} sites in ${secs()}s`
+          : 'Nothing found.'
+        : st.items.length
+          ? `${st.items.length} titles so far · ${st.sites_done}/${st.total} sites · ${secs()}s`
+          : `Searching… ${st.sites_done}/${st.total} sites · ${secs()}s`;
+      if (st.done) {
+        if (st.error && !st.items.length) throw new Error(st.error);
+        break;
+      }
+    }
+    if (lastAnimeItems.length) {
+      el('animeTools').classList.remove('hidden');
+      renderAnimeResults(true);
+      pushRecent('a', q);
+    }
   } catch (e) {
-    if (seq === aSeq) {
-      el('animeHint').textContent = e instanceof Error ? e.message : 'search failed';
-      el('animeResults').innerHTML = '';
+    if (my === aPoll && seq === aSeq) {
+      try {
+        const data = await api<{ items: AnimeItem[] }>(`/api/anime/search?q=${encodeURIComponent(q)}`);
+        if (seq !== aSeq) return;
+        lastAnimeItems = data.items;
+        animeTitles = {};
+        data.items.forEach((r) => {
+          animeTitles[r.sid] = r.title;
+        });
+        el('animeHint').textContent = data.items.length ? `${data.items.length} titles` : 'Nothing found.';
+        if (data.items.length) {
+          el('animeTools').classList.remove('hidden');
+          renderAnimeResults(true);
+          pushRecent('a', q);
+        } else {
+          el('animeResults').innerHTML = '';
+        }
+      } catch (e2) {
+        if (seq === aSeq) {
+          el('animeHint').textContent = e2 instanceof Error ? e2.message : 'search failed';
+          el('animeResults').innerHTML = '';
+        }
+      }
     }
   } finally {
     stopPulse();
@@ -1216,6 +1311,13 @@ async function unsubAnime(id: string): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ admin */
+function fmtRate(bytesPerSec: number | undefined): string {
+  if (bytesPerSec == null) return '–';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+}
+
 function fmtUptime(s: number): string {
   if (!s && s !== 0) return '–';
   const d = Math.floor(s / 86400);
@@ -1253,7 +1355,12 @@ async function loadHealth(): Promise<void> {
       tile(ICON.jobs, `${h.jobs.running} / ${h.jobs.waiting}`, 'Jobs running / waiting') +
       tile(ICON.globe, `${h.counts.manga_sites} + ${h.counts.anime_sites}`, 'Manga + anime sites') +
       tile(ICON.eng, String(h.counts.engines), 'Download engines', h.counts.engines) +
-      tile(ICON.cpu, proc.rss_mb != null ? `${proc.rss_mb} MB` : '–', 'Bot RAM') +
+      tile(
+        ICON.cpu,
+        proc.rss_mb != null ? `${proc.rss_mb} MB` : proc.rss != null ? `${Math.round(proc.rss / 1_000_000)} MB` : '–',
+        'Bot RAM',
+        proc.rss_mb ?? (proc.rss != null ? Math.round(proc.rss / 1_000_000) : undefined),
+      ) +
       tile(ICON.cpu, cpu.percent != null ? `${cpu.percent}%` : '–', 'CPU used') +
       tile(ICON.warn, String(warnings), 'Warnings + errors buffered', warnings);
     el('healthRaw').textContent =
@@ -1261,6 +1368,28 @@ async function loadHealth(): Promise<void> {
       (disk.percent != null ? ` · disk ${disk.percent}%` : '') +
       (mem.percent != null ? ` · system RAM ${mem.percent}%` : '') +
       (h.keepalive?.status ? ` · server ${h.keepalive.status}` : '');
+    const pr = sys.process || {};
+    el('sysCards').innerHTML =
+      tile(ICON.cpu, pr.cpu != null ? `${pr.cpu}%` : '–', 'Bot CPU') +
+      tile(ICON.cpu, sys.cpu?.percent != null ? `${sys.cpu.percent}%` : '–', 'System CPU') +
+      tile(ICON.jobs, String(pr.threads ?? '–'), 'Threads', pr.threads ?? undefined) +
+      tile(ICON.globe, pr.files != null ? String(pr.files) : '–', 'Open files', pr.files ?? undefined) +
+      tile(ICON.eng, sys.disk?.percent != null ? `${sys.disk.percent}%` : '–', 'Disk used') +
+      tile(ICON.book, sys.memory?.percent != null ? `${sys.memory.percent}%` : '–', 'System RAM') +
+      tile(ICON.up, fmtRate(sys.network?.up_speed), 'Upload speed') +
+      tile(ICON.up, fmtRate(sys.network?.down_speed), 'Download speed');
+    const ramMb = pr.rss_mb ?? (pr.rss != null ? Math.round(pr.rss / 1_000_000) : null);
+    const limitMb = sys.limit_mb;
+    const sharePct = pr.share_pct ?? (ramMb != null && limitMb ? Math.round((100 * ramMb) / limitMb) : null);
+    const pct = Math.min(100, Math.max(0, sharePct ?? 0));
+    const bar = el('ramBar');
+    bar.style.width = `${pct}%`;
+    bar.classList.toggle('hot', pct >= 92);
+    el('ramText').textContent = ramMb != null ? `${ramMb} MB${limitMb ? ` of ${limitMb} MB` : ''} (${pct}%)` : 'unknown';
+    const mg = h.memguard;
+    el('memguardText').textContent = mg
+      ? `Watchdog: soft ×${mg.soft} · hard ×${mg.hard} · sheds ×${mg.sheds} · restarts ×${mg.restarts}${mg.paused ? ' · ⏸ page downloads paused now' : ''}`
+      : '';
     all<HTMLElement>('#healthCards [data-count]').forEach((n) => fx.countUp(n, Number(n.dataset.count || 0)));
     fx.revealIn('#healthCards .stat-tile', 'stats');
   } catch (e) {
@@ -1270,7 +1399,7 @@ async function loadHealth(): Promise<void> {
 
 function siteRow(r: SiteRow, kind: string): string {
   return (
-    `<tr><td>${esc(r.name)}${r.adult ? ' 🔞' : ''}${r.lang ? ` <span class="hint">${esc(r.lang)}</span>` : ''}` +
+    `<tr data-state="${esc(r.state)}"><td>${esc(r.name)}${r.adult ? ' 🔞' : ''}${r.lang ? ` <span class="hint">${esc(r.lang)}</span>` : ''}` +
     `${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</td>` +
     `<td><span class="pill ${esc(r.state)}">${esc(r.state)}</span></td><td>${r.fails}</td>` +
     `<td>${r.state !== 'good' ? `<button class="btn btn-glass btn-sm" type="button" onclick="resetSite('${kind}','${jsStr(r.key)}')">Reset</button>` : ''}</td></tr>`
@@ -1285,6 +1414,19 @@ async function loadSites(): Promise<void> {
     const c = s.anime_counts;
     el('sitesHintM').textContent = `${s.manga.length} manga sites`;
     el('sitesHintA').textContent = `${s.anime.length} anime sites · ${c[0]} good · ${c[1]} shaky · ${c[2]} down`;
+    const mc = { good: 0, shaky: 0, down: 0 };
+    s.manga.forEach((r) => {
+      if (r.state === 'good' || r.state === 'shaky' || r.state === 'down') mc[r.state] += 1;
+    });
+    const totals: Array<[string, number, string]> = [
+      ['all', s.manga.length + s.anime.length, 'All'],
+      ['good', mc.good + (c[0] || 0), '🟢 Good'],
+      ['shaky', mc.shaky + (c[1] || 0), '🟡 Shaky'],
+      ['down', mc.down + (c[2] || 0), '🔴 Down'],
+    ];
+    el('siteSummary').innerHTML =
+      `<span class="hint" style="font-size:12px">State</span>` +
+      totals.map(([st, n, label]) => `<button type="button" class="rchip${siteState === st ? ' on' : ''}" data-state-chip="${st}" onclick="filterState('${st}',event)">${label} · ${n}</button>`).join('');
   } catch {
     /* silent */
   }
@@ -1375,11 +1517,32 @@ async function pollLogs(): Promise<void> {
   }
 }
 
+let siteState = 'all';
+
+function filterState(st: string, ev?: MouseEvent): void {
+  siteState = st;
+  all<HTMLElement>('#siteSummary .rchip').forEach((c) => c.classList.toggle('on', c.dataset.stateChip === st));
+  fx.pop(burstTarget(ev));
+  filterSiteRows();
+}
+
 function filterSiteRows(): void {
   const q = el<HTMLInputElement>('siteFilter').value.trim().toLowerCase();
   all<HTMLElement>('#sitesManga tr, #sitesAnime tr').forEach((r) => {
-    r.style.display = !q || r.textContent.toLowerCase().includes(q) ? '' : 'none';
+    const stateOk = siteState === 'all' || r.dataset.state === siteState;
+    r.style.display = stateOk && (!q || r.textContent.toLowerCase().includes(q)) ? '' : 'none';
   });
+}
+
+function downloadLogs(ev?: MouseEvent): void {
+  const blob = new Blob([el('logbox').innerText], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'bot-logs.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  fx.pop(burstTarget(ev));
+  toast('⬇️ Logs downloaded');
 }
 
 async function copyLogs(): Promise<void> {
@@ -1596,6 +1759,8 @@ Object.assign(window, {
   toggleGroup,
   toggleAgroup,
   removeRecent,
+  filterState,
+  downloadLogs,
 });
 
 try {

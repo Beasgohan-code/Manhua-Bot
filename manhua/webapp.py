@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import config
 
-from . import anime, anime_sites, anime_watch, db, engine, jobs, mode, prefs, sysinfo, ui, watch
+from . import anime, anime_sites, anime_watch, db, engine, jobs, memguard, mode, prefs, sysinfo, ui, watch
 from .engine import Manga
 from .text import cut, esc, parse_picks
 from .webapp_page import PAGE
@@ -235,8 +235,40 @@ async def _siblings(uid: int, manga: Manga) -> list[Manga]:
 
 
 # ------------------------------------------------------------------ manga API
+def _group_items(query: str, found: list[Manga]):
+    """Group raw hits into the webapp's result cards (best match first, max 30)."""
+    groups = [g for g in engine.group_results(query, found)[:30] if g]
+    items = [{"ref": g[0].id, "title": g[0].title, "poster": g[0].poster or "",
+              "site": engine.site_name(g[0].site),
+              "sites": [engine.site_name(m.site) for m in g]} for g in groups]
+    return items, groups
+
+
+_SEARCH_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
+
+
+def _cache_get(key: tuple):
+    entry = _SEARCH_CACHE.get(key)
+    if entry is None:
+        return None
+    if time.monotonic() - entry[0] > 120:
+        _SEARCH_CACHE.pop(key, None)
+        return None
+    return entry[1]
+
+
+def _cache_put(key: tuple, items: list[dict]) -> None:
+    _SEARCH_CACHE[key] = (time.monotonic(), items)
+    while len(_SEARCH_CACHE) > 32:
+        _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
+
+
 async def _search(uid: int, query: str):
     choice = await prefs.load(uid)
+    ckey = ("m", query.lower(), tuple(choice["langs"]), bool(choice["adult"]))
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return 200, {"items": cached}
     keys = engine.pick_sites(choice["langs"], choice["adult"])
     found: list[Manga] = []
     results = engine.search_all(query, keys, 14)
@@ -245,12 +277,110 @@ async def _search(uid: int, query: str):
             found += mangas
     finally:
         await results.aclose()
-    groups = [g for g in engine.group_results(query, found)[:30] if g]
+    items, groups = _group_items(query, found)
     await db.put_refs({**{m.id: m.dump() for g in groups for m in g},
                        _web_groups_key(uid): {"groups": [[m.id for m in g] for g in groups]}})
-    return 200, {"items": [{"ref": g[0].id, "title": g[0].title, "poster": g[0].poster or "",
-                            "site": engine.site_name(g[0].site),
-                            "sites": [engine.site_name(m.site) for m in g]} for g in groups]}
+    _cache_put(ckey, items)
+    return 200, {"items": items}
+
+
+_LIVE: dict[str, dict] = {}
+
+
+def _live_new() -> str:
+    job_id = hashlib.sha1(f"{time.time_ns()}:{len(_LIVE)}".encode()).hexdigest()[:12]
+    _LIVE[job_id] = {"items": [], "done": False, "error": None, "total": 0, "sites_done": 0,
+                     "started": time.monotonic()}
+    done_old = [k for k, v in _LIVE.items() if v["done"]]
+    while len(_LIVE) > 64 and done_old:
+        _LIVE.pop(done_old.pop(0), None)
+    return job_id
+
+
+def _live_snapshot(job_id: str):
+    job = _LIVE.get(job_id)
+    if job is None:
+        return None
+    return {"items": job["items"], "done": job["done"], "error": job["error"],
+            "sites_done": job["sites_done"], "total": job["total"]}
+
+
+async def _live_manga(uid: int, job_id: str, query: str) -> None:
+    """Streaming manga search: results appear per site batch instead of all at once."""
+    job = _LIVE[job_id]
+    try:
+        choice = await prefs.load(uid)
+        ckey = ("m", query.lower(), tuple(choice["langs"]), bool(choice["adult"]))
+        keys = engine.pick_sites(choice["langs"], choice["adult"])
+        cached = _cache_get(ckey)
+        if cached is not None:
+            job["items"] = cached
+            job["total"] = job["sites_done"] = len(keys)
+            job["done"] = True
+            return
+        job["total"] = len(keys)
+        found: list[Manga] = []
+        stored: set[str] = set()
+        groups: list = []
+        results = engine.search_all(query, keys, 14)
+        try:
+            async for _site, mangas in results:
+                job["sites_done"] += 1
+                if not mangas:
+                    continue
+                found += mangas
+                items, groups = _group_items(query, found)
+                job["items"] = items
+                new = [m for g in groups for m in g if m.id not in stored]
+                if new:
+                    stored.update(m.id for m in new)
+                    await db.put_refs({m.id: m.dump() for m in new})
+        finally:
+            await results.aclose()
+        await db.put_refs({_web_groups_key(uid): {"groups": [[m.id for m in g] for g in groups]}})
+        _cache_put(ckey, job["items"])
+    except Exception as exc:
+        log.exception("live manga search failed")
+        job["error"] = cut(str(exc), 160) or "search failed"
+    job["done"] = True
+
+
+async def _live_anime(uid: int, job_id: str, query: str) -> None:
+    """Streaming anime search via search_all's on_found/progress callbacks."""
+    job = _LIVE[job_id]
+    try:
+        choice = await prefs.load(uid)
+        adult = bool(choice.get("adult"))
+        ckey = ("a", query.lower(), adult)
+        cached = _cache_get(ckey)
+        if cached is not None:
+            job["items"] = cached
+            job["total"] = job["sites_done"] = len(anime_sites.SITES)
+            job["done"] = True
+            return
+        seen: set[str] = set()
+
+        def on_found(fresh, _total):
+            for row in fresh or []:
+                sid = str(row.get("id") or row.get("sid") or "")
+                if not sid or sid in seen or len(job["items"]) >= 60:
+                    continue
+                seen.add(sid)
+                job["items"].append({"sid": sid, "title": str(row.get("title") or "Anime"),
+                                     "cover": str(row.get("cover") or row.get("poster") or ""),
+                                     "source": str(row.get("source") or "")})
+
+        def progress(done_count, total):
+            job["sites_done"] = done_count
+            job["total"] = total
+
+        search_all = getattr(anime, "search_all", None) or anime_sites.search_all
+        await search_all(query, adult=adult, progress=progress, deadline=25.0, on_found=on_found)
+        _cache_put(ckey, job["items"])
+    except Exception as exc:
+        log.exception("live anime search failed")
+        job["error"] = cut(str(exc), 160) or "search failed"
+    job["done"] = True
 
 
 async def _manga_detail(uid: int, ref: str):
@@ -471,6 +601,10 @@ async def _settings_set(uid: int, values):
 # ------------------------------------------------------------------ anime API
 async def _anime_search(uid: int, query: str):
     choice = await prefs.load(uid)
+    ckey = ("a", query.lower(), bool(choice.get("adult")))
+    cached = _cache_get(ckey)
+    if cached is not None:
+        return 200, {"items": cached}
     found = await anime.search(query, adult=bool(choice.get("adult")))
     items = []
     for row in found or []:
@@ -482,6 +616,7 @@ async def _anime_search(uid: int, query: str):
         items.append({"sid": str(sid), "title": str(row.get("title") or "Anime"),
                       "cover": str(row.get("cover") or row.get("poster") or ""),
                       "source": str(row.get("source") or "")})
+    _cache_put(ckey, items[:30])
     return 200, {"items": items[:30]}
 
 
@@ -600,7 +735,7 @@ async def _health(uid: int):
         "jobs": {"running": len(jobs.running), "waiting": len(jobs.waiting), "batches": len(jobs.batches)},
         "counts": {"manga_sites": len(engine.SITES), "anime_sites": len(anime_sites.SITES),
                    "engines": engine.engine_count()},
-        "keepalive": keepalive, "log_buffer": len(_LOGBUF.items),
+        "keepalive": keepalive, "log_buffer": len(_LOGBUF.items), "memguard": memguard.stats(),
     }
 
 
@@ -725,6 +860,18 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if len(q) < 2:
             return _json(400, {"error": "type at least 2 characters"})
         return _json(*_run(_search(uid, q[:120])))
+    if path == "/api/search/live" and method == "POST":
+        q = str(data.get("q") or "").strip()
+        if len(q) < 2:
+            return _json(400, {"error": "type at least 2 characters"})
+        job_id = _live_new()
+        _spawn(_live_manga(uid, job_id, q[:120]))
+        return _json(200, {"id": job_id})
+    if head == "search" and len(parts) == 4 and parts[2] == "live" and method == "GET":
+        snap = _live_snapshot(parts[3])
+        if snap is None:
+            return _json(404, {"error": "search expired — search again"})
+        return _json(200, snap)
     if head == "manga" and len(parts) == 3 and method == "GET":
         return _json(*_run(_manga_detail(uid, parts[2])))
     if path == "/api/download" and method == "POST":
@@ -767,6 +914,18 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if len(q) < 2:
             return _json(400, {"error": "type at least 2 characters"})
         return _json(*_run(_anime_search(uid, q[:120])))
+    if path == "/api/anime/search/live" and method == "POST":
+        q = str(data.get("q") or "").strip()
+        if len(q) < 2:
+            return _json(400, {"error": "type at least 2 characters"})
+        job_id = _live_new()
+        _spawn(_live_anime(uid, job_id, q[:120]))
+        return _json(200, {"id": job_id})
+    if head == "anime" and len(parts) == 5 and parts[2] == "search" and parts[3] == "live" and method == "GET":
+        snap = _live_snapshot(parts[4])
+        if snap is None:
+            return _json(404, {"error": "search expired — search again"})
+        return _json(200, snap)
     if path == "/api/anime/series" and method == "GET":
         return _json(*_run(_anime_series(query.get("sid") or "")))
     if path == "/api/anime/download-range" and method == "POST":

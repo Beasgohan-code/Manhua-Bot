@@ -286,6 +286,7 @@ section.on{display:block}
 .qspin{width:17px;height:17px;border-radius:50%;border:2.5px solid rgba(255,255,255,.25);border-top-color:#c7d2fe;animation:spin .7s linear infinite;flex:0 0 auto}
 mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
 .rchip .x{opacity:.6;font-weight:700;margin-left:2px}
+.progress>i.hot{background:linear-gradient(135deg,#f43f5e,#fb7185)}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -449,6 +450,13 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
   <h2>Bot health</h2>
   <div class="stat-grid" id="healthCards"></div>
   <p class="hint" id="healthRaw" style="margin-top:12px"></p>
+  <h2>System</h2>
+  <div class="stat-grid" id="sysCards"></div>
+  <div class="glass" style="padding:14px 16px;margin-top:12px">
+    <div class="row" style="justify-content:space-between"><span style="font-weight:600;font-size:14px">🧠 Bot RAM</span><span class="hint" id="ramText"></span></div>
+    <div class="progress" style="margin-top:10px"><i id="ramBar" style="width:0%"></i></div>
+    <div class="hint" id="memguardText" style="margin-top:8px"></div>
+  </div>
   <div class="row" style="margin-top:12px;flex-wrap:wrap">
     <button class="btn btn-glass btn-sm" type="button" onclick="loadHealth()">🔄 Refresh</button>
     <button class="btn btn-glass btn-sm" type="button" onclick="checkAll()">🔎 Check my follows</button>
@@ -456,6 +464,7 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
     <button class="btn btn-danger btn-sm hidden" type="button" id="btnRestart" onclick="restartBot()">♻️ Restart bot</button>
   </div>
   <input id="siteFilter" class="glass-input" placeholder="Filter sites by name…">
+  <div class="recents" id="siteSummary"></div>
   <h2>Site health · manga</h2>
   <div class="glass" style="padding:8px 14px"><table><thead><tr><th>Site</th><th>State</th><th>Fails</th><th></th></tr></thead><tbody id="sitesManga"></tbody></table></div>
   <p class="hint" id="sitesHintM" style="margin-top:8px"></p>
@@ -466,6 +475,7 @@ mark{background:rgba(129,140,248,.5);color:#fff;border-radius:4px;padding:0 2px}
   <div class="row">
     <select id="logLevel" class="glass-input" style="margin:0"><option value="">All levels</option><option value="INFO">INFO +</option><option value="WARNING">WARNING +</option><option value="ERROR">ERROR only</option></select>
     <input id="logText" class="glass-input" placeholder="Filter text…" style="margin:0">
+    <button class="btn btn-glass btn-sm narrow" type="button" title="Download logs" onclick="downloadLogs(event)">⬇</button>
     <button class="btn btn-glass btn-sm narrow" type="button" title="Copy logs" onclick="copyLogs()">⧉</button>
     <button class="btn btn-glass btn-sm narrow" type="button" id="logToggle" onclick="toggleLogs()">⏸</button>
   </div>

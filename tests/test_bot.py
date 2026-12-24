@@ -6854,7 +6854,7 @@ def test_webapp_animation_layer_markers():
     library stats, pull-to-refresh spinner, skeleton lines)."""
     from manhua.webapp_page import PAGE
 
-    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{", "view-home", "homeStats", "homeUpdates", "siteChips", "followSort", "siteFilter", "meCard", "accentRow", 'data-accent="cyan"', "theme-color", "resTools", "animeTools", "qSpin", "aSpin"):
+    for marker in ("navPill", "recentM", "recentA", "libStats", 'id="ptr"', "skel-line", "qClear", "aqClear", 'id="toTop"', "searchbar:focus-within", "@keyframes barber", ".empty{", ".qual-chip{", "view-home", "homeStats", "homeUpdates", "siteChips", "followSort", "siteFilter", "meCard", "accentRow", 'data-accent="cyan"', "theme-color", "resTools", "animeTools", "qSpin", "aSpin", "sysCards", "ramBar", "siteSummary", "memguardText"):
         assert marker in PAGE
 
 
@@ -6936,3 +6936,64 @@ def test_memguard_scratch_cleanup_and_tight(tmp_path, monkeypatch):
     assert memguard.tight() is False
     monkeypatch.setattr(memguard, "_share", 0.8)
     assert memguard.tight() is True and memguard.share() == 0.8
+
+
+def test_webapp_live_search(tmp_path, monkeypatch):
+    """Live search streams per-site batches through poll snapshots, then caches."""
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/search/live", token, {"q": "solo leveling"})
+        assert status == 200 and data["id"], data
+
+        async def poll(job_id):
+            snap = None
+            for _ in range(100):
+                status, snap = await asyncio.to_thread(
+                    _web_call, "GET", f"/api/search/live/{job_id}", token)
+                assert status == 200, snap
+                if snap["done"]:
+                    return snap
+                await asyncio.sleep(0.05)
+            raise AssertionError(f"live search never finished: {snap}")
+
+        snap = await poll(data["id"])
+        assert snap["total"] >= 1 and snap["sites_done"] >= 1, snap
+        assert snap["items"] and snap["items"][0]["title"] == "Solo Leveling", snap
+        assert snap["error"] is None
+
+        status, data2 = await asyncio.to_thread(
+            _web_call, "POST", "/api/search/live", token, {"q": "solo leveling"})
+        snap2 = await poll(data2["id"])
+        assert snap2["items"] == snap["items"], snap2
+
+    run(tmp_path, body)
+
+
+def test_memguard_stats_counters(tmp_path, monkeypatch):
+    """Watchdog counters surface soft/hard/shed activity for the dashboard."""
+    import config
+    from manhua import memguard
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(4242, "Owner", "owner")
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        readings = iter([80, 95])
+        monkeypatch.setattr(memguard, "rss_mb", lambda: next(readings))
+        monkeypatch.setattr(memguard, "_restart", lambda: None)
+        before = memguard.stats()
+        assert await memguard.tick(bot, {}) == "soft"
+        assert await memguard.tick(bot, {}) == "hard"
+        after = memguard.stats()
+        assert after["soft"] == before["soft"] + 1
+        assert after["hard"] == before["hard"] + 1
+        assert after["sheds"] >= before["sheds"] + 2
+        assert after["rss_mb"] == 95 and after["share"] == 0.95
+        assert after["paused"] is True
+
+    run(tmp_path, body)

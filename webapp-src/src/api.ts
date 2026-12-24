@@ -75,6 +75,15 @@ export interface QueueData {
   auto: number;
 }
 
+/** One poll snapshot from the live (streaming) search endpoints. */
+export interface LiveSearch<T> {
+  items: T[];
+  done: boolean;
+  sites_done: number;
+  total: number;
+  error: string | null;
+}
+
 export interface SettingsData {
   format: string;
   quality: number;
@@ -132,11 +141,14 @@ export interface HealthData {
   log_counts: Record<string, number>;
   uptime_seconds: number;
   system: {
-    process?: { rss_mb?: number };
+    process?: { rss_mb?: number; rss?: number; share_pct?: number; cpu?: number; threads?: number; files?: number | null };
     memory?: { percent?: number };
     cpu?: { percent?: number };
     disk?: { percent?: number };
+    network?: { up_speed?: number; down_speed?: number };
+    limit_mb?: number;
   };
+  memguard?: { rss_mb: number; share: number; soft: number; hard: number; sheds: number; restarts: number; paused: boolean };
   db: Record<string, number>;
   jobs: { running: number; waiting: number; batches: number };
   counts: { manga_sites: number; anime_sites: number; engines: number };

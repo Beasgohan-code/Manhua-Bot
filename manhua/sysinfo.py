@@ -161,6 +161,7 @@ def collect() -> dict[str, Any]:
         info["process"] = {
             "pid": proc.pid, "rss": rss, "vms": vms, "cpu": round(float(proc_cpu), 1),
             "threads": threads, "files": files,
+            "share_pct": round(100.0 * rss / (config.MEMORY_LIMIT * 1024 * 1024), 1) if config.MEMORY_LIMIT else 0.0,
             "uptime": max(0.0, time.time() - proc.create_time()),
         }
     except Exception:
