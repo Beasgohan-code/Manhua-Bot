@@ -31,7 +31,7 @@ import config
 
 from . import anime, anime_sites, anime_watch, db, engine, jobs, mode, prefs, sysinfo, ui, watch
 from .engine import Manga
-from .text import cut, esc
+from .text import cut, esc, parse_picks
 from .webapp_page import PAGE
 
 log = logging.getLogger("webapp")
@@ -268,12 +268,14 @@ async def _manga_detail(uid: int, ref: str):
         "site": engine.site_name(manga.site), "url": engine.site_url(manga),
         "info": info, "summary": cut(str(manga.info.get("summary") or ""), 900),
         "total_chapters": len(chapters),
+        "latest_key": chapters[0].key if chapters else None,
+        "latest_label": chapters[0].label if chapters else None,
         "chapters": [{"key": c.key, "label": c.label, "number": c.number} for c in chapters[:600]],
         "followed": bool(tracked), "track_id": tracked["id"] if tracked else None,
     }
 
 
-async def _download(uid: int, ref: str, keys):
+async def _download(uid: int, ref: str, keys, range_text: str = "", latest: bool = False):
     from .router import Gone
     from .handlers.downloads import queue_up
 
@@ -281,8 +283,17 @@ async def _download(uid: int, ref: str, keys):
     if not data:
         return 404, {"error": "not found — search again"}
     manga, chapters = await engine.details(Manga.load(data))
-    wanted = set(keys or [])
-    selected = [c for c in chapters if c.key in wanted]
+    if latest:
+        selected = chapters[:1]  # details are newest-first, like the bot's quick button
+    elif range_text:
+        picks = parse_picks(range_text)
+        selected = [c for c in chapters
+                    if c.number is not None and any(a <= c.number <= b for a, b in picks)]
+        if len(selected) > 300:
+            return 400, {"error": f"That is {len(selected)} chapters — narrow the range (max 300 at once)."}
+    else:
+        wanted = set(keys or [])
+        selected = [c for c in chapters if c.key in wanted]
     if not selected:
         return 400, {"error": "no chapters selected"}
     selected.sort(key=lambda c: (c.number is None, c.number or 0))  # oldest first, like the bot
@@ -480,18 +491,22 @@ async def _anime_series(sid: str):
     }
 
 
+async def _send_episode(uid: int, sid: str, ep: str, quality: str, title: str) -> None:
+    path = await anime.download_episode(sid, ep, quality, title)
+    try:
+        await _bot.send_document(uid, str(path),
+                                 caption=f"🎬 {esc(cut(title or sid, 80))} · Episode {esc(str(ep))}")
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
 async def _anime_download(uid: int, sid: str, ep: str, quality: str, title: str) -> None:
     """Runs on the bot loop: download the episode, send it to the user's DM."""
     try:
-        path = await anime.download_episode(sid, ep, quality, title)
-        try:
-            await _bot.send_document(uid, str(path),
-                                     caption=f"🎬 {esc(cut(title or sid, 80))} · Episode {esc(str(ep))}")
-        finally:
-            try:
-                path.unlink(missing_ok=True)
-            except Exception:
-                pass
+        await _send_episode(uid, sid, ep, quality, title)
     except Exception as exc:
         log.warning("web anime download failed for %s ep %s: %r", sid, ep, exc)
         try:
@@ -500,6 +515,49 @@ async def _anime_download(uid: int, sid: str, ep: str, quality: str, title: str)
                 "Try again from the web app or the bot."))
         except Exception:
             pass
+
+
+async def _anime_download_range(uid: int, sid: str, range_text: str, quality: str, title: str):
+    info = await anime.series(sid)
+    if not info:
+        return 404, {"error": "series not found"}
+    picks = parse_picks(range_text or "")
+    episodes = []
+    for entry in info.get("episodes") or []:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            number = float(entry.get("num"))
+        except (TypeError, ValueError):
+            continue
+        if any(a <= number <= b for a, b in picks):
+            episodes.append(entry)
+    episodes.sort(key=lambda e: float(e["num"]))
+    if not episodes:
+        return 400, {"error": "no episodes in that range"}
+    if len(episodes) > 24:
+        return 400, {"error": f"That is {len(episodes)} episodes — max 24 at once, split the range."}
+    title = title or str(info.get("title") or sid)
+
+    async def job() -> None:
+        sent = failed = 0
+        for entry in episodes:
+            ep = str(entry.get("num"))
+            try:
+                await _send_episode(uid, sid, ep, quality, title)
+                sent += 1
+            except Exception as exc:
+                failed += 1
+                log.warning("web anime range download failed for %s ep %s: %r", sid, ep, exc)
+        try:
+            await ui.send(_bot, uid, ui.note(
+                f"🎬 <b>{esc(cut(title, 60))}</b>: sent {sent} episode{'s' * (sent != 1)}"
+                + (f", {failed} failed" if failed else "") + "."))
+        except Exception:
+            pass
+
+    _spawn(job())
+    return 200, {"ok": True, "episodes": len(episodes)}
 
 
 async def _anime_subs(uid: int):
@@ -523,8 +581,12 @@ async def _health(uid: int):
         keepalive = keep_alive.health_snapshot()
     except Exception:
         pass
+    log_counts: dict[str, int] = {}
+    with _LOGBUF._lock:
+        for item in _LOGBUF.items:
+            log_counts[item["level"]] = log_counts.get(item["level"], 0) + 1
     return 200, {
-        "role": await _role(uid), "mode": mode.current(),
+        "role": await _role(uid), "mode": mode.current(), "log_counts": log_counts,
         "uptime_seconds": int(time.monotonic() - _started),
         "system": info, "db": stats,
         "jobs": {"running": len(jobs.running), "waiting": len(jobs.waiting), "batches": len(jobs.batches)},
@@ -626,6 +688,19 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         else:
             return _json(400, {"error": "unknown site"})
         return _json(200, {"ok": True})
+    if path == "/api/admin/site-reset-all" and method == "POST":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        manga_reset = 0
+        for key in list(engine.health.fails):
+            engine.health.good(key)
+            manga_reset += 1
+        fails = getattr(anime_sites, "_fails", {})
+        anime_reset = len(fails)
+        fails.clear()
+        getattr(anime_sites, "_down_at", {}).clear()
+        return _json(200, {"ok": True, "manga": manga_reset, "anime": anime_reset})
     if path == "/api/admin/restart" and method == "POST":
         if _run(_role(uid), timeout=30) != "owner":
             return _json(403, {"error": "owner only"})
@@ -645,7 +720,8 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
     if head == "manga" and len(parts) == 3 and method == "GET":
         return _json(*_run(_manga_detail(uid, parts[2])))
     if path == "/api/download" and method == "POST":
-        return _json(*_run(_download(uid, str(data.get("ref") or ""), data.get("keys"))))
+        return _json(*_run(_download(uid, str(data.get("ref") or ""), data.get("keys"),
+                                     str(data.get("range") or ""), bool(data.get("latest")))))
     if path == "/api/follow" and method == "POST":
         start = data.get("start")
         try:
@@ -684,6 +760,15 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(*_run(_anime_search(uid, q[:120])))
     if path == "/api/anime/series" and method == "GET":
         return _json(*_run(_anime_series(query.get("sid") or "")))
+    if path == "/api/anime/download-range" and method == "POST":
+        sid = str(data.get("sid") or "")
+        quality = str(data.get("quality") or "720")
+        if quality not in ("480", "720", "1080", "best"):
+            quality = "720"
+        if not sid:
+            return _json(400, {"error": "sid is required"})
+        return _json(*_run(_anime_download_range(
+            uid, sid, str(data.get("range") or ""), quality, str(data.get("title") or ""))))
     if path == "/api/anime/download" and method == "POST":
         sid, ep = str(data.get("sid") or ""), str(data.get("ep") or "")
         quality = str(data.get("quality") or "720")
@@ -734,6 +819,13 @@ def handle(method: str, raw_path: str, headers: dict, body: bytes):
             lowered = {str(k).lower(): v for k, v in (headers or {}).items()}
             return _api(method, path, query, lowered, body or b"")
         return _json(404, {"error": "not found"})
+    except TimeoutError:
+        return _json(504, {"error": "the bot is busy right now — try again in a moment"})
+    except RuntimeError as exc:
+        if "not bound" in str(exc):
+            return _json(503, {"error": "the bot is still starting — try again in a few seconds"})
+        log.exception("webapp request failed")
+        return _json(500, {"error": "internal error"})
     except Exception:
         log.exception("webapp request failed")
         return _json(500, {"error": "internal error"})

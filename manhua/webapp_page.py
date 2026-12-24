@@ -75,7 +75,7 @@ th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertic
 </nav>
 
 <section id="view-search" class="on">
-  <div class="row"><input id="q" placeholder="Manga title…" onkeydown="if(event.key==='Enter')doSearch()">
+  <div class="row"><input id="q" placeholder="Manga title…">
   <button class="act narrow" type="button" onclick="doSearch()">Search</button></div>
   <div class="hint" id="searchHint"></div>
   <div class="grid" id="results"></div>
@@ -83,7 +83,7 @@ th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertic
 </section>
 
 <section id="view-anime">
-  <div class="row"><input id="aq" placeholder="Anime title…" onkeydown="if(event.key==='Enter')doAnimeSearch()">
+  <div class="row"><input id="aq" placeholder="Anime title…">
   <button class="act narrow" type="button" onclick="doAnimeSearch()">Search</button></div>
   <div class="hint" id="animeHint"></div>
   <div id="animeResults"></div>
@@ -95,6 +95,7 @@ th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertic
 <section id="view-library">
   <h2>Followed manga</h2>
   <div class="hint">New chapters arrive in your DM (or channel) automatically.</div>
+  <input id="followFilter" placeholder="Filter followed manga…">
   <div class="list" id="follows"></div>
 </section>
 
@@ -140,6 +141,7 @@ th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertic
   <div class="row" style="margin-top:12px">
     <button class="ghost" type="button" onclick="loadHealth()">🔄 Refresh health</button>
     <button class="ghost" type="button" onclick="checkAll()">🔎 Check my follows now</button>
+    <button class="ghost" type="button" onclick="resetAllSites()">♻️ Reset bad sites</button>
     <button class="danger hidden" type="button" id="btnRestart" onclick="restartBot()">♻️ Restart bot</button>
   </div>
   <h2>Site health · manga</h2>
@@ -151,6 +153,7 @@ th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertic
   <h2>Live logs</h2>
   <div class="row">
     <select id="logLevel" style="margin:0"><option value="">All levels</option><option value="INFO">INFO +</option><option value="WARNING">WARNING +</option><option value="ERROR">ERROR only</option></select>
+    <input id="logText" placeholder="Filter log text…" style="margin:0">
     <button class="ghost narrow" type="button" id="logToggle" onclick="toggleLogs()">⏸ Pause</button>
   </div>
   <div class="logbox" id="logbox"></div>
@@ -175,7 +178,7 @@ async function api(path, opts){
     body: opts.body ? JSON.stringify(opts.body) : undefined});
   let data = {}; try { data = await res.json(); } catch(e) {}
   if (res.status === 401) { sessionStorage.removeItem('wtoken'); TOKEN=''; showLogin('Session expired — sign in again.'); throw new Error('unauthorized'); }
-  if (!res.ok) throw new Error(data.message || data.error || ('HTTP '+res.status));
+  if (!res.ok) { const err = new Error(data.message || data.error || ('HTTP '+res.status)); err.data = data; throw err; }
   return data;
 }
 function showLogin(msg){ $('app').classList.add('hidden'); $('login').classList.remove('hidden'); if(msg) $('loginErr').textContent = msg; }
@@ -222,17 +225,21 @@ function showView(v){
 }
 
 /* ---------- manga search + download ---------- */
+let _mSeq = 0;
 async function doSearch(){
   const q = $('q').value.trim(); if (q.length < 2) return toast('Type at least 2 characters');
-  $('detail').innerHTML = ''; $('searchHint').textContent = 'Searching all sites…';
+  const seq = ++_mSeq;
+  $('detail').innerHTML = ''; $('searchHint').textContent = 'Searching all sites…'; $('results').style.opacity = '.55';
   try {
     const data = await api('/api/search?q=' + encodeURIComponent(q));
+    if (seq !== _mSeq) return;
     $('searchHint').textContent = data.items.length ? data.items.length + ' titles' : 'Nothing found — try fewer words or the English title.';
     $('results').innerHTML = data.items.map(m =>
       '<div class="card" onclick="openManga(\'' + esc(m.ref) + '\')">' +
       (m.poster ? '<img src="' + esc(m.poster) + '" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img>') +
       '<div class="t">' + esc(m.title) + '</div><div class="s">' + esc(m.sites.slice(0,3).join(', ') + (m.sites.length>3 ? ' +' + (m.sites.length-3) : '')) + '</div></div>').join('');
-  } catch(e) { $('searchHint').textContent = e.message; }
+  } catch(e) { if (seq === _mSeq) $('searchHint').textContent = e.message; }
+  if (seq === _mSeq) $('results').style.opacity = '1';
 }
 let CURRENT = null;
 async function openManga(ref){
@@ -254,7 +261,10 @@ async function openManga(ref){
       '<div id="chapList">' + m.chapters.map(c =>
         '<label class="chap"><input type="checkbox" class="ch" value="' + esc(c.key) + '" data-num="' + (c.number == null ? '' : c.number) + '"> ' + esc(c.label) + '</label>').join('') +
         (m.total_chapters > m.chapters.length ? '<p class="hint">Showing first ' + m.chapters.length + ' of ' + m.total_chapters + ' — use a range for the rest.</p>' : '') + '</div>' +
-      '<div class="row" style="margin-top:12px"><button class="act" type="button" onclick="downloadSelected()">📥 Download to DM</button></div>' +
+      '<div class="row" style="margin-top:12px">' +
+      (m.latest_key ? '<button class="ghost" type="button" onclick="downloadLatest()">📥 Latest (' + esc(m.latest_label) + ')</button>' : '') +
+      '<button class="act" type="button" onclick="downloadSelected()">📥 Download to DM</button></div>' +
+      '<p class="hint">Tick chapters — or type a range above (1-10, 15, 120-); a typed range wins over ticks and covers every chapter, not just the loaded list.</p>' +
       '<h2>Follow</h2><div class="row"><select id="followChat" style="margin:0"></select>' +
       '<select id="followStart" style="margin:0"><option value="new">Only new chapters</option><option value="all">From chapter 1</option><option value="num">From a number…</option></select></div>' +
       '<input id="followFrom" type="number" placeholder="Start number (for “From a number”)" class="hidden">' +
@@ -282,12 +292,30 @@ function selectRange(){
   toast(picked + ' chapters selected');
 }
 async function downloadSelected(){
+  if (!CURRENT) return;
+  const range = ($('range') && $('range').value.trim()) || '';
   const keys = Array.from(document.querySelectorAll('.ch:checked')).map(c => c.value);
-  if (!keys.length || !CURRENT) return toast('Select at least one chapter');
+  if (!range && !keys.length) return toast('Tick chapters or type a range');
   try {
-    const data = await api('/api/download', {method:'POST', body:{ref: CURRENT.ref, keys: keys}});
-    toast('📥 ' + (data.chapters || keys.length) + ' chapter(s) queued — files arrive in your DM here');
-  } catch(e) { toast('⚠️ ' + e.message); }
+    const body = range ? {ref: CURRENT.ref, range: range} : {ref: CURRENT.ref, keys: keys};
+    const data = await api('/api/download', {method:'POST', body: body});
+    toast('📥 ' + (data.chapters || 'Selected') + ' chapter(s) queued — files arrive in your DM here');
+  } catch(e) { unlockHint(e); }
+}
+async function downloadLatest(){
+  if (!CURRENT) return;
+  try {
+    await api('/api/download', {method:'POST', body:{ref: CURRENT.ref, latest: true}});
+    toast('📥 Latest chapter queued — it arrives in your DM here');
+  } catch(e) { unlockHint(e); }
+}
+function unlockHint(e){
+  if (e.data && e.data.url) {
+    toast('🔓 Downloads are locked — opening the unlock link…');
+    if (tg && tg.openLink) tg.openLink(e.data.url); else window.open(e.data.url, '_blank');
+    return;
+  }
+  toast('⚠️ ' + e.message);
 }
 async function followManga(){
   if (!CURRENT) return;
@@ -303,10 +331,17 @@ async function followManga(){
 }
 
 /* ---------- library ---------- */
+let FOLLOW_ITEMS = [];
 async function loadFollows(){
   try {
     const data = await api('/api/follows');
-    $('follows').innerHTML = data.items.length ? data.items.map(r =>
+    FOLLOW_ITEMS = data.items; renderFollows();
+  } catch(e) {}
+}
+function renderFollows(){
+  const f = (($('followFilter') || {}).value || '').toLowerCase();
+  const items = FOLLOW_ITEMS.filter(r => !f || r.title.toLowerCase().includes(f));
+  $('follows').innerHTML = items.length ? items.map(r =>
       '<div class="item"><div class="t">' + esc(r.title) + '</div>' +
       '<div class="hint">' + esc(r.site) + ' · latest ' + (r.latest == null ? '–' : 'Ch ' + r.latest) +
       (r.chat_id !== ME.uid ? ' · 📢 channel' : '') + (r.paused ? ' · ⏸ paused' : '') +
@@ -316,8 +351,7 @@ async function loadFollows(){
                 : '<button class="ghost" type="button" onclick="followAct(' + r.id + ',\'pause\')">⏸ Pause</button>') +
       '<button class="ghost" type="button" onclick="followAct(' + r.id + ',\'check\')">🔄 Check now</button>' +
       '<button class="danger" type="button" onclick="followAct(' + r.id + ',\'delete\')">🗑 Stop</button></div></div>').join('')
-      : '<p class="hint">Nothing followed yet — search a manga and press Follow.</p>';
-  } catch(e) {}
+      : '<p class="hint">' + (FOLLOW_ITEMS.length ? 'Nothing matches the filter.' : 'Nothing followed yet — search a manga and press Follow.') + '</p>';
 }
 async function followAct(id, action){
   try {
@@ -369,6 +403,7 @@ async function loadQueue(){
     $('queueList').innerHTML = data.tasks.length ? data.tasks.map(t =>
       '<div class="item"><div class="t">' + esc(t.label) + ' <span class="hint">· ' + esc(t.manga) + '</span></div>' +
       '<div class="hint">' + (t.running ? '▶ ' : '') + esc(t.step) + (t.total ? ' · ' + t.done + '/' + t.total : '') + '</div>' +
+      (t.total ? '<div style="height:6px;background:var(--line);border-radius:99px;margin-top:7px"><div style="height:100%;width:' + Math.min(100, Math.round(100 * (t.done || 0) / t.total)) + '%;background:var(--btn);border-radius:99px"></div></div>' : '') +
       '<div class="row" style="margin-top:8px"><button class="danger" type="button" onclick="stopTask(' + t.id + ')">⏹ Stop</button></div></div>').join('')
       : '<p class="hint">Nothing waiting.' + (data.auto ? ' (' + data.auto + ' automatic posts queued)' : '') + '</p>';
   } catch(e) {}
@@ -407,18 +442,22 @@ async function saveSettings(){
 }
 
 /* ---------- anime ---------- */
+let _aSeq = 0;
 async function doAnimeSearch(){
   const q = $('aq').value.trim(); if (q.length < 2) return toast('Type at least 2 characters');
-  $('animeDetail').innerHTML = ''; $('animeHint').textContent = 'Searching anime sites…';
+  const seq = ++_aSeq;
+  $('animeDetail').innerHTML = ''; $('animeHint').textContent = 'Searching anime sites…'; $('animeResults').style.opacity = '.55';
   try {
     const data = await api('/api/anime/search?q=' + encodeURIComponent(q));
+    if (seq !== _aSeq) return;
     $('animeHint').textContent = data.items.length ? data.items.length + ' titles' : 'Nothing found.';
     $('animeResults').innerHTML = data.items.map(r =>
       '<div class="item row" style="cursor:pointer" onclick="openSeries(\'' + esc(r.sid).replace(/'/g, "\\'") + '\')">' +
       (r.cover ? '<img src="' + esc(r.cover) + '" style="width:46px;height:64px;object-fit:cover;border-radius:8px" onerror="this.style.display=\'none\'">' : '') +
       '<div style="flex:1"><div class="t">' + esc(r.title) + '</div><div class="hint">' + esc(r.source || r.sid.split(':')[0]) + '</div></div></div>').join('');
     window._animeTitles = {}; data.items.forEach(r => window._animeTitles[r.sid] = r.title);
-  } catch(e) { $('animeHint').textContent = e.message; }
+  } catch(e) { if (seq === _aSeq) $('animeHint').textContent = e.message; }
+  if (seq === _aSeq) $('animeResults').style.opacity = '1';
 }
 async function openSeries(sid, title){
   $('animeDetail').innerHTML = '<p class="hint">Loading episodes…</p>';
@@ -430,6 +469,7 @@ async function openSeries(sid, title){
       '<div><h2 style="margin-top:0">' + esc(s.title) + '</h2><div class="hint">' + s.total + ' episodes</div></div></div>' +
       '<label>Quality</label><select id="aQuality"><option value="best">Best</option><option value="1080">1080p</option><option value="720" selected>720p</option><option value="480">480p</option></select>' +
       '<div class="row"><button class="ghost" type="button" onclick="followAnime(\'' + esc(sid).replace(/'/g, "\\'") + '\')">🔔 Auto-upload new episodes</button></div>' +
+      '<div class="row" style="margin-top:8px"><input id="aRange" placeholder="Episodes e.g. 1-12, 15" style="margin:0"><button class="ghost narrow" type="button" onclick="downloadAnimeRange()">📥 Range</button></div>' +
       '<p class="hint">Tap an episode to download it — the file arrives in your DM.</p>' +
       '<div class="epgrid">' + s.episodes.map(e =>
         '<button type="button" onclick="downloadEp(\'' + esc(sid).replace(/'/g, "\\'") + '\',\'' + esc(e.num).replace(/'/g, "\\'") + '\')">' + esc(e.num || e.label) + '</button>').join('') + '</div>';
@@ -443,6 +483,16 @@ async function downloadEp(sid, ep){
   toast('📥 Downloading episode ' + ep + '… it will arrive in your DM');
   try { await api('/api/anime/download', {method:'POST', body:{sid: sid, ep: ep, quality: quality, title: title}}); }
   catch(e) { toast('⚠️ ' + e.message); }
+}
+async function downloadAnimeRange(){
+  if (!window._curSeries) return;
+  const range = $('aRange').value.trim(); if (!range) return toast('Type an episode range, e.g. 1-12');
+  const quality = $('aQuality') ? $('aQuality').value : '720';
+  toast('📥 Downloading episodes ' + range + '… they arrive in your DM');
+  try {
+    const d = await api('/api/anime/download-range', {method:'POST', body:{sid: window._curSeries.sid, range: range, quality: quality, title: window._curSeries.title}});
+    toast('🎬 ' + (d.episodes || '?') + ' episode(s) queued');
+  } catch(e) { toast('⚠️ ' + e.message); }
 }
 async function followAnime(sid){
   const title = (window._curSeries && window._curSeries.sid === sid) ? window._curSeries.title : '';
@@ -484,7 +534,8 @@ async function loadHealth(){
       card(proc.rss_mb != null ? proc.rss_mb + ' MB' : '–', 'Bot RAM') +
       card(mem.percent != null ? mem.percent + '%' : '–', 'System RAM used') +
       card(cpu.percent != null ? cpu.percent + '%' : '–', 'CPU used') +
-      card(disk.percent != null ? disk.percent + '%' : '–', 'Disk used');
+      card(disk.percent != null ? disk.percent + '%' : '–', 'Disk used') +
+      card(((h.log_counts && h.log_counts.WARNING) || 0) + ((h.log_counts && h.log_counts.ERROR) || 0), 'Warnings + errors buffered');
     $('healthRaw').innerHTML = '<p class="hint">Mode: ' + esc(h.mode) + ' · role: ' + esc(h.role) +
       ' · log lines buffered: ' + h.log_buffer + (h.keepalive && h.keepalive.status ? ' · server: ' + esc(h.keepalive.status) : '') + '</p>';
   } catch(e) { $('healthCards').innerHTML = '<p class="hint">' + esc(e.message) + '</p>'; }
@@ -507,6 +558,10 @@ async function resetSite(kind, key){
   try { await api('/api/admin/site-reset', {method:'POST', body:{kind: kind, key: key}}); toast('Site reset'); loadSites(); }
   catch(e) { toast('⚠️ ' + e.message); }
 }
+async function resetAllSites(){
+  try { const d = await api('/api/admin/site-reset-all', {method:'POST', body:{}}); toast('♻️ Reset ' + (d.manga || 0) + ' manga + ' + (d.anime || 0) + ' anime sites'); loadSites(); }
+  catch(e) { toast('⚠️ ' + e.message); }
+}
 async function checkAll(){
   try { const d = await api('/api/admin/check-all', {method:'POST', body:{}}); toast('🔎 Checking ' + (d.tracks||0) + ' followed manga…'); }
   catch(e) { toast('⚠️ ' + e.message); }
@@ -524,7 +579,9 @@ async function pollLogs(){
     const data = await api('/api/logs?since=' + LOG_SEQ);
     LOG_SEQ = data.next;
     const lvl = $('logLevel').value;
-    const keep = e => !lvl || (lvl === 'ERROR' ? e.level === 'ERROR' || e.level === 'CRITICAL' : ['WARNING','ERROR','CRITICAL'].includes(e.level) || (lvl === 'INFO' && e.level !== 'DEBUG'));
+    const tx = ($('logText').value || '').toLowerCase();
+    const keep = e => (!lvl || (lvl === 'ERROR' ? e.level === 'ERROR' || e.level === 'CRITICAL' : ['WARNING','ERROR','CRITICAL'].includes(e.level) || (lvl === 'INFO' && e.level !== 'DEBUG')))
+      && (!tx || e.msg.toLowerCase().includes(tx) || e.name.toLowerCase().includes(tx));
     const fresh = data.entries.filter(keep);
     if (fresh.length) {
       const box = $('logbox');
@@ -535,8 +592,20 @@ async function pollLogs(){
     }
   } catch(e) {}
 }
-setInterval(() => { if (VIEW === 'admin') pollLogs(); if (VIEW === 'queue') loadQueue(); }, 2500);
+let _tick = 0;
+setInterval(() => { _tick++; if (VIEW === 'admin') { pollLogs(); if (_tick % 4 === 0) loadHealth(); } if (VIEW === 'queue') loadQueue(); }, 2500);
 $('logLevel') && $('logLevel').addEventListener('change', resetLogs);
+$('logText') && $('logText').addEventListener('input', resetLogs);
+$('followFilter') && $('followFilter').addEventListener('input', renderFollows);
+let _mTimer = null, _aTimer = null;
+function debounceSearch(kind){
+  if (kind === 'm') { clearTimeout(_mTimer); _mTimer = setTimeout(doSearch, 650); }
+  else { clearTimeout(_aTimer); _aTimer = setTimeout(doAnimeSearch, 650); }
+}
+$('q').addEventListener('input', () => { if ($('q').value.trim().length >= 2) debounceSearch('m'); });
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(_mTimer); doSearch(); } });
+$('aq').addEventListener('input', () => { if ($('aq').value.trim().length >= 2) debounceSearch('a'); });
+$('aq').addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(_aTimer); doAnimeSearch(); } });
 boot();
 </script>
 </body>

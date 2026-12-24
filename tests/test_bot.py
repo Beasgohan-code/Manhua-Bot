@@ -6728,3 +6728,121 @@ def test_webapp_anime_flow(tmp_path, monkeypatch):
         assert status == 200 and data["ok"]
 
     run(tmp_path, body)
+
+
+def test_webapp_download_range_and_latest(tmp_path, monkeypatch):
+    """Server-side ranges cover chapters beyond the page's loaded list,
+    and the latest-chapter quick download mirrors the bot's button."""
+    manga, _chapters = fake_site(monkeypatch)
+    many = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in range(40, 0, -1)]
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, many
+
+    monkeypatch.setattr(engine, "details", fake_details)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/search?q=solo%20leveling", token)
+        ref = data["items"][0]["ref"]
+
+        status, detail = await asyncio.to_thread(_web_call, "GET", f"/api/manga/{ref}", token)
+        assert detail["latest_label"] == "Ch 40" and detail["latest_key"]  # Chapter.label is "Ch N"
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token, {"ref": ref, "range": "2-4"})
+        assert status == 200 and data["chapters"] == 3, data
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token, {"ref": ref, "range": "999-1000"})
+        assert status == 400
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/download", token, {"ref": ref, "latest": True})
+        assert status == 200 and data["chapters"] == 1, data
+
+    run(tmp_path, body)
+
+
+def test_webapp_anime_range_download(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+
+    downloaded = []
+
+    async def fake_series(sid):
+        return {"id": sid, "title": "Frieren",
+                "episodes": [{"num": str(n), "title": f"Episode {n}"} for n in range(1, 7)]}
+
+    async def fake_download(sid, ep, quality="720", title="", progress=None):
+        downloaded.append(ep)
+        path = tmp_path / f"ep{ep}.mp4job.mp4"
+        path.write_bytes(b"\x00" * 2048)
+        return path
+
+    monkeypatch.setattr(anime_mod, "series", fake_series)
+    monkeypatch.setattr(anime_mod, "download_episode", fake_download)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/download-range", token,
+            {"sid": "gogo:frieren", "range": "2-4", "quality": "720", "title": "Frieren"})
+        assert status == 200 and data["episodes"] == 3, data
+        for _ in range(40):
+            if len(bot.documents) >= 3:
+                break
+            await asyncio.sleep(0.1)
+        assert downloaded == ["2", "3", "4"] and len(bot.documents) == 3
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/download-range", token,
+            {"sid": "gogo:frieren", "range": "2-50", "quality": "720"})
+        assert status == 200  # only 5 exist; asking for more is fine
+
+    run(tmp_path, body)
+
+
+def test_webapp_site_reset_all_and_log_counts(tmp_path, monkeypatch):
+    import config
+    from manhua import anime_sites
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        monkeypatch.setattr(config, "OWNERS", {UID})
+        for _ in range(3):
+            engine.health.bad("asura", "boom")
+        assert engine.health.is_down("asura")
+        key = next(iter(anime_sites.SITES))
+        anime_sites.mark_bad(key)
+        anime_sites.mark_bad(key)
+        assert anime_sites.is_down(key)
+
+        status, health = await asyncio.to_thread(_web_call, "GET", "/api/health", token)
+        assert status == 200 and isinstance(health["log_counts"], dict)
+
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/site-reset-all", token, {})
+        assert status == 200 and data["manga"] >= 1 and data["anime"] >= 1, data
+        assert not engine.health.is_down("asura") and not anime_sites.is_down(key)
+
+    run(tmp_path, body)
+
+
+def test_webapp_timeout_maps_to_504(tmp_path, monkeypatch):
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+
+        def boom(coro, timeout=180):
+            coro.close()
+            raise TimeoutError()
+
+        monkeypatch.setattr(webapp, "_run", boom)
+        status, data = await asyncio.to_thread(_web_call, "GET", "/api/me", token)
+        assert status == 504 and "busy" in data["error"], data
+
+    run(tmp_path, body)
