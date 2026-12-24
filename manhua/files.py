@@ -154,6 +154,16 @@ async def picture(url: str, referer: str = "", tries: int = 4) -> bytes:
 _gate: asyncio.Semaphore | None = None
 
 
+_calm: asyncio.Lock | None = None
+
+
+def _calm_lock() -> asyncio.Lock:
+    global _calm
+    if _calm is None:
+        _calm = asyncio.Lock()
+    return _calm
+
+
 def _download_gate() -> asyncio.Semaphore:
     """One shared gate for every job, so PAGE_WORKERS is the real total, not per job."""
     global _gate
@@ -170,14 +180,23 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
     gate = _download_gate()
     done = 0
 
+    async def _prepare_one(index: int, url: str, tries: int) -> list[Page]:
+        async def work() -> list[Page]:
+            data = await picture(url, referer, tries)
+            return await asyncio.to_thread(prepare, data, folder / f"{index:04d}", quality, mark,
+                                           mark_text, mark_pos, mark_opacity)
+
+        if memguard.tight():  # one decode at a time while memory is tight
+            async with _calm_lock():
+                return await work()
+        return await work()
+
     async def one(index: int, url: str, tries: int = 4) -> list[Page] | None:
         nonlocal done
         await memguard.room()  # under memory pressure, wait instead of piling up pages
         async with gate:
             try:
-                data = await picture(url, referer, tries)
-                pages = await asyncio.to_thread(prepare, data, folder / f"{index:04d}", quality, mark,
-                                                  mark_text, mark_pos, mark_opacity)
+                pages = await _prepare_one(index, url, tries)
             except (PagesMissing, OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
                 log.debug("page %s: %s", index + 1, exc)
                 return None
@@ -242,6 +261,9 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None,
                 image.draft("RGB", (min(image.width, 1600), min(image.height, 20000)))
             else:
                 raise ValueError("page is too large to decode safely")
+        limit0 = limit_for(quality)
+        if limit0 and kind == "JPEG" and image.width > limit0:
+            image.draft("RGB", (limit0, image.height))  # decode at the target width, not full-size
         image.load()  # also finds files that were cut off on the way
         if min(image.size) < 40:
             return []  # tracking pixels and spacers
@@ -295,7 +317,7 @@ def _marked(image: Image.Image, mark: Path) -> Image.Image:
             source = source.convert("RGBA")
             height = max(1, round(source.height * width / source.width))
             stamp = source.resize((width, height), Image.Resampling.LANCZOS)
-        if len(_marks) > 30:
+        if len(_marks) > 8:
             _marks.clear()
         _marks[key] = stamp
     image = image.convert("RGB")
@@ -329,13 +351,21 @@ def _text_marked(image: Image.Image, text: str, pos: str = "bottom-right", opaci
     x, y = spots.get(pos, spots["bottom-right"])
     x, y = x - bbox[0], y - bbox[1]
     alpha = max(0, min(255, int(opacity)))
-    # draw on an overlay and composite: an RGBA-mode draw straight onto an RGB
-    # image ignores the ink alpha on some Pillow versions (opacity would do nothing)
-    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    # Composite only the text's neighbourhood: a full-size RGBA overlay of a
+    # 30,000px strip would cost ~100 MB on its own. (Drawing RGBA ink straight
+    # onto an RGB image ignores alpha on some Pillow versions, hence the patch.)
+    twd, thd = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    x0 = max(0, min(x, x + 2) - 8)
+    y0 = max(0, min(y, y + 2) - 8)
+    x1 = min(image.width, max(x + twd, x + 2 + twd) + 8)
+    y1 = min(image.height, max(y + thd, y + 2 + thd) + 8)
+    patch = image.crop((x0, y0, x1, y1)).convert("RGBA")
+    overlay = Image.new("RGBA", patch.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    draw.text((x + 2, y + 2), text, font=font, fill=(0, 0, 0, alpha // 2))
-    draw.text((x, y), text, font=font, fill=(255, 255, 255, alpha))
-    return Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
+    draw.text((x + 2 - x0, y + 2 - y0), text, font=font, fill=(0, 0, 0, alpha // 2))
+    draw.text((x - x0, y - y0), text, font=font, fill=(255, 255, 255, alpha))
+    image.paste(Image.alpha_composite(patch, overlay).convert("RGB"), (x0, y0))
+    return image
 
 
 def banner(data: bytes, path: Path) -> Page:

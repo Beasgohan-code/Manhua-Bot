@@ -29,6 +29,7 @@ HARD_READS = 3  # readings 20s apart: a minute of sustained pressure means resta
 INTERVAL = 20
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
 pressure.set()
+_share = 0.0  # share of the limit at the last watchdog reading (0..1); 0 = unknown
 
 
 def rss_mb() -> float:
@@ -60,6 +61,16 @@ def assess(rss: float, limit: float) -> str:
     return "ok"
 
 
+def share() -> float:
+    """Share of the memory limit used at the last watchdog reading (0..1)."""
+    return _share
+
+
+def tight() -> bool:
+    """True when the last reading was at/over the soft threshold (no fresh reading)."""
+    return _share >= SOFT
+
+
 def trim() -> None:
     """Drop Python's cached objects and give free pages back to the OS."""
     try:
@@ -75,14 +86,73 @@ def _trim() -> None:
     trim()
 
 
+def scratch_cleanup(max_age_h: float = 1.0) -> int:
+    """Delete orphaned per-task work folders under DATA_DIR/tmp (AnimeDL-style scratch guard).
+
+    Folders of waiting/running tasks are never touched; anything else older
+    than max_age_h is a leftover from a crash or a finished job. Returns how
+    many folders were removed.
+    """
+    import shutil
+
+    root = config.DATA_DIR / "tmp"
+    if not root.is_dir():
+        return 0
+    active: set[str] = set()
+    try:
+        from . import jobs
+
+        active = {str(t.id) for t in jobs.waiting} | {str(tid) for tid in jobs.running}
+    except Exception:
+        pass
+    removed = 0
+    cutoff = time.time() - max_age_h * 3600
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return 0
+    for child in children:
+        if child.name in active or not child.is_dir():
+            continue
+        try:
+            if child.stat().st_mtime < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    if removed:
+        log.info("memory guard: cleared %s stale scratch folder(s)", removed)
+    return removed
+
+
+def _shed() -> None:
+    """Soft-pressure shedding: drop cached images and stale scratch, then trim."""
+    try:
+        from . import files
+
+        files._marks.clear()
+    except Exception:
+        pass
+    try:
+        scratch_cleanup()
+    except Exception:
+        pass
+
+
 async def room() -> None:
     """Wait until memory is not tight. Called before downloading a page."""
     if pressure.is_set():
         return
-    for _ in range(90):  # up to ~90s, then carry on rather than stall forever
+    waited = 0
+    announced = False
+    while waited < 600:  # up to 10 min, then carry on rather than stall forever
         if pressure.is_set() or assess(rss_mb(), config.MEMORY_LIMIT) == "ok":
             return
-        await asyncio.sleep(1)
+        await asyncio.sleep(2)
+        waited += 2
+        if waited == 120 and not announced:
+            announced = True
+            log.warning("memory still tight after 2 min — new page downloads paused")
 
 
 async def _tell(bot, text: str) -> None:
@@ -106,13 +176,16 @@ def _restart() -> None:
 
 async def tick(bot, state: dict) -> str:
     """One watchdog reading. Returns what it did: ok / soft / hard."""
+    global _share
     rss = rss_mb()
+    _share = rss / config.MEMORY_LIMIT if rss > 0 and config.MEMORY_LIMIT > 0 else 0.0
     stage = assess(rss, config.MEMORY_LIMIT)
     if stage == "ok":
         state["hard"] = 0
         pressure.set()
         return stage
     _trim()
+    _shed()
     pressure.clear()
     if stage == "soft":
         state["hard"] = 0

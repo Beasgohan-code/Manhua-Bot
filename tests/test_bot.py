@@ -6904,3 +6904,35 @@ def test_webapp_download_to_channel(tmp_path, monkeypatch):
         assert seen["chat"] == -100123
 
     run(tmp_path, body)
+
+
+def test_memguard_scratch_cleanup_and_tight(tmp_path, monkeypatch):
+    """Soft-pressure shedding: stale scratch goes, active/fresh folders stay;
+    tight() follows the last watchdog share without a fresh RSS reading."""
+    import os
+    import time
+    from types import SimpleNamespace
+
+    import config
+    from manhua import jobs, memguard
+
+    root = tmp_path / "tmp"
+    for name in ("111", "222", "333"):
+        (root / name).mkdir(parents=True)
+        (root / name / "page.jpg").write_text("x")
+    old = time.time() - 7200
+    for name in ("111", "222"):
+        os.utime(root / name, (old, old))  # 333 stays fresh
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(jobs, "waiting", [SimpleNamespace(id=222)])
+    monkeypatch.setattr(jobs, "running", {})
+
+    assert memguard.scratch_cleanup() == 1
+    assert not (root / "111").exists()
+    assert (root / "222").exists() and (root / "333").exists()
+
+    monkeypatch.setattr(memguard, "_share", 0.0)
+    assert memguard.tight() is False
+    monkeypatch.setattr(memguard, "_share", 0.8)
+    assert memguard.tight() is True and memguard.share() == 0.8
