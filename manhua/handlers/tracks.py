@@ -159,7 +159,8 @@ async def pause(bot, query, tid):
 def result(found: Any) -> str:
     if isinstance(found, int):
         return f"📥 {found} new chapter{'s' * (found != 1)} on the way." if found else "No new chapters right now."
-    return f"⚠️ {esc(str(found)[:1].upper() + str(found)[1:])}."
+    text_found = str(found)
+    return f"⚠️ {esc(cut(text_found[:1].upper() + text_found[1:], 140))}."
 
 
 @button("tc")

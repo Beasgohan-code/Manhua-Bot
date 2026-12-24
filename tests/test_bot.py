@@ -6409,3 +6409,52 @@ def test_anime_short_title_gets_next_step_buttons(tmp_path):
         assert "animesources" in bot.buttons()
 
     run(tmp_path, body)
+
+
+def test_pick_start_with_no_chapters_does_not_crash(tmp_path, monkeypatch):
+    """Posting a chapter-less manga to a channel shows a plain explanation
+    instead of dying on chapters[0]."""
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def empty_details(m, fresh=False, ttl=600):
+        return m, []
+
+    monkeypatch.setattr(engine, "details", empty_details)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.add_channel(UID, CHAT, "My Channel", "mychannel")
+        await db.put_refs({manga.id: manga.dump()})
+        await router.on_button(bot, query(f"pc:{manga.id}:{CHAT}"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "lists no chapters" in shown
+        assert f"p:{manga.id}" not in bot.buttons()  # the start-where page was never offered
+
+    run(tmp_path, body)
+
+
+def test_jobs_status_buttons_and_render_truncation():
+    b = jobs.Batch(id="b1", uid=UID, title="T" * 120, total=2, done=2)
+    html = jobs.render(b)
+    assert "T" * 81 not in html  # a very long title cannot blow up the status message
+    datas = [getattr(x, "callback_data", "") for row in jobs.status_buttons(b).inline_keyboard for x in row]
+    assert datas == ["queue"]  # a clean finish still offers the queue
+
+    b2 = jobs.Batch(id="b2", uid=UID, title="Show", total=1, failed=[("Chapter 1", "boom", {})])
+    datas2 = [getattr(x, "callback_data", "") for row in jobs.status_buttons(b2).inline_keyboard for x in row]
+    assert "again:b2" in datas2 and "queue" in datas2
+    assert "boom" in jobs.render(b2)
+
+
+def test_channels_page_notes_overflow(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        for i in range(41):
+            await db.add_channel(UID, -1000000000000 - i, f"Channel {i}", f"chan{i}")
+        await router.on_button(bot, query("ch"))
+        shown = bot.edits[-1][2]
+        assert "more channels not shown" in shown
+
+    run(tmp_path, body)

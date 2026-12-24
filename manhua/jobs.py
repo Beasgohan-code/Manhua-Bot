@@ -42,6 +42,7 @@ from . import db, engine, files, memguard, prefs, ui
 from .engine import Chapter, Manga, SourceError
 from .text import (
     DEFAULT_CAPTION,
+    cut,
     DEFAULT_NAME,
     DEFAULT_UPDATE,
     digest,
@@ -1070,7 +1071,7 @@ def render(batch: Batch) -> str:
         lines.append(("Time", duration(time.monotonic() - batch.started)))
         if batch.stopped:
             lines.append(("Cancelled", batch.stopped))
-        out = ui.head(f"{icon} {word}: {esc(batch.title)}") + ui.kv(lines)
+        out = ui.head(f"{icon} {word}: {esc(cut(batch.title, 80))}") + ui.kv(lines)
     else:
         lines = [("Files", ui.bar(finished, batch.total, 10) + f" · {finished} of {batch.total}")]
         for task in tasks:
@@ -1079,11 +1080,11 @@ def render(batch: Batch) -> str:
                 step += f"<br/>{ui.bar(task.done, task.total, 10)} · {task.done} of {task.total}"
             elif task.total and task.step == "send":
                 step += f"<br/>{ui.bar(task.done, task.total, 10)} · {size_text(task.total)}"
-            lines.append((esc(task.label), step))
+            lines.append((esc(cut(task.label, 40)), step))
         if not tasks and left:
             first = next(t for t in waiting if t.batch == batch.id)
             lines.append(("Waiting", f"{ahead(first)} job{'s' * (ahead(first) != 1)} ahead"))
-        out = ui.head(f"📥 {esc(batch.title)}") + ui.kv(lines)
+        out = ui.head(f"📥 {esc(cut(batch.title, 80))}") + ui.kv(lines)
     if batch.failed:
         body = "<br/>".join(f"<b>{esc(label)}</b>: {esc(why)}" for label, why, _ in batch.failed[:15])
         if len(batch.failed) > 15:
@@ -1097,7 +1098,8 @@ def render(batch: Batch) -> str:
 
 def status_buttons(batch: Batch) -> InlineKeyboardMarkup | None:
     if batch.over:
-        return ui.kb([batch.failed and ui.btn("Try failed ones again", f"again:{batch.id}", "🔄", "blue")])
+        return ui.kb([batch.failed and ui.btn("Try failed ones again", f"again:{batch.id}", "🔄", "blue"),
+                      ui.btn("Queue", "queue", "📋")])
     return ui.kb([ui.btn("Stop", f"stop:{batch.id}", "⏹", "red"), ui.btn("Queue", "queue", "📋")])
 
 

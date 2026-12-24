@@ -120,6 +120,8 @@ async def choose(bot, target, text: str, make: Callable[[int], str], here: str, 
     rows = await db.user_channels(target.from_user.id)
     buttons = [ui.btn(cut(r["title"] or str(r["chat_id"]), 30), make(r["chat_id"]), "📢",
                       "green" if r["chat_id"] == now else None) for r in rows[:60]]
+    if len(rows) > 60:
+        text += ui.foot(f"and {len(rows) - 60} more channels not shown — remove unused ones above")
     await ui.show(bot, target, text, ui.kb(*ui.rows(buttons, 2), [ui.btn("Add a channel", f"ca:{here}", "➕", "blue")],
                                            *extra, [ui.btn("Back", back, "🔙")]))
 
@@ -143,7 +145,8 @@ async def page(bot, target, *_):
     role = {choice["dump"]: "copies of all files", choice["news"]: "news about uploads"}
     lines = [(f"<b>{esc(cut(r['title'], 40))}</b>", role.get(r["chat_id"]) or f"{count[r['chat_id']]} manga")
              for r in rows[:40]]
-    await ui.show(bot, target, ui.head("📢 Channels") + ui.table(("Channel", "Used for"), lines) + ui.note(
+    overflow = ui.foot(f"and {len(rows) - 40} more channels not shown — tap one to manage it") if len(rows) > 40 else ""
+    await ui.show(bot, target, ui.head("📢 Channels") + ui.table(("Channel", "Used for"), lines) + overflow + ui.note(
         "A channel named after a manga gets its chapters on its own when you download them."
         if choice["auto"] else "Automatic copies are switched off in the settings."), ui.kb(
         *ui.rows([ui.btn(cut(r["title"], 28), f"cx:{r['chat_id']}") for r in rows[:40]], 2),
@@ -226,6 +229,12 @@ async def pick_start(bot, query, mid, chat):
     if known:
         return await tracks.track_page(bot, query, known["id"], "This manga is posted there already.")
     _, chapters = await engine.details(manga)
+    if not chapters:
+        return await ui.show(bot, query, ui.head(f"📢 {esc(cut(manga.title, 80))}") + ui.note(
+            f"{esc(row['title'])} cannot take this manga yet: {esc(engine.site_name(manga.site))} "
+            "lists no chapters for it right now. Try again later, or pick another site on the manga page."),
+            ui.kb([ui.btn("Open site", url=engine.site_url(manga), icon="🔗"),
+                   ui.btn("Back", f"m:{mid}", "🔙")]))
     count = len({c.ident for c in chapters})
     await ui.show(bot, query, ui.head(f"📢 {esc(cut(manga.title, 80))}") + ui.kv([
         ("Channel", esc(row["title"])), ("Chapters so far", count), ("Newest", esc(cut(chapters[0].title, 60)))])

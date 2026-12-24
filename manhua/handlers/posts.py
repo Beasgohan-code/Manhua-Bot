@@ -103,7 +103,7 @@ _POST = re.compile(r"t(?:elegram)?\.me/(?:c/(\d+)|([A-Za-z]\w{3,}))/(?:\d+/)?(\d
 
 
 async def _usage(bot, message, text: str) -> None:
-    await ui.send(bot, message.chat.id, ui.note(text))
+    await ui.send(bot, message.chat.id, ui.note(text), ui.kb([ui.btn("Home", "home", "🏠")]))
 
 
 def _replacement(reply):
@@ -201,7 +201,7 @@ async def _post(bot, uid: int, message, rows: list[dict], minutes: int) -> None:
     text = ui.head("📣 Posted") + ui.kv([
         ("Channels", f"{done} of {len(rows)}"), ("Deleted after", f"{minutes} minutes" if minutes else None),
         ("Not possible in", esc(cut(", ".join(problems), 300)) or None)])
-    await ui.edit(bot, status, text)
+    await ui.edit(bot, status, text, ui.kb([ui.btn("Channels", "ch", "📢")]))
 
 
 async def _copy_to(bot, chat: int, source: int, message: int) -> int | None:

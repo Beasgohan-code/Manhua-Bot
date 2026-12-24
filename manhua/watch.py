@@ -16,7 +16,7 @@ import config
 
 from . import db, engine, jobs, prefs, ui
 from .engine import Chapter, Manga, SourceError
-from .text import esc
+from .text import cut, esc
 
 log = logging.getLogger("watch")
 
@@ -110,8 +110,8 @@ async def _bad(row: dict, problem: str) -> int:
     if fails == 8 and jobs.bot is not None:
         site = engine.SITES[row["source"]].name if row["source"] in engine.SITES else row["source"]
         try:
-            await ui.send(jobs.bot, row["user_id"], ui.head(f"⚠️ {esc(row['title'])}") + ui.note(
-                f"{esc(site)} has not worked for more than two days ({esc(problem)}). "
+            await ui.send(jobs.bot, row["user_id"], ui.head(f"⚠️ {esc(cut(row['title'], 80))}") + ui.note(
+                f"{esc(site)} has not worked for more than two days ({esc(cut(problem, 160))}). "
                 "Choose a backup site and new chapters keep coming."),
                 ui.kb([ui.btn("Choose backup sites", f"tb:{row['id']}", "🌐", "blue")]))
         except RPCError:
