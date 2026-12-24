@@ -5879,3 +5879,201 @@ def test_animesubs_shows_errors_and_check_now(tmp_path, monkeypatch):
         assert "Check done" in shown
 
     run(tmp_path, body)
+
+
+def test_download_failure_card_has_retry(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"}})
+
+        async def boom(sid, ep, quality="720", title="", progress=None):
+            raise RuntimeError("no playable source")
+
+        monkeypatch.setattr(anime, "download_episode", boom)
+        await router.on_button(bot, query("ae:akey:3:720"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Download failed" in shown
+        datas = bot.buttons(UID)
+        assert "ae:akey:3" in datas  # one-tap retry of the same episode
+        assert "ald:akey:3" in datas
+
+    run(tmp_path, body)
+
+
+def test_anime_group_sorts_healthy_sources_first(tmp_path):
+    from manhua import anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        anime_sites.mark_bad("9anime")
+        anime_sites.mark_bad("9anime")  # down
+        anime_sites.mark_bad("hanime")  # shaky
+        try:
+            await db.put_refs({
+                "aqgrp": {"q": "Solo", "groups": [["r9", "rh", "rn"]], "titles": ["Solo Leveling"]},
+                "r9": {"id": "9anime:https://x/solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "9anime"},
+                "rh": {"id": "hanime:solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "HAnime.tv"},
+                "rn": {"id": "nosub:https://x/solo", "title": "Solo Leveling", "url": "", "cover": "", "source": "nosub"},
+            })
+            bot = FakeBot()
+            await router.on_button(bot, query("ang:aqgrp:0:1"))
+            datas = [d for d in bot.buttons(UID) if d.startswith("a:r")]
+            assert datas == ["a:rn:1", "a:rh:1", "a:r9:1"]  # good, shaky, down
+        finally:
+            anime_sites._fails.clear()
+            anime_sites._down_at.clear()
+
+    run(tmp_path, body)
+
+
+def test_search_prompt_paste_link_opens_series(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        searched = []
+
+        async def fake_search(q, adult=False, progress=None, on_found=None, keys=None):
+            searched.append(q)
+            return []
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Frieren", "cover": "",
+                    "episodes": [{"num": "1", "title": "Episode 1", "url": ""}]}
+
+        monkeypatch.setattr(anime_mod, "search", fake_search)
+        monkeypatch.setattr(anime_mod, "series", fake_series)
+        await router.on_button(bot, query("anime"))
+        await router.on_message(bot, message("https://hianime.at/watch/frieren-123?ep=1"))
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "Frieren" in shown
+        assert any(d.startswith("ae:") for d in bot.buttons(UID))
+        assert searched == []  # the link opened its series; it was not searched as a title
+
+    run(tmp_path, body)
+
+
+def test_anime_home_badges_follow_count(tmp_path):
+    from manhua import anime_watch
+    from manhua import mode as mode_mod
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+        try:
+            await anime_watch.save([{
+                "id": "t1", "uid": UID, "chat": UID, "sid": "x:1", "title": "Show",
+                "quality": "720", "last": 1.0, "created": 0, "checked": 0, "error": "",
+            }])
+            await router.on_button(bot, query("home"))
+            markup = bot.edits[-1][-1]
+            texts = [b.text for row in markup.inline_keyboard for b in row]
+            assert any("My anime (1)" in t for t in texts)
+        finally:
+            await mode_mod.set_mode("manga")
+
+    run(tmp_path, body)
+
+
+def test_site_picker_counts_match_tab(tmp_path):
+    from manhua import anime_sites
+
+    async def body():
+        anime_sites._fails.clear()
+        anime_sites._down_at.clear()
+        anime_sites.mark_bad("9anime")
+        anime_sites.mark_bad("9anime")  # SFW site down
+        anime_sites.mark_bad("hanime")
+        anime_sites.mark_bad("hanime")  # 18+ site down
+        try:
+            bot = FakeBot()
+            await router.on_button(bot, query("as:1:sfw"))
+            shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+            assert "1 down" in shown and "2 down" not in shown  # only the SFW one counted here
+            await router.on_button(bot, query("as:1:adult"))
+            shown = "\n".join(e[2] for e in bot.edits if e[0] == UID)
+            assert "1 down" in shown
+        finally:
+            anime_sites._fails.clear()
+            anime_sites._down_at.clear()
+
+    run(tmp_path, body)
+
+
+def test_probe_cache_prunes_oldest_entries():
+    from manhua import anime
+
+    cache = {i: i for i in range(300)}
+    anime._prune_cache(cache)
+    assert len(cache) == 256
+    assert 0 not in cache and 43 not in cache  # oldest evicted
+    assert 44 in cache and 299 in cache  # recent entries kept (no clear-all)
+    small = {1: 1}
+    anime._prune_cache(small)
+    assert small == {1: 1}
+
+
+def test_site_search_remembers_recent_title(tmp_path, monkeypatch):
+    from manhua import anime as anime_mod
+    from manhua.handlers import anime as anime_h
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+
+        async def fake_site_search(key, query, adult=False):
+            return [{"id": "9anime:https://x/frieren", "title": "Frieren",
+                     "url": "", "cover": "", "source": "9anime"}]
+
+        monkeypatch.setattr(anime_mod, "search_site", fake_site_search)
+        await anime_h.run_search(bot, query("anime"), "Frieren", site_key="9anime")
+        recent = (await db.settings(UID)).get("recent_anime") or []
+        assert recent and recent[0] == "Frieren"
+
+    run(tmp_path, body)
+
+
+def test_my_sources_picked_sites_come_first(tmp_path):
+    from manhua import anime_sites
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        sfw = sorted((s for s in anime_sites.SITES.values() if not s.adult),
+                     key=lambda s: s.name.lower())
+        target = sfw[-1]  # alphabetically last SFW site: normally on the last page
+        await db.set_setting(UID, "anime_sites", [target.key])
+        await router.on_button(bot, query("asmf:1:sfw"))
+        datas = [d for d in bot.buttons(UID) if d.startswith("asm:")]
+        assert datas and datas[0] == f"asm:{target.key}:1:sfw"
+
+    run(tmp_path, body)
+
+
+def test_direct_link_page_copy_button_and_back_page(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"akey": {"id": "x:show", "title": "Show", "source": "S"},
+                           "lp:akey": {"page": 3}})
+
+        async def fake_sources(sid, ep):
+            return ["https://cdn.example/ep7.m3u8?token=abc"]
+
+        monkeypatch.setattr(anime, "episode_sources", fake_sources)
+        await router.on_button(bot, query("ald:akey:7"))
+        markup = bot.edits[-1][-1]
+        flat = [b for row in markup.inline_keyboard for b in row]
+        copied = [getattr(getattr(b, "copy_text", None), "text", None) for b in flat]
+        assert "https://cdn.example/ep7.m3u8?token=abc" in copied
+        assert any(b.callback_data == "a:akey:3" for b in flat)  # Back to page 3, not page 1
+
+    run(tmp_path, body)

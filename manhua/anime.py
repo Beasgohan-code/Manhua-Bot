@@ -235,7 +235,7 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None,
         for item in part:
             if not isinstance(item, dict) or not item.get("title") or not item.get("id"):
                 continue
-            key = (str(item["title"]).lower(), item.get("source", ""))
+            key = (" ".join(str(item["title"]).lower().split()), item.get("source", ""))
             if key in seen:
                 continue
             seen.add(key)
@@ -749,6 +749,14 @@ async def save_health() -> None:
         pass
 
 
+def _prune_cache(cache: dict, cap: int = 256) -> None:
+    """Bound the probe caches by evicting oldest entries (insertion order)
+    instead of clearing everything past 300 — a just-probed episode keeps
+    its cached qualities instead of being re-probed after every clear."""
+    while len(cache) > cap:
+        cache.pop(next(iter(cache)))
+
+
 async def _probe_episode(sid: str, ep: str) -> tuple[list[int], float | None, int | None]:
     key = (sid, str(ep))
     if key in _quality_cache or key in _meta_cache:
@@ -763,10 +771,8 @@ async def _probe_episode(sid: str, ep: str) -> tuple[list[int], float | None, in
         if heights or duration:
             break
     if heights or duration:
-        if len(_quality_cache) > 300:
-            _quality_cache.clear()
-        if len(_meta_cache) > 300:
-            _meta_cache.clear()
+        _prune_cache(_quality_cache)
+        _prune_cache(_meta_cache)
         _quality_cache[key] = heights
         _meta_cache[key] = (duration, size)
     return heights, duration, size
@@ -1016,10 +1022,11 @@ async def find_series(title: str, exclude: str = "") -> dict[str, Any] | None:
         if len(rows) >= 12:
             break
     wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
+    first_word = title.split()[0].lower() if title.split() else ""
     ranked = sorted(rows, key=lambda r: (
         0 if str(r.get("title", "")).strip().lower() == title.strip().lower() else
         1 if wanted and wanted in str(r.get("title", "")).lower() else
-        2 if title.split()[0].lower() in str(r.get("title", "")).lower() else 3))
+        2 if first_word and first_word in str(r.get("title", "")).lower() else 3))
     for row in ranked[:10]:
         if row["id"].split(":", 1)[0] == exclude:
             continue
@@ -1048,10 +1055,11 @@ async def _fallback_episode(title: str, ep: str, exclude: str) -> str | None:
                 seen_ids.add(row["id"])
                 rows.append(row)
     wanted = re.sub(r"\([^)]*\)", " ", title).strip().lower()
+    first_word = title.split()[0].lower() if title.split() else ""
     ranked = sorted(rows, key=lambda r: (
         0 if str(r.get("title", "")).strip().lower() == title.strip().lower() else
         1 if wanted and wanted in str(r.get("title", "")).lower() else
-        2 if title.split()[0].lower() in str(r.get("title", "")).lower() else 3))
+        2 if first_word and first_word in str(r.get("title", "")).lower() else 3))
     for idx, row in enumerate(ranked[:12]):
         if row["id"].split(":", 1)[0] == exclude:
             continue

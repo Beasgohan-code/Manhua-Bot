@@ -126,6 +126,14 @@ async def home(bot, target, *_):
         + ui.kv(stats)
     )
     rows = [list(row) for row in home_keyboard(current).inline_keyboard]
+    if current == "anime":
+        for _row in rows:
+            for _b in _row:
+                if getattr(_b, "callback_data", None) == "animesubs":
+                    try:
+                        _b.text = f"My anime ({auto})" if auto else "My anime"
+                    except Exception:
+                        pass
     if tracks and current == "manga":
         try:  # the series checked most recently, one tap back in
             manga = engine.Manga.load(max(tracks, key=lambda r: r.get("checked") or 0)["manga"])

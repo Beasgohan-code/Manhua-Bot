@@ -227,6 +227,13 @@ async def anime_group(bot, query, qid, index="0", page="1"):
         raise Gone("This anime group is too old. Search again.")
     loaded = await db.batch_refs(groups[idx])
     pairs = [(k, loaded[k]) for k in groups[idx] if k in loaded]
+    from .. import anime_sites
+
+    def _health_rank(pair):
+        prefix = str(pair[1].get("id", "")).split(":", 1)[0]
+        return anime_sites.health_rank(prefix) if prefix in anime_sites.SITES else 1
+
+    pairs.sort(key=_health_rank)  # healthy first; priority order kept within a tier
     if not pairs:
         raise Gone("This anime group is too old. Search again.")
     pages = -(-len(pairs) // GROUP_PER_PAGE) or 1
@@ -237,7 +244,11 @@ async def anime_group(bot, query, qid, index="0", page="1"):
     part = pairs[(place - 1) * GROUP_PER_PAGE:place * GROUP_PER_PAGE]
     titles = data.get("titles") or []
     title = _pretty_title(titles[idx] if idx < len(titles) else str(pairs[0][1].get("title", "Anime")))
-    buttons = [ui.btn(f"{cut(str(r.get('source') or 'Anime'), 20)} · {cut(_pretty_title(str(r.get('title', ''))), 36)}",
+    def _dot(r):
+        prefix = str(r.get("id", "")).split(":", 1)[0]
+        return anime_sites.health_dot(prefix) + " " if prefix in anime_sites.SITES else ""
+
+    buttons = [ui.btn(f"{_dot(r)}{cut(str(r.get('source') or 'Anime'), 20)} · {cut(_pretty_title(str(r.get('title', ''))), 36)}",
                       f"a:{k}:1") for k, r in part]
     picture = next((r.get("cover") for _k, r in pairs
                     if str(r.get("cover", "")).startswith("http")), None)
@@ -249,6 +260,15 @@ async def anime_group(bot, query, qid, index="0", page="1"):
         ui.pager(place, pages, lambda n: f"ang:{qid}:{idx}:{n}"),
         [ui.btn("⬅️ All results", f"anr:{qid}:{idx // RESULTS_PER_PAGE + 1}", "🔙"),
          ui.btn("Home", "home", "🏠")]), picture)
+
+
+async def _remember_recent(uid: int, query: str) -> None:
+    """Keep the last 8 anime searches for the prompt's shortcuts (newest first, deduped)."""
+    try:
+        recent = [q for q in (await db.settings(uid)).get("recent_anime", []) if q.lower() != query.lower()]
+        await db.set_setting(uid, "recent_anime", [query[:120], *recent][:8])
+    except Exception:
+        pass
 
 
 async def run_search(bot, target, query: str, site_key: str = "", scope: str = "") -> None:
@@ -312,6 +332,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
                 await ui.edit(bot, status, text, ui.kb([ui.btn("Search all sites", "anime", "🔍", "blue"),
                                                         ui.btn("Choose site", "as", "🌐"), ui.btn("Home", "home", "🏠")]))
             return
+        await _remember_recent(uid, query)
         qid = await _store_anime_results(uid, query, found,
                                          took=int(time.monotonic() - started_at),
                                          adult=adult, only=site_name)
@@ -339,7 +360,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
                     top.append(r)
                 if len(top) >= 5:
                     break
-            table = ui.table(None, [(esc(cut(r["title"], 55)), esc(r.get("source", ""))) for r in top])
+            table = ui.table(None, [(esc(cut(str(r.get("title", "")), 55)), esc(r.get("source", ""))) for r in top])
             return head + thinking + table
         return head + thinking
 
@@ -353,7 +374,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
 
     async def on_found(items: list[dict], count: int) -> None:
         found_so_far.extend(items)
-        found_so_far.sort(key=lambda r: 0 if query.lower() in r["title"].lower() else 1)
+        found_so_far.sort(key=lambda r: 0 if query.lower() in str(r.get("title", "")).lower() else 1)
         try:
             await live.update(_progress_text())
         except Exception:
@@ -368,11 +389,7 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
         log.debug("anime search failed: %r", exc)
         found = []
     if found:
-        try:
-            recent = [q for q in (await db.settings(uid)).get("recent_anime", []) if q.lower() != query.lower()]
-            await db.set_setting(uid, "recent_anime", [query[:120], *recent][:8])
-        except Exception:
-            pass
+        await _remember_recent(uid, query)
     if not found:
         text = ui.head("🎬 Anime search") + ui.note(
             f"No anime found for <b>{esc(cut(query, 80))}</b>. Try a shorter title or the romaji name, "
@@ -511,14 +528,25 @@ async def anime_site_picker(bot, target, page="1", lang="all"):
     sites.sort(key=lambda s: (anime_sites.health_rank(s.key), s.key not in mine, s.name.lower()))
     per_page = 21
     pages = max(1, -(-len(sites) // per_page))
-    place = max(1, min(int(page or 1), pages))
+    try:
+        place = max(1, min(int(page or 1), pages))
+    except (TypeError, ValueError):
+        place = 1
     part = sites[(place - 1) * per_page:place * per_page]
     buttons = []
     for site in part:
         dot = anime_sites.health_dot(site.key) + " "
         mark = "📌 " if site.key == last_key else "⭐ " if site.key in mine else ""
         buttons.append(ui.btn(dot + mark + cut(site.name, 24), f"ass:{site.key}"))
-    good, shaky, down = anime_sites.health_counts()
+    good = shaky = down = 0
+    for _site in sites:
+        _state = anime_sites.health_state(_site.key)
+        if _state == "good":
+            good += 1
+        elif _state == "shaky":
+            shaky += 1
+        else:
+            down += 1
     text = ui.head("🌐 Search one anime site") + ui.note(
         f"<b>{len(sites)}</b> sites · ✅ {good} healthy"
         + (f" · 🟡 {shaky} shaky" if shaky else "")
@@ -559,6 +587,7 @@ async def my_sources_page(bot, target, page="1", tab="all"):
     mine = set(await _my_sites(uid))
     scope = str((await prefs.load(uid)).get("anime_scope") or "all")
     sites = _anime_tab_sites(tab)
+    sites.sort(key=lambda s: (s.key not in mine, anime_sites.health_rank(s.key), s.name.lower()))
     per_page = 14
     pages = max(1, -(-len(sites) // per_page))
     try:
@@ -626,9 +655,12 @@ async def _prompt_site_title(bot, target, site) -> None:
               "down": "🔴 not answering lately"}[anime_sites.health_state(site.key)]
 
     async def answer(bot, message):
-        if not message.text:
+        text = (message.text or "").strip()
+        if not text:
             return False
-        await run_search(bot, message, message.text.strip(), site.key)
+        if text.startswith(("http://", "https://")):  # a pasted link opens its series directly
+            return await open_anime_link(bot, message, text)
+        await run_search(bot, message, text, site.key)
 
     await ask(bot, target, ui.head(f"🌐 {esc(site.name)}") + ui.kv([
         ("Site", esc(site.name)), ("Health", status), ("Type", "🔞 18+" if site.adult else "🎬 Anime"),
@@ -688,6 +720,11 @@ async def anime_button(bot, target, *_):
     rows_data = [("Scope", scope_text)]
     if last_site is not None:
         rows_data.append(("Last site", esc(last_site.name)))
+    if choice.get("anime_quality"):
+        rows_data.append(("Default quality",
+                          esc(QUALITY_LABELS.get(str(choice["anime_quality"]), str(choice["anime_quality"])))))
+    if int(choice.get("autodel") or 0):
+        rows_data.append(("Auto-delete", f"after {int(choice['autodel'])}s"))
     scope_rows = [
         [ui.btn("🌐 All sources", "asc:all", color="blue" if scope == "all" else None),
          ui.btn(f"⭐ My sources ({len(mine)})", "asc:mine", color="blue" if scope == "mine" else None)],
@@ -704,9 +741,12 @@ async def anime_button(bot, target, *_):
                            for i, q in enumerate(recents[start:start + 2], start)])
 
     async def answer(bot, message):
-        if not message.text:
+        text = (message.text or "").strip()
+        if not text:
             return False
-        await run_search(bot, message, message.text.strip())
+        if text.startswith(("http://", "https://")):  # a pasted link, not a title
+            return await open_anime_link(bot, message, text)
+        await run_search(bot, message, text)
 
     await ask(bot, target, ui.head("🎬 Anime search") + ui.kv(rows_data)
               + ui.note("Send the anime title you want."), answer, extra=scope_rows)
@@ -823,7 +863,8 @@ async def open_series(bot, query, key, page="1"):
     page_row = ([ui.btn("⏮ Page 1", f"a:{key}:1"), ui.btn(f"Page {pages} ⏭", f"a:{key}:{pages}")]
                 if pages > 2 else [])
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
-    picture = info.get("cover") if info.get("cover", "").startswith("http") else None
+    cover_url = info.get("cover") or data.get("cover") or ""
+    picture = cover_url if str(cover_url).startswith("http") else None
     await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
         page_row,
@@ -878,6 +919,7 @@ async def pick_quality(bot, query, key, ep, quality=""):
         saved = (await prefs.load(query.from_user.id)).get("anime_quality")
         if saved in QUALITY_LABELS:
             return await _download_one(bot, query, key, str(ep), saved)
+        await ui.toast(query, "Checking available qualities…")
         try:
             heights = await asyncio.wait_for(anime.probe_qualities(data["id"], str(ep)), timeout=12)
         except Exception:
@@ -945,7 +987,7 @@ async def download_direct_link(bot, message, url):
                 ("Size", f"💾 {_size_text(file_bytes)}" if file_bytes else None),
                 ("Format", esc(path.suffix.upper().lstrip(".") or "—")),
                 ("Engine", esc(str((state.get("p") or {}).get("engine") or "auto"))),
-            ]), ui.kb([ui.btn("Home", "home", "🏠")]))
+            ]), ui.kb([ui.btn("🔗 Another link", "anime", "🔗"), ui.btn("Home", "home", "🏠")]))
     except Exception as exc:
         state["finished"] = True
         watcher.cancel()
@@ -953,7 +995,7 @@ async def download_direct_link(bot, message, url):
         if status:
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(
                               esc(_link_error_text(str(exc)[:250]))),
-                          ui.kb([ui.btn("Home", "home", "🏠")]))
+                          ui.kb([ui.btn("🔗 Another link", "anime", "🔗"), ui.btn("Home", "home", "🏠")]))
 
 
 async def open_anime_link(bot, message, url: str) -> None:
@@ -1054,8 +1096,11 @@ async def anime_direct_link(bot, query, key, ep):
     text = ui.head(f"🔗 Direct links — {esc(cut(data['title'], 70))}") + ui.kv([
         ("Episode", esc(str(ep))),
     ]) + ui.note("Tap a link to copy it, then open it in VLC, MX Player or mpv:") + links
+    copy_row = [ui.btn("📋 Copy best link", copy_text=urls[0])] if len(urls[0]) <= 200 else []
     await ui.show(bot, query, text,
-                  ui.kb([ui.btn("⬇️ Download instead", f"ae:{key}:{ep}"), ui.btn("Back", f"a:{key}:1", "🔙")],
+                  ui.kb(copy_row,
+                        [ui.btn("⬇️ Download instead", f"ae:{key}:{ep}"),
+                         ui.btn("Back", f"a:{key}:{await _episode_page(key)}", "🔙")],
                         [ui.btn("Home", "home", "🏠")]))
 
 
@@ -1176,8 +1221,9 @@ async def _download_one(bot, query, key, ep, quality) -> None:
             await ui.edit(bot, status, ui.head("⚠️ Download failed") + ui.note(esc(message)),
                           ui.kb([ui.btn("🎬 Episode list", f"a:{key}:{back_page}", "🔙"),
                                  ui.btn("🌐 Other sites", other_data, "🔍")],
-                                [ui.btn("🔗 Try direct link", f"ald:{key}:{ep}", "🔗"),
-                                 ui.btn("Home", "home", "🏠")]))
+                                [ui.btn("🔁 Retry", f"ae:{key}:{ep}", "🔄", "blue"),
+                                 ui.btn("🔗 Try direct link", f"ald:{key}:{ep}", "🔗")],
+                                [ui.btn("Home", "home", "🏠")]))
 
 
 @button("ao")
