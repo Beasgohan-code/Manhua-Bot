@@ -216,15 +216,19 @@ async def plan(bot, target, *_):
         until = f'<tg-time unix="{row["premium_until"]}" format="D">{duration(row["premium_until"] - db.now())}</tg-time>'
     else:
         until = None
-    text = ui.head("💎 My plan") + ui.kv([
+    rows = [
         ("Plan", "👑 Premium" if premium else "Free"),
         ("Until", until),
         ("Chapters at once", config.PREMIUM_LANES if premium else config.FREE_LANES),
         ("Files in the queue", "No limit" if premium else config.FREE_QUEUE),
         ("Priority", "First in line" if premium else "Normal"),
-        ("Following", len(await db.user_tracks(uid))),
-        ("Waiting now", len(jobs.of_user(uid))),
-    ])
+    ]
+    if mode.current() == "anime":
+        from .. import anime_watch
+        rows.append(("Auto upload", len(await anime_watch.user_tracks(uid))))
+    rows += [("Following", len(await db.user_tracks(uid))),
+             ("Waiting now", len(jobs.of_user(uid)))]
+    text = ui.head("💎 My plan") + ui.kv(rows)
     if config.SHORTENER and not premium:
         left = row["token_until"] - db.now()
         text += ui.note(f"Downloads are unlocked for {duration(left)}." if left > 0

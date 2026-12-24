@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import config
 
-from .. import anime_sites, db, engine, jobs, prefs, ui
+from .. import anime_sites, db, engine, jobs, mode, prefs, ui
 from ..engine import Chapter, Manga, SourceError
 from ..router import Gone, ask, button, command
 from ..text import cut, duration, esc, num_range, parse_picks
@@ -31,7 +31,7 @@ async def queue_up(bot, target, manga: Manga, chapters: list[Chapter], merge: in
         if len(groups) > room:
             hint = f"Your queue has room for {room} more files, so I took the first {room} of {len(groups)}."
             groups = groups[:room]
-    status = await ui.send(bot, uid, ui.head(f"📥 {esc(manga.title)}") + ui.note(
+    status = await ui.send(bot, uid, ui.head(f"📥 {esc(cut(manga.title, 80))}") + ui.note(
         esc(hint) or f"Added {len(groups)} file{'s' * (len(groups) != 1)} to the queue."))
     others = await siblings(uid, manga)
     batch = await jobs.add(uid, uid, manga, groups, others[:4], note=(uid, status.id) if status else None)
@@ -160,15 +160,15 @@ async def open_link(bot, message, url: str) -> None:
             return await ui.send(bot, message.chat.id, ui.head("🎬 That's an anime site") + ui.note(
                 f"<b>{esc(site.name)}</b> is an anime/video site, and the bot reads those in "
                 "<b>anime mode</b>. Switch with /mode anime and paste the link again — I'll open "
-                "the episode list for you. (In manga mode I can only read manga sites.)"))
+"the episode list for you. (In manga mode I can only read manga sites.)"), ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
         if _is_direct_media(url):
             return await ui.send(bot, message.chat.id, ui.head("🎬 That's a video link") + ui.note(
                 "That link points straight to a video file, and the bot downloads videos in "
                 "<b>anime mode</b>. Switch with /mode anime and paste it again — I'll download it "
-                "with the multi-engine downloader."))
+"with the multi-engine downloader."), ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
         return await ui.send(bot, message.chat.id, ui.head("🔗 Unknown site") + ui.note(
             f"I cannot read <b>{esc(urlsplit(url).hostname or url)}</b>. "
-            "Send me the title instead and I look on the sites I know."))
+"Send me the title instead and I look on the sites I know."), ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
     chapter = engine.chapter_link(manga, url)
     if chapter:
         try:
@@ -189,7 +189,10 @@ async def queue_page(bot, target, *_):
     tasks = [t for t in jobs.of_user(uid) if not t.track or t.id in jobs.running]
     auto = sum(1 for t in jobs.waiting if t.uid == uid and t.track)
     if not tasks and not auto:
-        return await ui.show(bot, target, ui.head("📋 Queue") + ui.note("Nothing is waiting."),
+        note = "Nothing is waiting."
+        if mode.current() == "anime":
+            note += " Anime episodes are not queued here — they download straight away."
+        return await ui.show(bot, target, ui.head("📋 Queue") + ui.note(note),
                              ui.kb([ui.btn("Search", "find", "🔍", "blue"), ui.btn("Home", "home", "🏠")]))
     lines = []
     for task in tasks[:12]:

@@ -30,6 +30,7 @@ MERGES = {1: "1", 2: "2", 5: "5", 10: "10", 20: "20", 50: "50"}
 FLAGS = {"en": "🇬🇧 English", "es": "🇪🇸 Español", "pt": "🇧🇷 Português",
          "id": "🇮🇩 Indonesia", "18": "🔞 18+"}
 _last: dict[int, str] = {}  # the search a user came from, for the way back
+_results_page: dict[int, int] = {}  # its results page, so Back lands where you were
 _live: dict[int, ui.Live] = {}
 
 
@@ -58,6 +59,10 @@ async def find(bot, target, *_):
             return False
         await on_text(bot, message, message.text.strip())
 
+    if mode.current() == "anime":
+        return await ask(bot, target, ui.head("🔍 Search") + ui.note(
+            "Send the title of an anime, or paste an episode link. I check every source at once."), answer,
+            extra=[[ui.btn("Sources", "animesources", "🌐"), ui.btn("My anime", "animesubs", "🔔")]])
     await ask(bot, target, ui.head("🔍 Search") + ui.note(
         "Send the title of a manga, or a link to it. I check every source at once."), answer,
         extra=[[ui.btn("Recent searches", "recent", "🕘"), ui.btn("Surprise me", "lucky", "🎲", "green")]])
@@ -214,6 +219,7 @@ async def run(bot, target, query: str, sites: list[str] | None = None) -> None:
                   "took": max(1, round(time.monotonic() - t0)), "down": answered == 0},
         })
         _last[uid] = qid
+        _results_page[uid] = 1
         await _remember(uid, query)
         text, markup = await _results(qid, 1, uid)
         await live.finish(text, markup)
@@ -256,6 +262,10 @@ async def inline(bot, iq) -> None:
     groups = engine.group_results(query, found)[:48]
     if groups:
         await db.put_refs({m.id: m.dump() for group in groups for m in group})
+    else:
+        return await iq.answer([], cache_time=5, is_personal=True,
+                               switch_pm_text=f'No matches for "{query[:60]}" — search in the bot',
+                               switch_pm_parameter="find")
     answers = []
     for group in groups:
         manga = group[0]
@@ -323,6 +333,7 @@ async def retry_search(bot, query, qid):
 @button("r")
 async def results(bot, query, qid, page="1"):
     _last[query.from_user.id] = qid
+    _results_page[query.from_user.id] = int(page)
     await ui.show(bot, query, *await _results(qid, int(page), query.from_user.id))
 
 
@@ -357,8 +368,11 @@ async def search_site(bot, query, qid, site):
     await ui.toast(query, f"Searching {engine.site_name(site)}…")
     found = await engine.search(site, data["q"], 30)
     if not found:
-        return await ui.send(bot, query.from_user.id, ui.note(
-            f"{esc(engine.site_name(site))} has nothing for <b>{esc(cut(data['q'], 80))}</b>."))
+        return await ui.show(bot, query, ui.head(f"🌐 {esc(engine.site_name(site))}") + ui.note(
+            f"Nothing for <b>{esc(cut(data['q'], 80))}</b> on this site. "
+            "Try another site, or go back to all the results."),
+            ui.kb([ui.btn("Choose another site", f"w:{qid}", "🌐", "blue"),
+                   ui.btn("All results", f"r:{qid}:1", "🔙")]))
     groups = engine.group_results(data["q"], found)[:60]
     new = "q" + digest(f"{data['q'].lower()}|{site}|{query.from_user.id}")
     await db.put_refs({**{m.id: m.dump() for g in groups for m in g},
@@ -418,6 +432,12 @@ async def open_manga(bot, target, mid, qid=""):
 async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others: list[Manga]) -> None:
     uid, mid = target.from_user.id, manga.id
     await db.put_refs({mid: manga.dump()})  # so the Share link below keeps working
+    if not chapters:
+        return await ui.show(bot, target, ui.head(esc(cut(manga.title, 150))) + ui.note(
+            f"{esc(engine.site_name(manga.site))} lists no chapters for this manga right now. "
+            + ("Another site may have them — tap one below." if others else "Try again later, or search the title again.")),
+            ui.kb(*ui.rows([ui.btn(engine.site_name(m.site), f"m:{m.id}") for m in others[:12]], 3),
+                  [ui.btn("Open site", url=engine.site_url(manga), icon="🔗"), _back(uid)]))
     unique = _select(chapters, 0)
     facts = [("Site", esc(engine.site_name(manga.site))), ("Chapters", len(unique)),
              ("Latest", esc(cut(chapters[0].title, 60)))]
@@ -429,8 +449,9 @@ async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others
     if manga.info.get("summary"):
         text += ui.details("📝 Summary", f"<p>{esc(cut(manga.info['summary'], 1200))}</p>")
     row = await db.find_track(uid, uid, manga.site, manga.url)
+    saved_page = (await db.settings(uid)).get(f"cp:{mid}") or 1  # back to the chapter page you left
     markup = ui.kb(
-        [ui.btn(f"Chapters ({len(unique)})", f"c:{mid}:1", "📖", "blue"),
+        [ui.btn(f"Chapters ({len(unique)})", f"c:{mid}:{saved_page}", "📖", "blue"),
          ui.btn(f"Get {chapters[0].label}", f"d:{mid}:{chapters[0].key}", "📥", "green")],
         [ui.btn("Following", f"t:{row['id']}", "🔔", "green") if row else ui.btn("Follow", f"f:{mid}", "🔔"),
          ui.btn("Post to a channel", f"p:{mid}", "📢")],
@@ -442,7 +463,8 @@ async def _manga_page(bot, target, manga: Manga, chapters: list[Chapter], others
 
 
 def _back(uid: int):
-    return ui.btn("Results", f"r:{_last[uid]}:1", "🔙") if uid in _last else ui.btn("Home", "home", "🏠")
+    return (ui.btn("Results", f"r:{_last[uid]}:{_results_page.get(uid, 1)}", "🔙")
+            if uid in _last else ui.btn("Home", "home", "🏠"))
 
 
 @button("o")
@@ -492,8 +514,11 @@ async def chapter_list(bot, target, mid, page="1", group="0"):
     manga, chapters = await engine.details(await load(mid))
     number, names = int(group), _groups(chapters)
     shown = _select(chapters, number)
+    if not shown:
+        raise Gone("This source lists no chapters for it right now.")
     pages = -(-len(shown) // CHAPTERS)
     place = max(1, min(int(page), pages))
+    await db.set_setting(uid, f"cp:{mid}", place)
     part = shown[(place - 1) * CHAPTERS:place * CHAPTERS]
     merge = (await prefs.load(uid))["merge"]
     links_on = bool((await db.settings(uid)).get("manga_links"))
@@ -552,7 +577,8 @@ async def group_list(bot, query, mid, page="1"):
     place = max(1, min(int(page), pages))
     buttons = [ui.btn(f"{cut(name, 28)} ({count[name]})", f"c:{mid}:1:{i}")
                for i, name in enumerate(names, 1)][(place - 1) * 20:place * 20]
+    saved = (await db.settings(query.from_user.id)).get(f"cp:{mid}") or 1
     await ui.show(bot, query, ui.head("👥 Translation groups") + ui.note(
         "Choose one to see only its chapters. With all groups, each chapter is listed once."),
         ui.kb([ui.btn("All groups", f"c:{mid}:1:0", "📚", "blue")], *ui.rows(buttons, 2),
-              ui.pager(place, pages, lambda n: f"g:{mid}:{n}"), [ui.btn("Back", f"c:{mid}:1", "🔙")]))
+              ui.pager(place, pages, lambda n: f"g:{mid}:{n}"), [ui.btn("Back", f"c:{mid}:{saved}", "🔙")]))

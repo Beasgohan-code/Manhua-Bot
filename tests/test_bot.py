@@ -188,6 +188,7 @@ def fresh(tmp_path):
     router.WAITING.clear()
     settings._acting.clear()
     search._last.clear()
+    search._results_page.clear()
     return tmp_path / "test.db"
 
 
@@ -6199,3 +6200,212 @@ def test_probe_retries_with_impersonation_on_cloudflare_wall(monkeypatch):
     friendly = _link_error_text(cf_error)
     assert "Cloudflare" in friendly
     assert "ERROR:" not in friendly and "generic:impersonate" not in friendly
+
+
+def test_zero_chapter_manga_opens_instead_of_crashing(tmp_path, monkeypatch):
+    """A source that lists no chapters must show a plain page, not blow up
+    on chapters[0] — and the chapter list must answer with a toast."""
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def empty_details(m, fresh=False, ttl=600):
+        return m, []
+
+    monkeypatch.setattr(engine, "details", empty_details)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({manga.id: manga.dump()})
+        await router.on_button(bot, query(f"m:{manga.id}"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "lists no chapters" in shown
+        q = query(f"c:{manga.id}:1")
+        await router.on_button(bot, q)
+        assert "no chapters" in (getattr(q, "last_answer", "") or "")
+
+    run(tmp_path, body)
+
+
+def test_manga_back_button_remembers_results_page(tmp_path, monkeypatch):
+    """Back from a manga returns to the results page you opened it from."""
+    titles = ["Alpha", "Bravo", "Charlie", "Delta", "Echo",
+              "Foxtrot", "Golf", "Hotel", "India", "Juliett"]
+    mangas = [Manga("asura", f"W:{t.lower()}", t, f"https://x/manga/{t.lower()}/", None, {"title": t})
+              for t in titles]
+    chapters = [Chapter("Chapter 1", "https://x/c/1", 1.0)]
+
+    async def fake_search_all(query, sites, wait=14):
+        yield "asura", mangas
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, chapters
+
+    monkeypatch.setattr(engine, "search_all", fake_search_all)
+    monkeypatch.setattr(engine, "details", fake_details)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("tale"))
+        pagers = [d for d in bot.buttons() if d.startswith("r:") and d.endswith(":2")]
+        assert pagers, bot.buttons()
+        qid = pagers[0].split(":")[1]
+        await router.on_button(bot, query(pagers[0]))
+        markup = bot.edits[-1][-1]
+        opens = [b.callback_data for row in markup.inline_keyboard for b in row
+                 if getattr(b, "callback_data", "").startswith("m:")]
+        assert opens
+        await router.on_button(bot, query(opens[0]))
+        markup = bot.edits[-1][-1]
+        datas = [getattr(b, "callback_data", "") for row in markup.inline_keyboard for b in row]
+        assert f"r:{qid}:2" in datas
+
+    run(tmp_path, body)
+
+
+def test_chapter_list_remembers_its_page(tmp_path, monkeypatch):
+    """The Chapters button reopens the chapter page you last read."""
+    manga, _chapters = fake_site(monkeypatch)
+    many = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in range(40, 0, -1)]
+
+    async def fake_details(m, fresh=False, ttl=600):
+        return m, many
+
+    monkeypatch.setattr(engine, "details", fake_details)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({manga.id: manga.dump()})
+        await router.on_button(bot, query(f"m:{manga.id}"))
+        await router.on_button(bot, query(f"c:{manga.id}:2"))
+        await router.on_button(bot, query(f"m:{manga.id}"))
+        markup = bot.edits[-1][-1]
+        datas = [getattr(b, "callback_data", "") for row in markup.inline_keyboard for b in row]
+        assert f"c:{manga.id}:2" in datas
+
+    run(tmp_path, body)
+
+
+def test_one_site_empty_result_stays_on_the_page(tmp_path, monkeypatch):
+    """Searching one site with no hits edits the current page in place and
+    offers the way back, instead of dropping a stray new message."""
+    async def nothing(site, q, n=30):
+        return []
+
+    monkeypatch.setattr(engine, "search", nothing)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"qtest1": {"q": "solo leveling", "sites": [], "groups": [], "asked": 1}})
+        before = len(bot.edits)
+        await router.on_button(bot, query("ws:qtest1:asura"))
+        assert len(bot.edits) > before
+        assert "Nothing for" in bot.edits[-1][2]
+        assert "w:qtest1" in bot.buttons()
+
+    run(tmp_path, body)
+
+
+def test_find_prompt_matches_anime_mode(tmp_path):
+    """In anime mode the Search prompt talks about anime and does not offer
+    the manga-only recents/surprise shortcuts."""
+    from manhua import mode as mode_mod
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+        try:
+            await router.on_button(bot, query("find"))
+        finally:
+            await mode_mod.set_mode("manga")
+        shown = bot.text_sent_to(UID) + "\n".join(e[2] for e in bot.edits if e[0] == UID)
+        assert "episode link" in shown
+        assert not any(d.startswith(("recent", "lucky")) for d in bot.buttons())
+
+    run(tmp_path, body)
+
+
+def test_my_manga_foot_counts_problems(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        base = dict(user_id=UID, chat_id=UID, source="asura", manga={}, backups=[],
+                    last_number=None, opts={}, next_check=db.now(), error="", last_url="", checked=0)
+        await db.add_track(title="Paused One", url="https://x/1", paused=True, fails=0, **base)
+        await db.add_track(title="Broken One", url="https://x/2", paused=False, fails=3, **base)
+        await db.add_track(title="Fine One", url="https://x/3", paused=False, fails=0, **base)
+        await router.on_button(bot, query("l:1"))
+        shown = bot.edits[-1][2]
+        assert "3 manga" in shown and "1 paused" in shown and "1 not answering" in shown
+
+    run(tmp_path, body)
+
+
+def test_plan_page_shows_auto_upload_in_anime_mode(tmp_path):
+    from manhua import anime_watch
+    from manhua import mode as mode_mod
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+        try:
+            await anime_watch.save([{"id": "t1", "uid": UID, "chat": UID, "sid": "x:1", "title": "Show",
+                                     "quality": "720", "last": 1.0, "created": 0, "checked": 0, "error": ""}])
+            await router.on_button(bot, query("plan"))
+        finally:
+            await mode_mod.set_mode("manga")
+        assert "Auto upload" in bot.edits[-1][2]
+
+    run(tmp_path, body)
+
+
+def test_inline_no_results_offers_the_bot_chat(tmp_path, monkeypatch):
+    async def nothing(query, sites, wait=14):
+        if False:
+            yield "x", []
+
+    monkeypatch.setattr(engine, "search_all", nothing)
+
+    async def body():
+        bot = FakeBot()
+        await stub_iq(bot)
+        iq = _IQ("zzzzqq")
+        await search.inline(bot, iq)
+        assert iq.results == []
+        assert "No matches" in (iq.kwargs.get("switch_pm_text") or "")
+
+    run(tmp_path, body)
+
+
+def test_queue_page_explains_anime_mode(tmp_path):
+    from manhua import mode as mode_mod
+    from manhua.handlers import downloads  # noqa: F401  (registers the queue button)
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await mode_mod.set_mode("anime")
+        try:
+            await router.on_button(bot, query("queue"))
+        finally:
+            await mode_mod.set_mode("manga")
+        assert "not queued here" in bot.edits[-1][2]
+
+    run(tmp_path, body)
+
+
+def test_anime_short_title_gets_next_step_buttons(tmp_path):
+    from manhua.handlers.anime import run_search
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await run_search(bot, SN(from_user=SN(id=UID)), "x")
+        assert "longer anime title" in bot.text_sent_to(UID)
+        assert "animesources" in bot.buttons()
+
+    run(tmp_path, body)

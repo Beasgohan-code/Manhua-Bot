@@ -94,7 +94,11 @@ async def list_page(bot, target, page="1", key="", chat=""):
         lines.append((f"{sign(row)}<b>{esc(cut(row['title'], 45))}</b>", f"Ch {num(value)}" if value is not None else "–",
                       esc(site(row)) if chat else await place(row)))
     text = ui.head(title) + ui.table(("Manga", "Latest", "Site" if chat else "Goes to"), lines)
-    text += ui.foot(f"{len(rows)} manga" + (", ⏸ paused, ⚠️ site not answering" if any(map(sign, rows)) else ""))
+    paused = sum(1 for r in rows if r["paused"])
+    failing = sum(1 for r in rows if not r["paused"] and (r["fails"] or 0) > 1)
+    text += ui.foot(f"{len(rows)} manga"
+                    + (f" · ⏸ {paused} paused" if paused else "")
+                    + (f" · ⚠️ {failing} not answering" if failing else ""))
     await ui.show(bot, target, text, ui.kb(
         *ui.rows([ui.btn(cut(row["title"], 28), f"t:{row['id']}") for row in part], 2),
         ui.pager(number, pages, lambda n: f"l:{n}:{key}:{chat}"),
@@ -183,7 +187,7 @@ async def check_all(bot, target, *_):
         found = await watch.check(rows)
         names = {r["id"]: r["title"] for r in rows}
         new = [(esc(cut(names[i], 45)), v) for i, v in found.items() if isinstance(v, int) and v]
-        bad = [(esc(cut(names[i], 45)), esc(v)) for i, v in found.items() if not isinstance(v, int)]
+        bad = [(esc(cut(names[i], 45)), esc(cut(str(v), 80))) for i, v in found.items() if not isinstance(v, int)]
         text = ui.head("🔄 Checked") + ui.note(f"{len(rows)} manga, {sum(v for _, v in new)} new chapters.")
         if new:
             text += ui.table(("Manga", "New"), new[:40])

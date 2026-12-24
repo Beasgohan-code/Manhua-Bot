@@ -285,7 +285,9 @@ async def run_search(bot, target, query: str, site_key: str = "", scope: str = "
     uid = target.from_user.id
     query = (query or "").strip()
     if len(query) < 2:
-        return await ui.send(bot, uid, ui.note("Send a longer anime title to search for."))
+        return await ui.send(bot, uid, ui.note("Send a longer anime title to search for."),
+                             ui.kb([ui.btn("Search anime", "anime", "🔍", "blue"),
+                                    ui.btn("Sources", "animesources", "🌐")]))
     await ui.typing(bot, uid)
     from .. import prefs
     choice = await prefs.load(uid)
