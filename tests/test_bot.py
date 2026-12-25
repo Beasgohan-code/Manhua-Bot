@@ -8028,3 +8028,34 @@ def test_pic_ids_cache_bounded():
     ui._PIC_IDS["pic-new"] = "fid-new"
     assert len(ui._PIC_IDS) == 1000 and "pic-new" in ui._PIC_IDS and "pic0" not in ui._PIC_IDS
     ui._PIC_IDS.clear()
+
+
+def test_safe_mode_one_dm_per_user(tmp_path, monkeypatch):
+    """Boot-loop safe mode groups pause notices: one DM per user, not per task."""
+    import asyncio as _a
+    import config
+    from manhua import jobs
+
+    async def body():
+        monkeypatch.setattr(config, "OWNERS", [UID])
+        monkeypatch.setattr(config, "STARTUP_GRACE_SECONDS", 0)
+        monkeypatch.setattr(jobs, "_worker", lambda: _a.sleep(60))
+        monkeypatch.setattr(jobs, "_board", lambda: _a.sleep(60))
+        bot = FakeBot()
+        jobs.bot = bot
+        manga = engine.Manga("asura", "W:asurascans", "Solo", "https://x/1", None, {})
+        ch = engine.Chapter("Chapter 1", "https://x/1/1")
+        for n in range(3):
+            await db.add_task(user_id=UID, chat_id=UID, track_id=0, ident=f"n{n}", prio=0,
+                              payload={"manga": manga.dump(), "chapters": [ch.dump()], "backups": [],
+                                       "batch": {"id": f"b{n}", "title": "Solo", "total": 1, "note": None}})
+        await db.put("boot_history", [db.now() - i for i in range(config.BOOT_LOOP_LIMIT - 1)])
+        restored = await jobs.start(bot)
+        assert restored == 0
+        assert not await db.all_tasks()
+        shown = bot.text_sent_to(UID)
+        assert shown.count("Download paused") == 1  # owner gets the Safe mode DM + ONE grouped pause DM
+        assert "3 queued downloads" in shown
+        await jobs.stop()
+
+    run(tmp_path, body)

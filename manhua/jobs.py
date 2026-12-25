@@ -1289,35 +1289,30 @@ async def start(client) -> int:
                     "Please start them again once it is stable."))
             except Exception:
                 pass
+        paused: dict[int, int] = {}
         for row in await db.all_tasks():
             await db.del_task(row["id"])
+            uid = int(row["user_id"])
+            paused[uid] = paused.get(uid, 0) + 1
+        for uid, count in paused.items():  # one DM per user, however many were queued
             try:
-                await _tell(int(row["user_id"]), ui.head("⚠️ Download paused") + ui.note(
-                    "The bot restarted several times in a row, so I paused your queued download to keep "
-                    "it online. Please try again in a few minutes."))
+                await _tell(uid, ui.head("⚠️ Download paused") + ui.note(
+                    "The bot restarted several times in a row, so I paused "
+                    + (f"{count} queued downloads" if count > 1 else "your queued download")
+                    + " to keep it online. Please try again in a few minutes."))
             except Exception:
                 pass
         await db.put("boot_history", [now])
         _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board()), asyncio.create_task(_stall_loop(bot))]
         return 0
+    blocked_notes: dict[int, list[str]] = {}
     for row in await db.all_tasks():
         if row["id"] in blocked:
             info = blocked[row["id"]]
             await db.del_task(row["id"])
             log.warning("paused job %s after repeated crashes: %s", row["id"], info.get("title"))
-            try:
-                await _tell(int(row["user_id"]), ui.head("⚠️ Download paused") + ui.note(
-                    f"<b>{esc(info.get('title') or 'Your download')}</b> was stopped after "
-                    f"{config.JOB_CRASH_LIMIT} restarts. Please try again, or pick a lower quality / fewer chapters."))
-            except Exception:
-                pass
-            for uid in config.OWNERS:
-                try:
-                    await _tell(uid, ui.note(
-                        f"⚠️ Job {row['id']} ({esc(info.get('title') or '')}) crash-looped "
-                        f"{config.JOB_CRASH_LIMIT} times and was paused to keep the bot online."))
-                except Exception:
-                    pass
+            blocked_notes.setdefault(int(row["user_id"]), []).append(
+                str(info.get("title") or "Your download"))
             continue
         try:
             data = row["payload"]
@@ -1335,6 +1330,25 @@ async def start(client) -> int:
         except (KeyError, TypeError) as exc:
             log.warning("dropped an unreadable job: %r", exc)
             await db.del_task(row["id"])
+    for uid, titles in blocked_notes.items():  # one DM per user, not per job
+        shown = ", ".join(esc(cut(t, 30)) for t in titles[:3])
+        if len(titles) > 3:
+            shown += f" and {len(titles) - 3} more"
+        try:
+            await _tell(uid, ui.head("⚠️ Download paused") + ui.note(
+                f"<b>{shown}</b> was stopped after {config.JOB_CRASH_LIMIT} restarts. "
+                "Please try again, or pick a lower quality / fewer chapters."))
+        except Exception:
+            pass
+    if blocked_notes:
+        lines = "; ".join(f"{uid}: {len(titles)} job(s)" for uid, titles in blocked_notes.items())
+        for uid in config.OWNERS:
+            try:
+                await _tell(uid, ui.note(
+                    f"⚠️ Crash-looped jobs paused after {config.JOB_CRASH_LIMIT} restarts each: "
+                    + esc(cut(lines, 300))))
+            except Exception:
+                pass
     _loops[:] = [asyncio.create_task(_worker()) for _ in range(config.WORKERS)] + [asyncio.create_task(_board()), asyncio.create_task(_stall_loop(bot))]
     return restored
 
