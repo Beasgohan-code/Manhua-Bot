@@ -193,6 +193,48 @@ def clamp_search(limit_mb: int, lanes: int) -> int:
     return lanes
 
 
+def clamp_watch(limit_mb: int, lanes: int = 6) -> int:
+    """How many followed-title checks may run at once on this host."""
+    if limit_mb <= 256:
+        return max(1, min(lanes, 2))
+    if limit_mb <= 512:
+        return max(1, min(lanes, 3))
+    if limit_mb <= 1024:
+        return max(1, min(lanes, 6))
+    return lanes
+
+
+def clamp_check(limit_mb: int, checks: int = 12) -> int:
+    """How many site health checks may run at once on this host."""
+    if limit_mb <= 256:
+        return max(1, min(checks, 3))
+    if limit_mb <= 512:
+        return max(1, min(checks, 4))
+    if limit_mb <= 1024:
+        return max(1, min(checks, 8))
+    return checks
+
+
+def heavy_fragments(limit_mb: int) -> int:
+    """yt-dlp concurrent fragment downloads that fit this host's RAM."""
+    if limit_mb <= 256:
+        return 1
+    if limit_mb <= 512:
+        return 2
+    return 4
+
+
+def aria2_conns(limit_mb: int) -> int:
+    """aria2 connections per download that fit this host's RAM."""
+    if limit_mb <= 256:
+        return 2
+    if limit_mb <= 512:
+        return 4
+    if limit_mb <= 1024:
+        return 8
+    return 8
+
+
 def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
     """Blocking scraper requests run in threads; keep the pool small on free hosts."""
     if limit_mb <= 256:

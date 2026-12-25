@@ -114,6 +114,7 @@ class Task:
     started: float = 0.0  # when the current step began (queue ETA)
     touched: float = 0.0  # last sign of progress (stall watchdog)
     stalled: bool = False  # owners already warned about this stall
+    jump: bool = False  # ⬆ Front: the user pushed this job to the front of the queue
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     job: asyncio.Task | None = None
     cancelled: bool = False
@@ -163,6 +164,7 @@ batches: dict[str, Batch] = {}
 runs: dict[tuple[int, int, str], Run] = {}
 own_posts: dict[tuple[int, int], float] = {}
 _served: dict[tuple[int, bool], float] = {}
+_durations: list[float] = []  # seconds recent jobs took (queue ETA estimate)
 _wake: asyncio.Condition | None = None
 _loops: list[asyncio.Task] = []
 _closing = False
@@ -207,12 +209,14 @@ def _pick() -> Task | None:
         busy[task.lane] = busy.get(task.lane, 0) + 1
     first: dict[tuple[int, bool], Task] = {}
     for task in waiting:
-        first.setdefault(task.lane, task)
+        current = first.get(task.lane)
+        if current is None or (task.jump and not current.jump):
+            first[task.lane] = task  # a ⬆ Front job leads its lane
     free = [t for lane, t in first.items()
             if busy.get(lane, 0) < (config.PREMIUM_LANES if t.prio else config.FREE_LANES)]
     if not free:
         return None
-    task = min(free, key=lambda t: (-t.prio, _served.get(t.lane, 0.0), t.id))
+    task = min(free, key=lambda t: (-int(t.jump), -t.prio, _served.get(t.lane, 0.0), t.id))
     waiting.remove(task)
     running[task.id] = task
     _served[task.lane] = time.monotonic()
@@ -224,7 +228,29 @@ def ahead(task: Task) -> int:
 
 
 def of_user(uid: int) -> list[Task]:
-    return sorted([t for t in [*running.values(), *waiting] if t.uid == uid], key=lambda t: (t.id not in running, t.id))
+    return sorted([t for t in [*running.values(), *waiting] if t.uid == uid],
+                  key=lambda t: (t.id not in running,
+                                 0 if (t.jump and t.id not in running) else 1, t.id))
+
+
+async def boost(*tasks: Task) -> int:
+    """Push waiting jobs to the front of the queue (the ⬆ Front button)."""
+    count = 0
+    for task in tasks:
+        if task in waiting and not task.jump:
+            task.jump = True
+            count += 1
+    if count:
+        await wake()
+    return count
+
+
+def eta_seconds(task: Task) -> int:
+    """Rough wait for a queued job, from how long recent jobs took (0 = unknown)."""
+    if task.id in running or not _durations:
+        return 0
+    average = sum(_durations) / len(_durations)
+    return int(ahead(task) * average / max(1, config.WORKERS))
 
 
 def queued_idents(track: int) -> set:
@@ -290,6 +316,7 @@ async def _worker() -> None:
             await db.put("active_job", _active_marker)
         except Exception:
             log.debug("could not store active job marker", exc_info=True)
+        began = time.monotonic()
         task.job = asyncio.create_task(_process(task))
         problem: str | None = None
         try:
@@ -315,6 +342,8 @@ async def _worker() -> None:
                     await db.put("active_job", None)
                 except Exception:
                     pass
+        _durations.append(time.monotonic() - began)
+        del _durations[:-30]
         if _closing:
             return  # keep the row: the job runs again after the restart
         await db.del_task(task.id)

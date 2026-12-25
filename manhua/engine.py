@@ -1303,7 +1303,8 @@ async def search_all(query: str, sites: list[str], wait: float = 14) -> AsyncIte
     instance, launching all 300+ scrapers together spiked RAM past the limit
     and made search unusable. The rest queue up and still stream in live.
     """
-    gate = asyncio.Semaphore(max(1, config.SEARCH_WORKERS))
+    lanes = max(2, config.SEARCH_WORKERS // 4) if memguard.tight() else config.SEARCH_WORKERS
+    gate = asyncio.Semaphore(max(1, lanes))
 
     async def one(key: str) -> tuple[str, list[Manga]]:
         async with gate:
@@ -1594,7 +1595,7 @@ async def check_site(key: str) -> tuple[str, bool, str, float]:
 
 async def check_all(progress=None) -> list[tuple[str, bool, str, float]]:
     """Try every site and remember which ones are down."""
-    gate = asyncio.Semaphore(12)
+    gate = asyncio.Semaphore(1 if memguard.tight() else config.clamp_check(config.MEMORY_LIMIT))
 
     async def one(key: str):
         async with gate:

@@ -74,6 +74,9 @@ export interface QueueTask {
   stuck: boolean;
   elapsed: number;
   pos: number;
+  ahead: number;
+  eta: number;
+  jump: boolean;
 }
 
 export interface QueueData {
@@ -153,14 +156,14 @@ export interface HealthData {
   log_counts: Record<string, number>;
   uptime_seconds: number;
   system: {
-    process?: { rss_mb?: number; rss?: number; share_pct?: number; cpu?: number; threads?: number; files?: number | null };
+    process?: { rss_mb?: number; rss?: number; used_rss?: number; child_rss?: number; share_pct?: number; cpu?: number; threads?: number; files?: number | null };
     memory?: { percent?: number };
     cpu?: { percent?: number };
     disk?: { percent?: number };
     network?: { up_speed?: number; down_speed?: number };
     limit_mb?: number;
   };
-  memguard?: { rss_mb: number; share: number; soft: number; hard: number; sheds: number; restarts: number; paused: boolean };
+  memguard?: { rss_mb: number; child_mb: number; used_mb: number; cgroup_mb: number; share: number; soft: number; hard: number; sheds: number; restarts: number; paused: boolean };
   db: Record<string, number>;
   jobs: { running: number; waiting: number; batches: number };
   counts: { manga_sites: number; anime_sites: number; engines: number };

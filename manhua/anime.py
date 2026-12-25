@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -507,11 +508,12 @@ def _quality_format(quality: str) -> str:
 
 
 def _ytdlp_opts(url: str, folder: Path, quality: str, headers: dict[str, str]) -> dict:
+    fragments = 1 if _tight() else config.heavy_fragments(config.MEMORY_LIMIT)
     opts = {
         "format": _quality_format(quality),
         "outtmpl": str(folder / "%(title).80s.%(ext)s"),
         "quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
-        "retries": 5, "fragment_retries": 10, "concurrent_fragment_downloads": 4,
+        "retries": 5, "fragment_retries": 10, "concurrent_fragment_downloads": fragments,
         "http_headers": headers or {}, "geo_bypass": True, "nocheckcertificate": True,
         "hls_prefer_native": True,
     }
@@ -526,7 +528,9 @@ def _ytdlp_opts(url: str, folder: Path, quality: str, headers: dict[str, str]) -
     if shutil.which("aria2c"):
         # faster, resumable segmented download for direct/HLS streams
         opts["external_downloader"] = {"default": "aria2c", "m3u8": "native"}
-        opts["external_downloader_args"] = {"default": ["-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn"]}
+        conns = 2 if _tight() else config.aria2_conns(config.MEMORY_LIMIT)
+        opts["external_downloader_args"] = {"default": ["-x", str(conns), "-s", str(conns), "-k", "1M",
+                                                        "--console-log-level=warn"]}
     return opts
 
 
@@ -537,7 +541,8 @@ def _aria2_download(url: str, folder: Path, headers: dict[str, str], filename: s
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / (filename or "video.mp4")
-    cmd = [exe, "-x", "8", "-s", "8", "-k", "1M", "--console-log-level=warn",
+    conns = 2 if _tight() else config.aria2_conns(config.MEMORY_LIMIT)
+    cmd = [exe, "-x", str(conns), "-s", str(conns), "-k", "1M", "--console-log-level=warn",
            "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out.name, "-d", str(folder)]
     for key, value in (headers or {}).items():
         cmd.append(f"--header={key}: {value}")
@@ -595,7 +600,39 @@ def _media_acceptable(registry, path: Path) -> bool:
     return duration is None or duration >= 2.0
 
 
+def _tight() -> bool:
+    """True while the memory watchdog reports pressure (last reading)."""
+    try:
+        from . import memguard
+
+        return memguard.tight()
+    except Exception:
+        return False
+
+
+_heavy_gate = threading.BoundedSemaphore(2)  # heavy download children running at once
+
+
 def _blocking_download(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
+    """Every anime download goes through here: never start a new heavy child
+    (ffmpeg/aria2/yt-dlp) while memory is tight, and run at most two at once
+    (just one while tight — taking both slots)."""
+    from . import memguard
+
+    memguard.wait_room_sync()
+    extra = memguard.tight()
+    _heavy_gate.acquire()
+    if extra:
+        _heavy_gate.acquire()
+    try:
+        return _blocking_download_inner(url, folder, quality, headers, progress)
+    finally:
+        _heavy_gate.release()
+        if extra:
+            _heavy_gate.release()
+
+
+def _blocking_download_inner(url: str, folder: Path, quality: str, headers: dict[str, str], progress=None) -> Path:
     """Try every available engine until one produces a file.
 
     Order adapts to the URL: direct media (.m3u8/.mpd/files) goes to the fast

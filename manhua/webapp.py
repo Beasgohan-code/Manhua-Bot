@@ -592,12 +592,15 @@ def _queue(uid: int) -> dict:
                       "step": jobs.STEPS.get(t.step, t.step), "running": running,
                       "done": t.done, "total": t.total, "track": t.track,
                       "idle": int(now - t.touched) if t.touched else 0, "stuck": bool(t.stalled),
-                      "elapsed": int(now - t.started) if running and t.started else 0, "pos": pos})
+                      "elapsed": int(now - t.started) if running and t.started else 0, "pos": pos,
+                      "ahead": 0 if running else jobs.ahead(t), "eta": jobs.eta_seconds(t),
+                      "jump": bool(t.jump)})
     return {"tasks": tasks, "auto": sum(1 for t in jobs.waiting if t.uid == uid and t.track)}
 
 
 def _queue_sig(payload: dict):
-    return (*[(t["id"], t["step"], t["done"], t["total"], t["running"], t["stuck"])
+    return (*[(t["id"], t["step"], t["done"], t["total"], t["running"], t["stuck"],
+               t.get("jump", False), t.get("ahead", 0), t.get("eta", 0) // 30)
               for t in payload["tasks"]], payload["auto"])
 
 
@@ -621,6 +624,12 @@ async def _stop(uid: int, task_id):
     else:
         stopped = await jobs.cancel(*[t for t in jobs.of_user(uid) if not t.track])
     return 200, {"ok": True, "stopped": stopped}
+
+
+async def _boost(uid: int, task_id) -> tuple[int, dict]:
+    task = next((t for t in jobs.of_user(uid) if t.id == int(task_id or 0)), None)
+    boosted = await jobs.boost(task) if task else 0
+    return 200, {"ok": True, "boosted": boosted}
 
 
 _SETTING_KEYS = ("format", "quality", "merge", "adult", "langs", "every", "thumb", "watch", "mark", "dump", "news")
@@ -1017,6 +1026,8 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(200, _queue(uid))
     if path == "/api/queue/stop" and method == "POST":
         return _json(*_run(_stop(uid, data.get("task_id"))))
+    if path == "/api/queue/boost" and method == "POST":
+        return _json(*_run(_boost(uid, data.get("task_id"))))
 
     if path == "/api/settings" and method == "GET":
         return _json(200, _run(_settings_get(uid)))

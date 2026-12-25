@@ -173,7 +173,31 @@ def _download_gate() -> asyncio.Semaphore:
 
 
 _BIG_PIXELS = 12_000_000  # pages bigger than this decode one at a time, never two at once
+_DRAFT_PIXELS = 64_000_000  # JPEGs bigger than this decode at a reduced size (draft mode)
+_MAX_PLAIN_PIXELS = 80_000_000  # non-JPEG pages bigger than this are refused, not decoded
 _big_lock = asyncio.Lock()
+
+
+def _draft_box(width: int, height: int, kind: str | None, limit0: int | None) -> tuple[int, int] | None:
+    """The draft-decode box for a page, or None to decode at full size.
+
+    Above _DRAFT_PIXELS a JPEG is decoded straight at (about) its target
+    width instead of full size: an 800x60000 strip is a 144 MB decode at
+    full size, which is exactly the cliff a 512 MB box falls off. Quality
+    downloads already get this treatment via limit0 at any size.
+    """
+    if kind != "JPEG":
+        return None
+    if width * height > _DRAFT_PIXELS:
+        return min(width, limit0 or 1600), min(height, 20000)
+    if limit0 and width > limit0:
+        return limit0, height
+    return None
+
+
+def _decode_too_big(width: int, height: int, kind: str | None) -> bool:
+    """True when decoding full-size could never fit: refuse before loading."""
+    return kind != "JPEG" and width * height > _MAX_PLAIN_PIXELS
 
 
 def _megapixels(data: bytes) -> int:
@@ -275,15 +299,11 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None,
     """Check one downloaded page and store it as JPEG. Very long strips become several pages."""
     with Image.open(io.BytesIO(data)) as image:
         kind, turned = image.format, image.getexif().get(0x0112, 1) not in (0, 1)
-        if image.width * image.height > 120_000_000:
-            # absurdly large scan: let JPEG draft pick a smaller decode before loading
-            if kind == "JPEG":
-                image.draft("RGB", (min(image.width, 1600), min(image.height, 20000)))
-            else:
-                raise ValueError("page is too large to decode safely")
-        limit0 = limit_for(quality)
-        if limit0 and kind == "JPEG" and image.width > limit0:
-            image.draft("RGB", (limit0, image.height))  # decode at the target width, not full-size
+        if _decode_too_big(image.width, image.height, kind):
+            raise ValueError("page is too large to decode safely")
+        box = _draft_box(image.width, image.height, kind, limit_for(quality))
+        if box:  # decode at a reduced size instead of holding the full page in RAM
+            image.draft("RGB", box)
         image.load()  # also finds files that were cut off on the way
         if min(image.size) < 40:
             return []  # tracking pixels and spacers
@@ -393,6 +413,7 @@ def _text_marked(image: Image.Image, text: str, pos: str = "bottom-right", opaci
 def banner(data: bytes, path: Path) -> Page:
     """A user's own first or last page."""
     with Image.open(io.BytesIO(data)) as image:
+        image.draft("RGB", (1600, 16000))  # a huge user banner must not spike RAM either
         return _save(_flat(image), path, 92, True)
 
 
@@ -535,6 +556,7 @@ def thumb(source, out: Path) -> Path | None:
 def store(data: bytes, side: int = 1600, alpha: bool = False) -> bytes:
     """A user's picture, made small enough to keep in the database."""
     with Image.open(io.BytesIO(data)) as image:
+        image.draft("RGB", (side * 2, side * 8))  # draft-decode big uploads before loading
         image = ImageOps.exif_transpose(image)
         keep = alpha and (image.mode in ("RGBA", "LA", "P") or "transparency" in image.info)
         image = image.convert("RGBA") if keep else _flat(image).convert("RGB")

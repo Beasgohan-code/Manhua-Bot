@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import config
+
 log = logging.getLogger("engines")
 
 Progress = Callable[[dict], None]
@@ -274,6 +276,7 @@ def run_ytdlp(url: str, folder: Path, quality: str, headers: dict[str, str], pro
         options.setdefault("retries", 5)
         options.setdefault("fragment_retries", 5)
         options.setdefault("socket_timeout", 30)
+        options.setdefault("concurrent_fragment_downloads", config.heavy_fragments(config.MEMORY_LIMIT))
         if "merge_output_format" not in options and shutil.which("ffmpeg"):
             options["merge_output_format"] = "mp4"  # sent files are MP4/MKV only
         if impersonate:
@@ -443,9 +446,10 @@ def run_native_hls(url: str, folder: Path, quality: str, headers: dict[str, str]
     requested quality, then downloads segments in parallel with retries and
     AES-128 decryption when needed. Needs no external binaries, so direct
     .m3u8 links work even on a bare container."""
-    import requests
     from concurrent.futures import ThreadPoolExecutor
     from urllib.parse import urljoin
+
+    import requests
 
     if ".m3u8" not in url.lower():
         return None
@@ -603,7 +607,14 @@ def run_aria2(url: str, folder: Path, quality: str, headers: dict[str, str], pro
         return None
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video.mp4"
-    cmd = [exe, "-x", "16", "-s", "16", "-k", "1M", "-c", "--timeout=30", "--connect-timeout=10",
+    try:
+        from . import memguard
+
+        tight = memguard.tight()
+    except Exception:
+        tight = False
+    conns = 2 if tight else config.aria2_conns(config.MEMORY_LIMIT)
+    cmd = [exe, "-x", str(conns), "-s", str(conns), "-k", "1M", "-c", "--timeout=30", "--connect-timeout=10",
            "--retry-wait=5", "--console-log-level=warn",
            "--allow-overwrite=true", "--auto-file-renaming=false", "-o", out.name, "-d", str(folder),
            *_header_args(headers), url]

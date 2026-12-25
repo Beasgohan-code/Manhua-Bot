@@ -14,7 +14,7 @@ from wzgram.errors import RPCError
 
 import config
 
-from . import db, engine, jobs, prefs, ui
+from . import db, engine, jobs, memguard, prefs, ui
 from .engine import Chapter, Manga, SourceError
 from .text import cut, esc
 
@@ -126,7 +126,7 @@ async def check(rows: list[dict]) -> dict[int, Any]:
         if row["id"] not in _busy:
             groups.setdefault((row["source"], row["url"]), []).append(row)
     out: dict[int, Any] = {}
-    gate = asyncio.Semaphore(6)
+    gate = asyncio.Semaphore(1 if memguard.tight() else config.clamp_watch(config.MEMORY_LIMIT))
 
     async def one(same: list[dict]) -> None:
         async with gate:

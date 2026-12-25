@@ -1946,6 +1946,7 @@ def test_memory_watchdog_stages(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
         readings = iter([50, 80, 95, 95, 95])
         monkeypatch.setattr(memguard, "rss_mb", lambda: next(readings))
+        monkeypatch.setattr(memguard, "child_rss_mb", lambda: 0.0)  # hermetic: no real children in tests
         restarts = []
         monkeypatch.setattr(memguard, "_restart", lambda: restarts.append(1))
         memguard.pressure.set()
@@ -6987,6 +6988,7 @@ def test_memguard_stats_counters(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
         readings = iter([80, 95])
         monkeypatch.setattr(memguard, "rss_mb", lambda: next(readings))
+        monkeypatch.setattr(memguard, "child_rss_mb", lambda: 0.0)  # hermetic: no real children in tests
         monkeypatch.setattr(memguard, "_restart", lambda: None)
         before = memguard.stats()
         assert await memguard.tick(bot, {}) == "soft"
@@ -7274,3 +7276,96 @@ def test_webapp_pass17_shell():
 
     for needle in ("sheet-x", 'id="s-calm"', "viewIn", 'data-motion="reduced"'):
         assert needle in PAGE, needle
+
+
+def test_config_heavy_clamps():
+    """Watch/search/heavy-download concurrency scales down on small hosts."""
+    import config
+
+    assert config.clamp_watch(256) == 2
+    assert config.clamp_watch(512) == 3
+    assert config.clamp_watch(1024) == 6
+    assert config.clamp_check(256) == 3
+    assert config.clamp_check(512) == 4
+    assert config.clamp_check(1024) == 8
+    assert config.heavy_fragments(256) == 1
+    assert config.heavy_fragments(512) == 2
+    assert config.heavy_fragments(2048) == 4
+    assert config.aria2_conns(512) == 4
+    assert config.aria2_conns(1024) == 8
+
+
+def test_memguard_counts_children_and_hysteresis(tmp_path, monkeypatch):
+    """Child-process RAM counts toward pressure; resume needs a clear drop."""
+    import config
+
+    from manhua import memguard
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(4242, "Owner", "owner")
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        monkeypatch.setattr(memguard, "_restart", lambda: None)
+        rss = iter([40, 70, 50])
+        child = iter([40, 0, 0])
+        monkeypatch.setattr(memguard, "rss_mb", lambda: next(rss))
+        monkeypatch.setattr(memguard, "child_rss_mb", lambda: next(child))
+        memguard.pressure.set()
+        state = {}
+        assert await memguard.tick(bot, state) == "soft"  # 40 bot + 40 tools = 80%
+        assert not memguard.pressure.is_set()
+        stats = memguard.stats()
+        assert stats["used_mb"] == 80 and stats["child_mb"] == 40 and stats["share"] == 0.8
+        assert await memguard.tick(bot, state) == "ok"  # 70%: ok, but above RESUME
+        assert not memguard.pressure.is_set()  # hysteresis: still paused
+        assert await memguard.tick(bot, state) == "ok"  # 50% <= RESUME: resume
+        assert memguard.pressure.is_set()
+
+    run(tmp_path, body)
+
+
+def test_files_monster_decode_limits():
+    """Huge JPEGs draft-decode small; huge plain decodes are refused outright."""
+    from manhua.files import _decode_too_big, _draft_box
+
+    assert _draft_box(2000, 60000, "JPEG", None) == (1600, 20000)
+    assert _draft_box(800, 900, "JPEG", None) is None
+    assert _draft_box(3000, 2000, "JPEG", 1200) == (1200, 2000)
+    assert _draft_box(8000, 8000, "PNG", None) is None
+    assert _decode_too_big(9000, 9000, "PNG") is True
+    assert _decode_too_big(9000, 9000, "JPEG") is False
+    assert _decode_too_big(800, 900, "PNG") is False
+
+
+def test_queue_boost_front_eta_and_webapp(tmp_path, monkeypatch):
+    """⬆ Front jumps the queue (pick + list order), ETA is estimated, route works."""
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        from manhua import jobs, webapp
+
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        first = jobs.Task(991, UID, UID, 0, manga, chapters, [], 0, "b9")
+        second = jobs.Task(992, UID, UID, 0, manga, chapters, [], 0, "b9")
+        jobs.waiting.extend([first, second])
+        monkeypatch.setattr(jobs, "_durations", [60.0, 60.0])
+        try:
+            status, data = await asyncio.to_thread(
+                _web_call, "POST", "/api/queue/boost", token, {"task_id": 992})
+            assert status == 200 and data["boosted"] == 1, data
+            status, data = await asyncio.to_thread(
+                _web_call, "POST", "/api/queue/boost", token, {"task_id": 992})
+            assert status == 200 and data["boosted"] == 0, data  # already at the front
+            rows = {t["id"]: t for t in webapp._queue(UID)["tasks"]}
+            assert rows[992]["jump"] is True and rows[992]["pos"] == 1
+            assert rows[992]["eta"] > 0 and rows[992]["ahead"] >= 1
+            assert jobs._pick() is second
+        finally:
+            for task in (first, second):
+                if task in jobs.waiting:
+                    jobs.waiting.remove(task)
+                jobs.running.pop(task.id, None)
+
+    run(tmp_path, body)

@@ -204,12 +204,16 @@ async def queue_page(bot, target, *_):
             if task.done and task.started and task.done < task.total:
                 left = (time.monotonic() - task.started) / task.done * (task.total - task.done)
                 step += f" · ~{duration(left)} left"
+        elif task.id not in jobs.running and jobs.eta_seconds(task):
+            step += f" · ~{duration(jobs.eta_seconds(task))} wait"
         lines.append((esc(cut(task.manga.title, 40)), esc(task.label), step))
     text = ui.head("📋 Queue") + ui.table(("Manga", "Chapter", "Now"), lines)
     notes = [f"and {len(tasks) - 12} more" if len(tasks) > 12 else "", f"{auto} automatic posts" if auto else ""]
     if any(notes):
         text += ui.foot(", ".join(n for n in notes if n))
+    fronting = [t for t in tasks if t.id not in jobs.running and not t.jump][:4]
     await ui.show(bot, target, text, ui.kb(
+        *ui.rows([ui.btn(f"⬆ {t.label}", f"qb:{t.id}") for t in fronting], 2),
         *ui.rows([ui.btn(f"Stop {t.label}", f"qx:{t.id}", "❌") for t in tasks[:8]], 2),
         [ui.btn("Refresh", "queue", "🔄"), ui.btn("Stop all", "qa", "⏹", "red")], [ui.btn("Home", "home", "🏠")]))
 
@@ -218,6 +222,14 @@ async def queue_page(bot, target, *_):
 async def stop_one(bot, query, tid):
     task = next((t for t in jobs.of_user(query.from_user.id) if t.id == int(tid)), None)
     await ui.toast(query, "Stopped" if task and await jobs.cancel(task) else "That one is finished already.")
+    await queue_page(bot, query)
+
+
+@button("qb")
+async def front_one(bot, query, tid):
+    task = next((t for t in jobs.of_user(query.from_user.id) if t.id == int(tid)), None)
+    await ui.toast(query, "Moved to the front ⬆" if task and await jobs.boost(task)
+                   else "That one is finished already.")
     await queue_page(bot, query)
 
 

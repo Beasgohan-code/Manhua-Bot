@@ -158,10 +158,16 @@ def collect() -> dict[str, Any]:
                 files = proc.num_fds() if hasattr(proc, "num_fds") else None
             except Exception:
                 files = None
+        try:  # ffmpeg/aria2 children count against the same host limit
+            child_rss = sum(c.memory_info().rss for c in proc.children(recursive=True))
+        except Exception:
+            child_rss = 0
         info["process"] = {
             "pid": proc.pid, "rss": rss, "vms": vms, "cpu": round(float(proc_cpu), 1),
+            "child_rss": child_rss, "used_rss": rss + child_rss,
             "threads": threads, "files": files,
-            "share_pct": round(100.0 * rss / (config.MEMORY_LIMIT * 1024 * 1024), 1) if config.MEMORY_LIMIT else 0.0,
+            "share_pct": round(100.0 * (rss + child_rss) / (config.MEMORY_LIMIT * 1024 * 1024), 1)
+            if config.MEMORY_LIMIT else 0.0,
             "uptime": max(0.0, time.time() - proc.create_time()),
         }
     except Exception:

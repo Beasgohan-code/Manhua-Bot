@@ -9,6 +9,7 @@ FROM python:3.12-slim
 # MALLOC_*: keep glibc from hoarding freed image buffers - large blocks go
 # straight back to the OS instead of sitting in arena free lists.
 ENV PYTHONUNBUFFERED=1 \
+    PYTHONMALLOC=malloc \
     PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/data \
     PORT=8080 \

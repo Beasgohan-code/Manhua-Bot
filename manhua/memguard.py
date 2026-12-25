@@ -2,6 +2,12 @@
 
 Soft pressure (75% of the limit): free what Python is holding, hand memory back
 to the OS, and pause starting new page downloads until things calm down.
+Readings count this process *plus* its child processes (ffmpeg, aria2c,
+yt-dlp subprocesses and friends): the host limit applies to the whole
+container, and a 250 MB ffmpeg next to a calm 120 MB bot is how a 512 MB
+box actually dies. Downloads only resume once usage falls under RESUME
+(60%), so the pause does not flap on and off around the soft line.
+
 Hard pressure (92%, three readings in a row): tell the owners and restart the
 process — the host brings it straight back, queued jobs are restored from the
 database, and a fresh process has its whole budget again. That beats dying
@@ -16,6 +22,7 @@ import asyncio
 import gc
 import logging
 import os
+import pathlib
 import time
 
 import config
@@ -25,12 +32,15 @@ from . import ui
 log = logging.getLogger("memguard")
 SOFT = 0.75
 HARD = 0.92
+RESUME = 0.60  # downloads stay paused until usage drops under this (hysteresis)
 HARD_READS = 3  # readings 20s apart: a minute of sustained pressure means restart
 INTERVAL = 20
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
 pressure.set()
 _share = 0.0  # share of the limit at the last watchdog reading (0..1); 0 = unknown
 _last_rss = 0.0
+_last_child = 0.0
+_last_used = 0.0
 _soft_hits = _hard_hits = _sheds = _restarts = 0
 
 
@@ -49,6 +59,68 @@ def rss_mb() -> float:
         return psutil.Process().memory_info().rss / 1_000_000
     except Exception:
         return 0.0
+
+
+def cgroup_used_mb() -> float:
+    """RAM the whole container is charged right now (cgroup v2/v1), 0 if unknown.
+
+    Informational only: on cgroup v2 this includes reclaimable page cache,
+    so it must not drive the pause/restart decisions by itself.
+    """
+    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            raw = int(pathlib.Path(path).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        if 0 < raw < (1 << 62):  # skip the v1 "unlimited" sentinel
+            return raw / 1024 / 1024
+    return 0.0
+
+
+def child_rss_mb() -> float:
+    """RAM used by this process's descendants (ffmpeg/aria2c/media tools), in MB."""
+    me = os.getpid()
+    try:  # Linux: one /proc sweep, then walk the parent chain down from us
+        kids: dict[int, list[int]] = {}
+        rss: dict[int, float] = {}
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            try:
+                fields: dict[str, str] = {}
+                with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith(("VmRSS:", "PPid:")):
+                            key, _, value = line.partition(":")
+                            fields[key] = value.strip()
+                rss[pid] = int(fields.get("VmRSS", "0 0").split()[0]) / 1024
+                kids.setdefault(int(fields.get("PPid", "0").split()[0]), []).append(pid)
+            except (OSError, ValueError, IndexError):
+                continue
+        total, frontier = 0.0, list(kids.get(me, []))
+        seen: set[int] = set()
+        while frontier:
+            pid = frontier.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            total += rss.get(pid, 0.0)
+            frontier.extend(kids.get(pid, []))
+        return total
+    except Exception:
+        pass
+    try:
+        import psutil
+
+        return sum(c.memory_info().rss for c in psutil.Process(me).children(recursive=True)) / 1_000_000
+    except Exception:
+        return 0.0
+
+
+def used_mb() -> float:
+    """This process plus its children: what the host limit actually charges us."""
+    return rss_mb() + child_rss_mb()
 
 
 def assess(rss: float, limit: float) -> str:
@@ -75,7 +147,9 @@ def tight() -> bool:
 
 def stats() -> dict:
     """Watchdog counters for the dashboard: readings, sheds, restarts, current pause."""
-    return {"rss_mb": round(_last_rss, 1), "share": round(_share, 3),
+    return {"rss_mb": round(_last_rss, 1), "child_mb": round(_last_child, 1),
+            "used_mb": round(_last_used, 1), "cgroup_mb": round(cgroup_used_mb(), 1),
+            "share": round(_share, 3),
             "soft": _soft_hits, "hard": _hard_hits, "sheds": _sheds,
             "restarts": _restarts, "paused": not pressure.is_set()}
 
@@ -157,13 +231,26 @@ async def room() -> None:
     waited = 0
     announced = False
     while waited < 600:  # up to 10 min, then carry on rather than stall forever
-        if pressure.is_set() or assess(rss_mb(), config.MEMORY_LIMIT) == "ok":
+        if pressure.is_set() or assess(used_mb(), config.MEMORY_LIMIT) == "ok":
             return
         await asyncio.sleep(2)
         waited += 2
         if waited == 120 and not announced:
             announced = True
             log.warning("memory still tight after 2 min — new page downloads paused")
+
+
+def wait_room_sync(timeout: float = 600) -> None:
+    """Blocking room() for worker threads about to spawn a heavy child process.
+
+    Anime downloads run in threads (asyncio.to_thread) and cannot await the
+    async room(); this polls a fresh used_mb() reading (self + children)
+    instead, so a new ffmpeg/aria2/yt-dlp never starts while memory is tight.
+    """
+    waited = 0.0
+    while waited < timeout and assess(used_mb(), config.MEMORY_LIMIT) != "ok":
+        time.sleep(2)
+        waited += 2
 
 
 async def _tell(bot, text: str) -> None:
@@ -189,14 +276,19 @@ def _restart() -> None:
 
 async def tick(bot, state: dict) -> str:
     """One watchdog reading. Returns what it did: ok / soft / hard."""
-    global _share, _soft_hits, _hard_hits, _last_rss
+    global _share, _soft_hits, _hard_hits, _last_rss, _last_child, _last_used
     rss = rss_mb()
-    _last_rss = rss
-    _share = rss / config.MEMORY_LIMIT if rss > 0 and config.MEMORY_LIMIT > 0 else 0.0
-    stage = assess(rss, config.MEMORY_LIMIT)
+    child = child_rss_mb()
+    used = rss + child
+    _last_rss, _last_child, _last_used = rss, child, used
+    _share = used / config.MEMORY_LIMIT if used > 0 and config.MEMORY_LIMIT > 0 else 0.0
+    stage = assess(used, config.MEMORY_LIMIT)
     if stage == "ok":
         state["hard"] = 0
-        pressure.set()
+        # Hysteresis: once paused, stay paused until usage is well clear, so
+        # page downloads do not flap on/off around the soft line.
+        if _share <= RESUME or pressure.is_set():
+            pressure.set()
         return stage
     _trim()
     _shed()
@@ -208,18 +300,18 @@ async def tick(bot, state: dict) -> str:
         told = state.get("told")
         if told is None or now - told > 3600:  # at most one note an hour
             state["told"] = now
-            log.warning("memory soft pressure: %.0f of %s MB", rss, config.MEMORY_LIMIT)
+            log.warning("memory soft pressure: %.0f of %s MB (bot %.0f + children %.0f)", used, config.MEMORY_LIMIT, rss, child)
             await _tell(bot, ui.head("🧠 Memory is tight") + ui.note(
-                f"Using {rss:.0f} of {config.MEMORY_LIMIT} MB. I freed memory and paused new "
-                "page downloads; they continue as it calms down."))
+                f"Using {used:.0f} of {config.MEMORY_LIMIT} MB (bot {rss:.0f} + download tools {child:.0f}). "
+                "I freed memory and paused new downloads; they continue as it calms down."))
         return stage
     _hard_hits += 1
     state["hard"] = state.get("hard", 0) + 1
-    log.warning("memory hard pressure (%s/%s): %.0f of %s MB",
-                state["hard"], HARD_READS, rss, config.MEMORY_LIMIT)
+    log.warning("memory hard pressure (%s/%s): %.0f of %s MB (bot %.0f + children %.0f)",
+                state["hard"], HARD_READS, used, config.MEMORY_LIMIT, rss, child)
     if state["hard"] >= HARD_READS:
         await _tell(bot, ui.head("🧠 Memory limit — restarting") + ui.note(
-            f"Using {rss:.0f} of {config.MEMORY_LIMIT} MB for over a minute. Restarting now so "
+            f"Using {used:.0f} of {config.MEMORY_LIMIT} MB for over a minute. Restarting now so "
             "the host does not kill the bot mid-download; queued jobs resume after the restart."))
         _restart()
     return stage

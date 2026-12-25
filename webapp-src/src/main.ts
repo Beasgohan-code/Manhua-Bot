@@ -891,7 +891,7 @@ function renderHomeQueue(): void {
           const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
           return (
             `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line${t.jump ? ' · ⬆ front' : ''}`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
             (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
             `</div>`
           );
@@ -1094,9 +1094,9 @@ function renderQueue(): void {
           const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
           return (
             `<div class="row-card"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line${t.jump ? ' · ⬆ front' : ''}${t.eta ? ` · ~${fmtIdle(t.eta)} wait` : ''}`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
             (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
-            `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
+            `<div class="acts">${!t.running && !t.jump ? `<button class="btn btn-glass btn-sm" type="button" onclick="boostTask(${t.id})">⬆ Front</button>` : ''}<button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
           );
         })
         .join('')
@@ -1143,6 +1143,16 @@ async function stopTask(id: number): Promise<void> {
   try {
     await api('/api/queue/stop', { method: 'POST', body: { task_id: id } });
     toast('Stopped');
+    void loadQueue();
+  } catch (e) {
+    toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  }
+}
+
+async function boostTask(id: number): Promise<void> {
+  try {
+    await api('/api/queue/boost', { method: 'POST', body: { task_id: id } });
+    toast('⬆ Moved to the front');
     void loadQueue();
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
@@ -1579,7 +1589,7 @@ async function loadHealth(): Promise<void> {
       tile(ICON.book, sys.memory?.percent != null ? `${sys.memory.percent}%` : '–', 'System RAM') +
       tile(ICON.up, fmtRate(sys.network?.up_speed), 'Upload speed') +
       tile(ICON.up, fmtRate(sys.network?.down_speed), 'Download speed');
-    const ramMb = pr.rss_mb ?? (pr.rss != null ? Math.round(pr.rss / 1_000_000) : null);
+    const ramMb = pr.used_rss != null ? Math.round(pr.used_rss / 1_000_000) : pr.rss_mb ?? (pr.rss != null ? Math.round(pr.rss / 1_000_000) : null);
     const limitMb = sys.limit_mb;
     const sharePct = pr.share_pct ?? (ramMb != null && limitMb ? Math.round((100 * ramMb) / limitMb) : null);
     const pct = Math.min(100, Math.max(0, sharePct ?? 0));
@@ -1589,7 +1599,7 @@ async function loadHealth(): Promise<void> {
     el('ramText').textContent = ramMb != null ? `${ramMb} MB${limitMb ? ` of ${limitMb} MB` : ''} (${pct}%)` : 'unknown';
     const mg = h.memguard;
     el('memguardText').textContent = mg
-      ? `Watchdog: soft ×${mg.soft} · hard ×${mg.hard} · sheds ×${mg.sheds} · restarts ×${mg.restarts}${mg.paused ? ' · ⏸ page downloads paused now' : ''}`
+      ? `Watchdog: soft ×${mg.soft} · hard ×${mg.hard} · sheds ×${mg.sheds} · restarts ×${mg.restarts}${mg.child_mb ? ` · tools ${mg.child_mb} MB` : ''}${mg.paused ? ' · ⏸ downloads paused now' : ''}`
       : '';
     all<HTMLElement>('#healthCards [data-count]').forEach((n) => fx.countUp(n, Number(n.dataset.count || 0)));
     fx.revealIn('#healthCards .stat-tile', 'stats');
