@@ -284,6 +284,25 @@ section.on{display:block}
 [data-accent="rose"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#881337 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#701a75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#7c2d12 0%,transparent 55%),#0a060e}
 [data-accent="amber"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#78350f 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#701a75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#164e63 0%,transparent 55%),#0a0805}
 [data-accent="emerald"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#064e3b 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#155e75 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#312e81 0%,transparent 55%),#050a0a}
+[data-accent="mono"]{--accent:linear-gradient(135deg,#fafafa,#a3a3a3 55%,#525252);--accent-solid:#e5e5e5}
+[data-accent="slate"]{--accent:linear-gradient(135deg,#64748b,#94a3b8 55%,#334155);--accent-solid:#94a3b8}
+[data-accent="mono"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#262626 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#404040 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#171717 0%,transparent 55%),#050505}
+[data-accent="slate"] body::before{background:radial-gradient(1200px 800px at 15% -10%,#1e293b 0%,transparent 55%),radial-gradient(1000px 700px at 95% 10%,#334155 0%,transparent 50%),radial-gradient(900px 900px at 50% 115%,#0f172a 0%,transparent 55%),#0b0f16}
+[data-accent="mono"] .btn-primary{color:#171717}
+[data-accent="mono"] .rchip.on,[data-accent="mono"] .qual-chip.on,[data-accent="mono"] .lang-chip input:checked+span{color:#171717}
+[data-accent="mono"] .me-av{color:#171717}
+[data-accent="mono"] .orb svg{stroke:#171717}
+[data-accent="mono"] .switch input:checked+.track::after{background:#171717}
+[data-bg="off"] body::before{opacity:0}
+[data-density="compact"] .row-card{padding:10px 12px}
+[data-density="compact"] .media-row{padding:8px 10px}
+[data-density="compact"] .list{gap:7px}
+[data-density="compact"] .chap-row{padding:7px 10px}
+[data-density="compact"] .sheet{padding:14px}
+[data-density="compact"] .stat-tile{padding:12px}
+[data-density="compact"] h2{margin:16px 0 8px}
+.ep-chip .bdg{display:block;font-size:9px;font-weight:600;opacity:.7;letter-spacing:.04em;margin-top:1px}
+.chap-date{margin-left:auto;color:var(--ink-faint);font-size:11px;flex:0 0 auto}
 .rchip.on{background:var(--accent);color:#fff;border-color:transparent}
 .qa-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0 4px}
 .qa-tile{padding:14px 6px;border-radius:16px;background:var(--glass);border:1px solid var(--stroke-soft);display:flex;flex-direction:column;align-items:center;gap:7px;font-size:10.5px;font-weight:600;color:var(--ink-dim);cursor:pointer;transition:transform .15s ease}
@@ -470,6 +489,17 @@ input[type=number]{-moz-appearance:textfield;appearance:textfield}
       <button type="button" class="rchip" data-accent-btn="rose" onclick="setAccent('rose',event)">🔴 Rose</button>
       <button type="button" class="rchip" data-accent-btn="amber" onclick="setAccent('amber',event)">🟠 Amber</button>
       <button type="button" class="rchip" data-accent-btn="emerald" onclick="setAccent('emerald',event)">🟢 Emerald</button>
+      <button type="button" class="rchip" data-accent-btn="slate" onclick="setAccent('slate',event)">🩶 Grey</button>
+      <button type="button" class="rchip" data-accent-btn="mono" onclick="setAccent('mono',event)">⬛ B&amp;W</button>
+    </div></div>
+    <div class="set-row"><span class="lbl">Background</span><div class="recents" id="bgRow" style="margin:0">
+      <button type="button" class="rchip" data-bg-btn="live" onclick="setBgMode('live',event)">✨ Animated</button>
+      <button type="button" class="rchip" data-bg-btn="static" onclick="setBgMode('static',event)">🌆 Static</button>
+      <button type="button" class="rchip" data-bg-btn="off" onclick="setBgMode('off',event)">⬛ Plain</button>
+    </div></div>
+    <div class="set-row"><span class="lbl">Density</span><div class="recents" id="densityRow" style="margin:0">
+      <button type="button" class="rchip" data-density-btn="cozy" onclick="setDensity('cozy',event)">☁️ Cozy</button>
+      <button type="button" class="rchip" data-density-btn="compact" onclick="setDensity('compact',event)">📦 Compact</button>
     </div></div>
     <div class="set-row"><span class="lbl">Dump channel</span>
       <select id="s-dump" class="glass-input"></select></div>

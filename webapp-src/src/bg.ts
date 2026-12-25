@@ -7,7 +7,7 @@ import * as THREE from 'three';
 const VERT = 'varying vec2 v_uv; void main(){ v_uv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
 
 const FRAG = [
-  'varying vec2 v_uv; uniform float u_time; uniform vec2 u_res; uniform vec2 u_ptr;',
+  'varying vec2 v_uv; uniform float u_time; uniform vec2 u_res; uniform vec2 u_ptr; uniform float u_sat;',
   'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }',
   'float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);',
   '  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }',
@@ -30,6 +30,8 @@ const FRAG = [
   '  col += vec3(0.11, 0.08, 0.22) * glow;',
   '  float d = distance(v_uv, vec2(0.5));',
   '  col *= 1.0 - 0.65 * smoothstep(0.4, 0.95, d);',
+  '  float lum = dot(col, vec3(0.299, 0.587, 0.114));',
+  '  col = mix(vec3(lum), col, u_sat);',
   '  gl_FragColor = vec4(col, 1.0);',
   '}',
 ].join('\n');
@@ -64,7 +66,15 @@ export function initBackground(canvas: HTMLCanvasElement): void {
     u_time: { value: 0 },
     u_res: { value: new THREE.Vector2(1, 1) },
     u_ptr: { value: new THREE.Vector2(0, 0) },
+    u_sat: { value: 1 },
   };
+  // Accent themes can grey the aurora out (mono = black & white, slate = muted).
+  const satWin = window as unknown as { __mhBgSat?: (v: number) => void };
+  satWin.__mhBgSat = (v: number): void => {
+    uniforms.u_sat.value = v;
+  };
+  const curAccent = document.documentElement.dataset.accent || 'violet';
+  uniforms.u_sat.value = curAccent === 'mono' ? 0 : curAccent === 'slate' ? 0.22 : 1;
   const aurora = new THREE.Mesh(
     new THREE.PlaneGeometry(22, 13),
     new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG }),

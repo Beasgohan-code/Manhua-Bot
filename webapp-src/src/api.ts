@@ -23,6 +23,7 @@ export interface ChapterRef {
   key: string;
   label: string;
   number: number | null;
+  date?: string;
 }
 
 export interface MangaDetail {
@@ -111,6 +112,10 @@ export interface AnimeItem {
 export interface AnimeEpisode {
   num: string;
   label: string;
+  season?: string;
+  quality?: string;
+  sub?: boolean;
+  dub?: boolean;
 }
 
 export interface AnimeSeries {
@@ -118,6 +123,8 @@ export interface AnimeSeries {
   title: string;
   cover: string;
   total: number;
+  meta?: Record<string, string>;
+  subs?: string;
   episodes: AnimeEpisode[];
 }
 

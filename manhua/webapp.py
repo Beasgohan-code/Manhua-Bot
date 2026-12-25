@@ -270,6 +270,8 @@ def _group_items(query: str, found: list[Manga]):
 
 
 _SEARCH_CACHE: dict[tuple, tuple[float, list[dict]]] = {}
+_DETAILS_CACHE: dict[tuple, tuple[float, object, list]] = {}
+_SERIES_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def _cache_get(key: tuple):
@@ -413,12 +415,28 @@ async def _manga_detail(uid: int, ref: str):
     data = await db.ref(ref)
     if not data:
         return 404, {"error": "not found — search again"}
-    manga, chapters = await engine.details(Manga.load(data))
+    source = Manga.load(data)
+    cache_key = (source.site, source.url)
+    hit = _DETAILS_CACHE.get(cache_key)
+    if hit and time.monotonic() - hit[0] < 60:
+        manga, chapters = hit[1], hit[2]
+    else:
+        manga, chapters = await engine.details(source)
+        _DETAILS_CACHE[cache_key] = (time.monotonic(), manga, chapters)
+        while len(_DETAILS_CACHE) > 32:
+            _DETAILS_CACHE.pop(next(iter(_DETAILS_CACHE)))
     await db.put_refs({manga.id: manga.dump()})
     tracked = await db.find_track(uid, uid, manga.site, manga.url)
     info = {k: cut(str(manga.info[k]), 200)
             for k in ("status", "type", "author", "artist", "rating", "year", "genres")
             if manga.info.get(k)}
+    chapter_rows = []
+    for c in chapters[:600]:
+        row = {"key": c.key, "label": c.label, "number": c.number}
+        when = str(c.raw.get("date") or c.raw.get("date_upload") or c.raw.get("uploaded") or "")[:20]
+        if when:
+            row["date"] = when
+        chapter_rows.append(row)
     return 200, {
         "ref": manga.id, "title": manga.title, "poster": manga.poster or "",
         "site": engine.site_name(manga.site), "url": engine.site_url(manga),
@@ -426,7 +444,7 @@ async def _manga_detail(uid: int, ref: str):
         "total_chapters": len(chapters),
         "latest_key": chapters[0].key if chapters else None,
         "latest_label": chapters[0].label if chapters else None,
-        "chapters": [{"key": c.key, "label": c.label, "number": c.number} for c in chapters[:600]],
+        "chapters": chapter_rows,
         "followed": bool(tracked), "track_id": tracked["id"] if tracked else None,
     }
 
@@ -667,16 +685,45 @@ async def _anime_search(uid: int, query: str):
 
 
 async def _anime_series(sid: str):
-    info = await anime.series(sid)
+    hit = _SERIES_CACHE.get(sid)
+    if hit and time.monotonic() - hit[0] < 60:
+        info = hit[1]
+    else:
+        info = await anime.series(sid)
+        if info:
+            _SERIES_CACHE[sid] = (time.monotonic(), info)
+            while len(_SERIES_CACHE) > 32:
+                _SERIES_CACHE.pop(next(iter(_SERIES_CACHE)))
     if not info:
         return 404, {"error": "series not found"}
     episodes = [e for e in (info.get("episodes") or []) if isinstance(e, dict)]
+
+    def ep_row(e):
+        row = {"num": str(e.get("num") or ""),
+               "label": str(e.get("title") or (f"Episode {e.get('num')}" if e.get("num") else "Episode"))}
+        if e.get("season") not in (None, ""):
+            row["season"] = str(e["season"])[:20]
+        if e.get("quality"):
+            row["quality"] = str(e["quality"])[:16]
+        if e.get("sub"):
+            row["sub"] = True
+        if e.get("dub"):
+            row["dub"] = True
+        return row
+
+    src = info.get("info") if isinstance(info.get("info"), dict) else info
+    meta = {k: cut(str(src[k]), 120) for k in ("status", "type", "year", "genres", "rating", "studio") if src.get(k)}
+    subs = ""
+    if any(e.get("sub") for e in episodes) and any(e.get("dub") for e in episodes):
+        subs = "SUB + DUB"
+    elif any(e.get("sub") for e in episodes):
+        subs = "SUB"
+    elif any(e.get("dub") for e in episodes):
+        subs = "DUB"
     return 200, {
         "sid": sid, "title": str(info.get("title") or "Anime"), "cover": str(info.get("cover") or ""),
-        "total": len(episodes),
-        "episodes": [{"num": str(e.get("num") or ""),
-                      "label": str(e.get("title") or (f"Episode {e.get('num')}" if e.get("num") else "Episode"))}
-                     for e in episodes[:800]],
+        "total": len(episodes), "meta": meta, "subs": subs,
+        "episodes": [ep_row(e) for e in episodes[:800]],
     }
 
 

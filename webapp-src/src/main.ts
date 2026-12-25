@@ -8,6 +8,7 @@ import {
   authRequest,
   getToken,
   onUnauthorized,
+  type AnimeEpisode,
   type AnimeItem,
   type AnimeSeries,
   type AnimeSub,
@@ -506,6 +507,36 @@ async function doSearch(): Promise<void> {
   }
 }
 
+let chapReversed = false;
+
+function chapRowsHTML(m: MangaDetail): string {
+  const list = chapReversed ? [...m.chapters].reverse() : [...m.chapters];
+  return list
+    .map(
+      (c) =>
+        `<label class="chap-row${DL_DONE.has(`${m.ref}:${c.key}`) ? ' done' : ''}"><input type="checkbox" class="ch" value="${esc(c.key)}" data-num="${c.number == null ? '' : c.number}"><span>${esc(c.label)}${DL_DONE.has(`${m.ref}:${c.key}`) ? ' ✓' : ''}</span>${c.date ? `<span class="chap-date">${esc(c.date)}</span>` : ''}</label>`,
+    )
+    .join('');
+}
+
+function toggleChapSort(ev?: MouseEvent): void {
+  const picked = new Set(
+    all<HTMLInputElement>('#detail .chap-row input.ch')
+      .filter((i) => i.checked)
+      .map((i) => i.value),
+  );
+  chapReversed = !chapReversed;
+  const box = document.querySelector<HTMLElement>('#detail .chap-list');
+  if (box && CURRENT) box.innerHTML = chapRowsHTML(CURRENT);
+  all<HTMLInputElement>('#detail .chap-row input.ch').forEach((i) => {
+    i.checked = picked.has(i.value);
+  });
+  const b = document.getElementById('chapSortBtn');
+  if (b) b.textContent = chapReversed ? '⇅ Newest first' : '⇅ Oldest first';
+  filterChaps();
+  fx.pop(burstTarget(ev));
+}
+
 async function openManga(ref: string): Promise<void> {
   el('detail').innerHTML =
     '<div class="glass sheet"><div class="sheet-head"><div class="skel" style="width:104px;flex:0 0 auto"></div>' +
@@ -514,6 +545,7 @@ async function openManga(ref: string): Promise<void> {
   try {
     const m = await api<MangaDetail>(`/api/manga/${encodeURIComponent(ref)}`);
     CURRENT = m;
+    chapReversed = false;
     rememberViewed('m', m.ref, m.title, m.poster);
     const facts = Object.keys(m.info)
       .map((k) => `<span class="pill">${esc(k)}: ${esc(m.info[k])}</span>`)
@@ -534,10 +566,8 @@ async function openManga(ref: string): Promise<void> {
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(true)">All</button>` +
       `<button class="btn btn-glass btn-sm narrow" type="button" onclick="checkChapters(false)">None</button></div>` +
       `<input id="chapFilter" class="glass-input" placeholder="Filter chapters by number or title…">` +
-      `<div class="row" style="margin-bottom:2px"><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('first')">First 10</button><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('last')">Last 10</button></div>` +
-      `<div class="chap-list">${m.chapters
-        .map((c) => `<label class="chap-row${DL_DONE.has(`${m.ref}:${c.key}`) ? ' done' : ''}"><input type="checkbox" class="ch" value="${esc(c.key)}" data-num="${c.number == null ? '' : c.number}"><span>${esc(c.label)}${DL_DONE.has(`${m.ref}:${c.key}`) ? ' ✓' : ''}</span></label>`)
-        .join('')}` +
+      `<div class="row" style="margin-bottom:2px"><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('first')">First 10</button><button class="btn btn-glass btn-sm narrow" type="button" onclick="setRangePreset('last')">Last 10</button><button class="btn btn-glass btn-sm narrow" type="button" id="chapSortBtn" onclick="toggleChapSort(event)">⇅ Oldest first</button></div>` +
+      `<div class="chap-list">${chapRowsHTML(m)}</div>` +
       (m.total_chapters > m.chapters.length
         ? `<p class="hint" style="padding:8px 4px">Showing first ${m.chapters.length} of ${m.total_chapters} — a typed range covers the rest.</p>`
         : '') +
@@ -579,7 +609,12 @@ function filterChaps(): void {
 function filterEps(): void {
   const q = el<HTMLInputElement>('epFilter').value.trim().toLowerCase();
   all<HTMLElement>('#animeDetail .ep-chip').forEach((c) => {
-    c.style.display = !q || c.textContent.trim().toLowerCase().includes(q) ? '' : 'none';
+    c.style.display = !q || c.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+  all<HTMLElement>('#animeDetail .season-h').forEach((h) => {
+    const grid = h.nextElementSibling;
+    const anyVisible = grid ? [...grid.children].some((c) => (c as HTMLElement).style.display !== 'none') : false;
+    h.style.display = anyVisible ? '' : 'none';
   });
 }
 
@@ -1318,19 +1353,40 @@ async function openSeries(sid: string): Promise<void> {
     const cover = s.cover
       ? `<img src="${esc(s.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
       : `<div class="poster-fallback" style="border-radius:14px;aspect-ratio:3/4">${esc((s.title || '?').charAt(0))}</div>`;
+    const meta = Object.keys(s.meta || {})
+      .map((k) => `<span class="pill">${esc(k)}: ${esc(s.meta?.[k] || '')}</span>`)
+      .join('');
+    const groups: Array<{ season: string; eps: AnimeEpisode[] }> = [];
+    s.episodes.forEach((e) => {
+      const key = e.season || '';
+      const g = groups.find((x) => x.season === key);
+      if (g) g.eps.push(e);
+      else groups.push({ season: key, eps: [e] });
+    });
+    const epHTML = groups
+      .map((g) => {
+        const chips = g.eps
+          .map((e) => {
+            const badges = [e.quality || '', e.sub ? 'SUB' : '', e.dub ? 'DUB' : ''].filter(Boolean).join(' · ');
+            return `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}${badges ? `<span class="bdg">${esc(badges)}</span>` : ''}</button>`;
+          })
+          .join('');
+        return `${g.season ? `<h3 class="season-h" style="margin:16px 0 2px;font-size:14px">Season ${esc(g.season)}</h3>` : ''}<div class="ep-grid">${chips}</div>`;
+      })
+      .join('');
     el('animeDetail').innerHTML =
       `<div class="glass sheet"><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
       `<div style="min-width:0"><div class="sheet-title">${esc(s.title)}</div>` +
-      `<div class="hint">${s.total} episodes</div>` +
+      `<div class="hint">${s.total} episodes${s.subs ? ` · ${esc(s.subs)}` : ''}</div>` +
+      (meta ? `<div class="pills">${meta}</div>` : '') +
       `<label class="hint" style="display:block;margin-top:10px">Quality</label>` +
       `<div class="qual-row">${[['best', 'Best'], ['1080', '1080p'], ['720', '720p'], ['480', '480p']].map(([v, l]) => `<button type="button" class="qual-chip${A_QUALITY === v ? ' on' : ''}" data-q="${v}" onclick="setAQuality('${v}',event)">${l}</button>`).join('')}</div></div></div>` +
       `<div class="row" style="margin-top:6px"><button class="btn btn-glass" type="button" onclick="followAnime('${jsStr(sid)}',event)">🔔 Auto-upload new episodes</button></div>` +
       `<div class="row" style="margin-top:9px"><input id="aRange" class="glass-input" style="margin:0" placeholder="Episodes e.g. 1-12, 15"><button class="btn btn-primary narrow" type="button" onclick="downloadAnimeRange(event)">📥 Range</button></div>` +
       `<p class="hint" style="margin-top:10px">Tap an episode to download it — the file arrives in your DM.</p>` +
       `<input id="epFilter" class="glass-input" placeholder="Jump to episode…">` +
-      `<div class="ep-grid">${s.episodes
-        .map((e) => `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}</button>`)
-        .join('')}</div></div>`;
+      epHTML +
+      `</div>`;
     fx.revealIn('#animeDetail .ep-chip', 'eps');
     el<HTMLInputElement>('epFilter').addEventListener('input', filterEps);
     window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
@@ -1771,11 +1827,40 @@ function renderMeCard(): void {
 }
 
 function applyAccent(name: string): void {
-  const valid = ['violet', 'cyan', 'rose', 'amber', 'emerald'];
+  const valid = ['violet', 'cyan', 'rose', 'amber', 'emerald', 'mono', 'slate'];
   const a = valid.includes(name) ? name : 'violet';
   if (a === 'violet') delete document.documentElement.dataset.accent;
   else document.documentElement.dataset.accent = a;
   all<HTMLElement>('#accentRow .rchip').forEach((c) => c.classList.toggle('on', c.dataset.accentBtn === a));
+  const sat = a === 'mono' ? 0 : a === 'slate' ? 0.22 : 1;
+  (window as unknown as { __mhBgSat?: (v: number) => void }).__mhBgSat?.(sat);
+}
+
+function applyBgMode(mode: string): void {
+  const m = mode === 'static' || mode === 'off' ? mode : 'live';
+  document.documentElement.dataset.bg = m;
+  const c = document.getElementById('bg3d');
+  if (c) c.style.display = m === 'live' ? '' : 'none';
+  all<HTMLElement>('#bgRow .rchip').forEach((ch) => ch.classList.toggle('on', ch.dataset.bgBtn === m));
+}
+
+function setBgMode(mode: string, ev?: MouseEvent): void {
+  storeSet('mh-bg', mode);
+  applyBgMode(mode);
+  fx.pop(burstTarget(ev));
+}
+
+function applyDensity(mode: string): void {
+  const m = mode === 'compact' ? 'compact' : 'cozy';
+  if (m === 'compact') document.documentElement.dataset.density = 'compact';
+  else delete document.documentElement.dataset.density;
+  all<HTMLElement>('#densityRow .rchip').forEach((ch) => ch.classList.toggle('on', ch.dataset.densityBtn === m));
+}
+
+function setDensity(mode: string, ev?: MouseEvent): void {
+  storeSet('mh-density', mode);
+  applyDensity(mode);
+  fx.pop(burstTarget(ev));
 }
 
 function setAccent(name: string, ev?: MouseEvent): void {
@@ -1897,6 +1982,8 @@ document.addEventListener(
 
 /* accent theme from the last visit */
 applyAccent(storeGet('mh-accent') || 'violet');
+applyBgMode(storeGet('mh-bg') || 'live');
+applyDensity(storeGet('mh-density') || 'cozy');
 
 /* Esc closes an open detail sheet */
 document.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1975,6 +2062,9 @@ Object.assign(window, {
   removeViewed,
   openViewed,
   jumpLogs,
+  setBgMode,
+  setDensity,
+  toggleChapSort,
 });
 
 try {

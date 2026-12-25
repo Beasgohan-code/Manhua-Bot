@@ -258,6 +258,8 @@ def test_database(tmp_path):
 
 # ------------------------------------------------------------------ start, help, search flow
 def fake_site(monkey):
+    webapp._DETAILS_CACHE.clear()  # the details cache is process-global; every test starts cold
+    webapp._SERIES_CACHE.clear()
     manga = Manga("asura", "W:asurascans", "Solo Leveling", "https://x/manga/solo-leveling/", None,
                   {"title": "Solo Leveling"})
     chapters = [Chapter(f"Chapter {n}", f"https://x/solo-leveling/{n}", float(n)) for n in (3, 2, 1)]
@@ -7173,3 +7175,69 @@ def test_webapp_nav_fits_without_scroll():
     assert "width:min(640px,calc(100vw - 20px))" in PAGE
     assert "nav button{flex:1 1 0;min-width:0;" in PAGE
     assert "min-width:56px" not in PAGE
+
+
+def test_anime_series_passthrough(tmp_path, monkeypatch):
+    """Series meta + episode season/quality/sub/dub reach the webapp payload."""
+    async def body():
+        from manhua import anime as anime_mod
+        from manhua import webapp
+
+        async def fake_series(sid):
+            return {
+                "title": "Test Show", "cover": "http://x/c.jpg",
+                "info": {"status": "Ongoing", "year": "2024", "genres": "Action"},
+                "episodes": [
+                    {"num": "1", "title": "Ep 1", "season": "1", "quality": "1080p", "sub": True},
+                    {"num": "2", "title": "Ep 2", "season": "1", "dub": True},
+                    {"num": "1", "title": "S2E1", "season": "2"},
+                ],
+            }
+
+        monkeypatch.setattr(anime_mod, "series", fake_series)
+        webapp._SERIES_CACHE.clear()
+        status, data = await webapp._anime_series("test:1")
+        assert status == 200, data
+        assert data["meta"] == {"status": "Ongoing", "year": "2024", "genres": "Action"}
+        assert data["subs"] == "SUB + DUB"
+        first, third = data["episodes"][0], data["episodes"][2]
+        assert first["season"] == "1" and first["quality"] == "1080p" and first["sub"] is True
+        assert third["season"] == "2" and "quality" not in third
+
+    run(tmp_path, body)
+
+
+def test_manga_detail_cached_with_dates(tmp_path, monkeypatch):
+    """engine.details runs once per 60s window; chapter dates pass through."""
+    manga, chapters = fake_site(monkeypatch)
+    chapters[0].raw = {"date": "2024-05-01"}
+
+    async def body():
+        from manhua import engine, webapp
+
+        calls = {"n": 0}
+
+        async def counting_details(_manga):
+            calls["n"] += 1
+            return manga, chapters
+
+        monkeypatch.setattr(engine, "details", counting_details)
+        webapp._DETAILS_CACHE.clear()
+        await db.put_refs({"tref1": manga.dump()})
+        status1, data1 = await webapp._manga_detail(UID, "tref1")
+        status2, data2 = await webapp._manga_detail(UID, "tref1")
+        assert status1 == 200 and status2 == 200
+        assert calls["n"] == 1
+        assert data1["chapters"] == data2["chapters"]
+        assert data1["chapters"][0].get("date") == "2024-05-01"
+
+    run(tmp_path, body)
+
+
+def test_webapp_themes_present():
+    """Mono/slate accents, background modes and density live in the shell."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ('data-accent="mono"', 'data-accent="slate"', 'id="bgRow"',
+                   'id="densityRow"', 'data-density-btn="compact"', "setBgMode('off'"):
+        assert needle in PAGE, needle
