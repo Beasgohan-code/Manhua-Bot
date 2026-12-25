@@ -172,6 +172,19 @@ def _download_gate() -> asyncio.Semaphore:
     return _gate
 
 
+_BIG_PIXELS = 12_000_000  # pages bigger than this decode one at a time, never two at once
+_big_lock = asyncio.Lock()
+
+
+def _megapixels(data: bytes) -> int:
+    """Pixel count from the header alone (no decode) - used to gate monster pages."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return image.width * image.height
+    except Exception:
+        return 0
+
+
 async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int = 0, mark: Path | None = None,
                   mark_text: str = "", mark_pos: str = "bottom-right", mark_opacity: int = 128,
                   tick: Callable[[int, int], None] | None = None) -> tuple[list[Page], int]:
@@ -183,7 +196,14 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
     async def _prepare_one(index: int, url: str, tries: int) -> list[Page]:
         async def work() -> list[Page]:
             data = await picture(url, referer, tries)
-            return await asyncio.to_thread(prepare, data, folder / f"{index:04d}", quality, mark,
+            path = folder / f"{index:04d}"
+            if _megapixels(data) > _BIG_PIXELS:
+                # One monster decode at a time (AnimeDL-style): a 50-100MB working set
+                # times two workers is what used to blow the 512MB ceiling.
+                async with _big_lock:
+                    return await asyncio.to_thread(prepare, data, path, quality, mark,
+                                                   mark_text, mark_pos, mark_opacity)
+            return await asyncio.to_thread(prepare, data, path, quality, mark,
                                            mark_text, mark_pos, mark_opacity)
 
         if memguard.tight():  # one decode at a time while memory is tight
@@ -220,9 +240,9 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
 def _flat(image: Image.Image) -> Image.Image:
     """No transparency, no palette, and grey pages stay grey."""
     if image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info:
-        image = image.convert("RGBA")
+        rgba = image if image.mode == "RGBA" else image.convert("RGBA")
         ground = Image.new("RGB", image.size, "white")
-        ground.paste(image, mask=image.getchannel("A"))
+        ground.paste(rgba, mask=rgba.getchannel("A"))
         return ground
     if image.mode in ("L", "RGB"):
         return image
@@ -320,7 +340,8 @@ def _marked(image: Image.Image, mark: Path) -> Image.Image:
         if len(_marks) > 8:
             _marks.clear()
         _marks[key] = stamp
-    image = image.convert("RGB")
+    if image.mode != "RGB":
+        image = image.convert("RGB")
     gap = image.width // 50
     image.paste(stamp, (image.width - stamp.width - gap, image.height - stamp.height - gap), stamp)
     return image
@@ -331,7 +352,8 @@ def _text_marked(image: Image.Image, text: str, pos: str = "bottom-right", opaci
     in the chosen corner — the text counterpart of the logo mark above."""
     from PIL import ImageDraw, ImageFont
 
-    image = image.convert("RGB")
+    if image.mode != "RGB":
+        image = image.convert("RGB")
     size = max(14, min(120, image.width // 28))
     try:
         font = ImageFont.load_default(size=size)

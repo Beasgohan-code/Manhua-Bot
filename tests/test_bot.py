@@ -7141,3 +7141,26 @@ def test_queue_long_poll_signature(tmp_path, monkeypatch):
             jobs.running.pop(task.id, None)
 
     run(tmp_path, body)
+
+
+def test_prepare_rgba_flattens_and_peek(tmp_path):
+    """Transparent RGBA flattens onto white; _megapixels reads the header only."""
+    import io as _io
+
+    from PIL import Image
+
+    from manhua import files
+
+    img = Image.new("RGBA", (200, 300), (10, 20, 30, 255))
+    img.paste(Image.new("RGBA", (100, 300), (0, 0, 0, 0)), (0, 0))
+    buf = _io.BytesIO()
+    img.save(buf, "PNG")
+    data = buf.getvalue()
+    assert files._megapixels(data) == 200 * 300
+    assert files._megapixels(b"not an image") == 0
+    out = files.prepare(data, tmp_path / "p", 80)
+    assert out
+    with Image.open(out[0].path) as done:
+        rgb = done.convert("RGB")
+        assert rgb.getpixel((10, 10)) == (255, 255, 255)  # transparent -> white
+        assert rgb.getpixel((150, 10)) == (10, 20, 30)  # opaque kept

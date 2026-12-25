@@ -6,10 +6,15 @@
 # otherwise everything is kept in /data, so mount a volume there.
 FROM python:3.12-slim
 
+# MALLOC_*: keep glibc from hoarding freed image buffers - large blocks go
+# straight back to the OS instead of sitting in arena free lists.
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     DATA_DIR=/data \
-    PORT=8080
+    PORT=8080 \
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=262144 \
+    MALLOC_TRIM_THRESHOLD_=65536
 
 WORKDIR /app
 

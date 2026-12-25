@@ -550,7 +550,7 @@ async function openManga(ref: string): Promise<void> {
       `<label class="hint" style="display:block;margin-top:12px">Send downloads to</label>` +
       `<select id="dlChat" class="glass-input"></select>` +
       `<div class="action-bar">` +
-      (m.latest_key ? `<button class="btn btn-glass" type="button" onclick="downloadLatest(event)">📥 Latest<br><span style="font-size:11px;opacity:.75">${esc(m.latest_label)}</span></button>` : '') +
+      (m.latest_key ? `<button class="btn btn-glass" type="button" onclick="downloadLatest(event)"><span>📥 Latest<span class="sub">${esc(m.latest_label)}</span></span></button>` : '') +
       `<button class="btn btn-primary" type="button" id="dlBtn" onclick="downloadSelected(event)">📥 Download to DM</button></div></div>`;
     el<HTMLSelectElement>('followStart').onchange = () =>
       el('followFrom').classList.toggle('hidden', el<HTMLSelectElement>('followStart').value !== 'num');
