@@ -1140,10 +1140,30 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(*_run(_anime_subs(uid)))
     if path == "/api/anime/sub" and method == "POST":
         return _json(*_run(_anime_sub(uid, data)))
+    if path == "/api/anime/follow-top" and method == "POST":
+        return _json(*_run(_anime_follow_top(uid, data), timeout=120))
     if head == "anime" and len(parts) == 4 and parts[2] == "sub" and method == "DELETE":
         return _json(200, {"ok": _run(_anime_unsub(uid, parts[3]), timeout=30)})
 
     return _json(404, {"error": "not found"})
+
+
+async def _anime_follow_top(uid: int, data: dict):
+    """Auto-upload the first search hit for an AniList title (one-tap follow)."""
+    title = str(data.get("title") or "").strip()
+    if len(title) < 2:
+        return 400, {"error": "title is required"}
+    quality = str(data.get("quality") or "720")
+    if quality not in ("480", "720", "1080", "best"):
+        quality = "720"
+    choice = await prefs.load(uid)
+    found = await anime.search(title, adult=bool(choice.get("adult")))
+    hit = next((r for r in (found or []) if isinstance(r, dict) and (r.get("id") or r.get("sid"))), None)
+    if not hit:
+        return 404, {"error": f"no anime found for {title}"}
+    row = await anime_watch.follow(uid, uid, str(hit.get("id") or hit.get("sid")),
+                                   str(hit.get("title") or title), quality, bot=_bot)
+    return 200, {"ok": True, "id": row.get("id"), "title": row.get("title") or title}
 
 
 async def _anime_sub(uid: int, data: dict):

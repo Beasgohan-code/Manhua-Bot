@@ -232,6 +232,7 @@ function enterApp(me: Me): void {
   void loadChannels();
   void loadQueue();
   void loadAnimeHome();
+  renderWatchlist();
   void loadAnimeSubs();
   void logLoop();
   void queueLoop();
@@ -1299,7 +1300,7 @@ function railHTML(title: string, items: AnimeDiscoverItem[]): string {
     const pic = m.cover
       ? `<img src="${esc(m.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
       : `<div class="poster-fallback">${initial}</div>`;
-    return `<div class="rail-card" tabindex="0" role="button" onclick="searchAnimeTitle('${jsStr(m.title)}')">`
+    return `<div class="rail-card" tabindex="0" role="button" onclick="openDiscoverItem(${m.id})">`
       + `${pic}<div class="rail-title">${esc(m.title)}</div><div class="rail-meta">${esc(meta)}</div></div>`;
   }).join('');
   return `<h2>${esc(title)}</h2><div class="rail">${cards}</div>`;
@@ -1314,7 +1315,7 @@ function airingHTML(items: AnimeAiringItem[]): string {
       ? `<img src="${esc(a.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
       : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
     const meta = `Episode ${a.episode} · ${when}` + (a.score ? ` · ⭐ ${(a.score / 10).toFixed(1)}` : '');
-    return `<div class="media-row" tabindex="0" role="button" onclick="searchAnimeTitle('${jsStr(a.title)}')">${thumb}`
+    return `<div class="media-row" tabindex="0" role="button" onclick="openDiscoverItem(${a.id})">${thumb}`
       + `<div style="min-width:0"><div class="t">${esc(a.title)}</div><div class="m">${esc(meta)}</div></div></div>`;
   }).join('');
   return `<h2>📅 Airing today</h2><div class="list">${rows}</div>`;
@@ -1327,7 +1328,8 @@ function renderAnimeHome(): void {
     const seasonTitle = ANIME_HOME.season_label ? `🌸 ${ANIME_HOME.season_label}` : '🌸 This season';
     host.innerHTML = airingHTML(ANIME_HOME.airing)
       + railHTML('🔥 Trending now', ANIME_HOME.trending)
-      + railHTML(seasonTitle, ANIME_HOME.season);
+      + railHTML(seasonTitle, ANIME_HOME.season)
+      + railHTML('🆕 New this season', ANIME_HOME.new || []);
   }
   const chips = document.getElementById('animeTrending');
   if (chips) {
@@ -1348,6 +1350,106 @@ async function loadAnimeHome(): Promise<void> {
   } catch {
     if (host) host.innerHTML = '';
   }
+}
+
+interface WLItem { id: number; title: string; cover: string; score: number }
+
+function watchlist(): WLItem[] {
+  try { return JSON.parse(storeGet('mh-watchlist') || '[]') as WLItem[]; } catch { return []; }
+}
+
+function inWatchlist(id: number): boolean {
+  return watchlist().some((w) => w.id === id);
+}
+
+function discoverItem(id: number): AnimeDiscoverItem | null {
+  if (!ANIME_HOME) return null;
+  const pools = [...ANIME_HOME.trending, ...ANIME_HOME.season, ...(ANIME_HOME.new || [])];
+  const hit = pools.find((m) => m.id === id);
+  if (hit) return hit;
+  const air = ANIME_HOME.airing.find((a) => a.id === id);
+  return air ? { id: air.id, title: air.title, romaji: '', cover: air.cover, banner: air.banner || '',
+    score: air.score, episodes: air.episodes || 0, format: air.format || '', year: air.year || 0,
+    genres: air.genres || [], popularity: 0, description: air.description || '' } : null;
+}
+
+function openDiscoverItem(id: number, scroll = true): void {
+  const m = discoverItem(id);
+  if (!m) { toast('That title is not loaded right now'); return; }
+  showView('anime');
+  const air = ANIME_HOME ? ANIME_HOME.airing.find((a) => a.id === id) : undefined;
+  const initial = esc((m.title || '?').charAt(0).toUpperCase());
+  const cover = m.cover
+    ? `<img src="${esc(m.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
+    : `<div class="poster-fallback">${initial}</div>`;
+  const pills = [m.score ? `<span class="pill">⭐ ${(m.score / 10).toFixed(1)}</span>` : '',
+    m.format ? `<span class="pill">${esc(m.format)}</span>` : '',
+    m.year ? `<span class="pill">${m.year}</span>` : '',
+    m.episodes ? `<span class="pill">${m.episodes} episodes</span>` : ''].join('');
+  const genres = (m.genres || []).map((g) => `<span class="pill">${esc(g)}</span>`).join('');
+  const banner = m.banner
+    ? `<img src="${esc(m.banner)}" loading="lazy" decoding="async" alt="" style="width:100%;height:150px;object-fit:cover;border-radius:14px;margin-bottom:12px" onerror="this.remove()">`
+    : '';
+  const airNote = air
+    ? `<p class="hint">📅 Episode ${air.episode} ${air.in >= 0 ? `airs in ${fmtIdle(air.in)}` : `aired ${fmtIdle(-air.in)} ago`}</p>`
+    : '';
+  el('animeDetail').innerHTML =
+    `<div class="glass sheet"><button type="button" class="sheet-x" aria-label="Close details" onclick="closeDetail('a',event)">×</button>${banner}<div class="sheet-head"><div class="sheet-cover">${cover}</div>`
+    + `<div style="min-width:0"><div class="sheet-title">${esc(m.title)}</div>`
+    + `${m.romaji && m.romaji !== m.title ? `<div class="hint">${esc(m.romaji)}</div>` : ''}`
+    + `<div class="pills">${pills}</div>${genres ? `<div class="pills">${genres}</div>` : ''}</div></div>`
+    + (m.description ? `<p class="summary">${esc(m.description)}</p>` : '') + airNote
+    + `<div class="action-bar"><button class="btn btn-primary" type="button" onclick="searchAnimeTitle('${jsStr(m.title)}')">▶ Find episodes</button>`
+    + `<button class="btn btn-glass" type="button" onclick="followTop('${jsStr(m.title)}')">🔔 Auto-upload</button>`
+    + `<button class="btn btn-glass" type="button" id="wlBtn" onclick="toggleWatchlist(${id})">${inWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div></div>`;
+  el('animeResults').innerHTML = '';
+  if (scroll) window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
+}
+
+async function followTop(title: string): Promise<void> {
+  try {
+    const d = await api<{ title?: string }>('/api/anime/follow-top',
+      { method: 'POST', body: { title, quality: A_QUALITY } });
+    toast(`🔔 Auto-upload on for ${d.title || title}`);
+    void loadAnimeSubs();
+  } catch (e) {
+    toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  }
+}
+
+function toggleWatchlist(id: number): void {
+  let list = watchlist();
+  const had = list.some((w) => w.id === id);
+  if (had) {
+    list = list.filter((w) => w.id !== id);
+  } else {
+    const m = discoverItem(id);
+    if (!m) return;
+    list = [{ id: m.id, title: m.title, cover: m.cover, score: m.score }, ...list].slice(0, 60);
+  }
+  storeSet('mh-watchlist', JSON.stringify(list));
+  renderWatchlist();
+  const btn = document.getElementById('wlBtn');
+  if (btn) btn.textContent = inWatchlist(id) ? '✓ Saved' : '🔖 Save';
+  toast(had ? 'Removed from watchlist' : '🔖 Saved to watchlist');
+}
+
+function renderWatchlist(): void {
+  const list = watchlist();
+  document.getElementById('watchlistH')?.classList.toggle('hidden', !list.length);
+  const host = document.getElementById('animeWatchlist');
+  if (!host) return;
+  host.innerHTML = list.map((w) => {
+    const initial = esc((w.title || '?').charAt(0).toUpperCase());
+    const thumb = w.cover
+      ? `<img src="${esc(w.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
+    return `<div class="media-row" tabindex="0" role="button" onclick="openDiscoverItem(${w.id})">${thumb}`
+      + `<div style="min-width:0;flex:1"><div class="t">${esc(w.title)}</div>`
+      + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();searchAnimeTitle('${jsStr(w.title)}')">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();toggleWatchlist(${w.id})">✕</button></div>`;
+  }).join('');
 }
 
 function searchAnimeTitle(title: string): void {
@@ -2201,6 +2303,9 @@ Object.assign(window, {
   loadHealth,
   resetSite,
   searchAnimeTitle,
+  openDiscoverItem,
+  followTop,
+  toggleWatchlist,
   resetAllSites,
   checkAll,
   trimMemory,

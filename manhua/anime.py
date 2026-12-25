@@ -274,7 +274,7 @@ _DISCOVER_TTL = 900
 _discover_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 _MEDIA_FIELDS = ("id title { english romaji native } coverImage { large medium } "
-                 "bannerImage averageScore episodes format season seasonYear "
+                 "bannerImage description averageScore episodes format season seasonYear "
                  "genres popularity startDate { year month day }")
 _TRENDING_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
                "{ media(type: ANIME, sort: TRENDING_DESC) { " + _MEDIA_FIELDS + " } } }")
@@ -285,8 +285,11 @@ _SEASON_Q = ("query ($season: MediaSeason, $year: Int, $page: Int, $perPage: Int
 _AIRING_Q = ("query ($from: Int, $to: Int, $page: Int, $perPage: Int) "
              "{ Page(page: $page, perPage: $perPage) "
              "{ airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME_ASC) "
-             "{ episode airingAt timeUntilAiring media { id title { english romaji native } "
-             "coverImage { large medium } averageScore } } } }")
+             "{ episode airingAt timeUntilAiring media { " + _MEDIA_FIELDS + " } } } }")
+_NEW_Q = ("query ($season: MediaSeason, $year: Int, $page: Int, $perPage: Int) "
+          "{ Page(page: $page, perPage: $perPage) "
+          "{ media(type: ANIME, season: $season, seasonYear: $year, sort: START_DATE_DESC) "
+          "{ " + _MEDIA_FIELDS + " } } }")
 
 
 def _anilist_season(day: datetime.date | None = None) -> tuple[str, int]:
@@ -314,6 +317,7 @@ def _media_item(media: dict) -> dict:
     title = media.get("title") or {}
     cover = media.get("coverImage") or {}
     start = media.get("startDate") or {}
+    description = " ".join(re.sub(r"<[^>]+>", " ", media.get("description") or "").split())[:700]
     return {
         "id": media.get("id"),
         "title": title.get("english") or title.get("romaji") or title.get("native") or "",
@@ -327,6 +331,7 @@ def _media_item(media: dict) -> dict:
         "year": start.get("year") or media.get("seasonYear") or 0,
         "genres": (media.get("genres") or [])[:3],
         "popularity": media.get("popularity") or 0,
+        "description": description,
     }
 
 
@@ -336,6 +341,7 @@ def _discover_blocking() -> dict:
     day_start = calendar.timegm((today.year, today.month, today.day, 0, 0, 0, 0, 0, 0))
     trending = _anilist_fetch(_TRENDING_Q, {"page": 1, "perPage": 14}) or {}
     seasonal = _anilist_fetch(_SEASON_Q, {"season": season, "year": year, "page": 1, "perPage": 14}) or {}
+    fresh = _anilist_fetch(_NEW_Q, {"season": season, "year": year, "page": 1, "perPage": 14}) or {}
     airing = _anilist_fetch(_AIRING_Q, {"from": day_start, "to": day_start + 86400,
                                         "page": 1, "perPage": 14}) or {}
 
@@ -352,12 +358,12 @@ def _discover_blocking() -> dict:
         item = _media_item(schedule.get("media") or {})
         if not item["title"]:
             continue
-        airing_rows.append({"title": item["title"], "cover": item["cover"], "id": item["id"],
-                            "score": item["score"], "episode": schedule.get("episode") or 0,
+        airing_rows.append({**item, "episode": schedule.get("episode") or 0,
                             "in": schedule.get("timeUntilAiring") or 0,
                             "at": schedule.get("airingAt") or 0})
     return {"trending": media_list(trending), "season": media_list(seasonal),
-            "airing": airing_rows, "season_label": f"{season.capitalize()} {year}"}
+            "new": media_list(fresh), "airing": airing_rows,
+            "season_label": f"{season.capitalize()} {year}"}
 
 
 async def discover() -> dict:
@@ -366,7 +372,7 @@ async def discover() -> dict:
     if cache["data"] is not None and time.monotonic() - cache["at"] < _DISCOVER_TTL:
         return cache["data"]
     data = await asyncio.to_thread(_discover_blocking)
-    if data["trending"] or data["season"] or data["airing"]:  # don't cache a total failure
+    if data["trending"] or data["season"] or data["new"] or data["airing"]:  # don't cache a total failure
         cache["at"] = time.monotonic()
         cache["data"] = data
     return data

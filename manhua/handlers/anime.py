@@ -707,13 +707,10 @@ async def anime_command(bot, message, query):
     await run_search(bot, message, text, scope=scope)
 
 
-@command("trending", about="Trending anime right now (AniList)", section="Reading", mode="anime")
-async def trending_command(bot, message, _arg):
-    data = await anime.discover()
-    items = data.get("trending") or []
+async def _media_list(bot, message, items, head: str, empty_note: str) -> None:
+    """AniList media rows with watch buttons (shared by /trending and /new)."""
     if not items:
-        return await ui.send(bot, message.chat.id, ui.head("🔥 Trending anime") + ui.note(
-            "I couldn't load the trending list right now. Try <code>/anime &lt;title&gt;</code> instead."))
+        return await ui.send(bot, message.chat.id, ui.head(head) + ui.note(empty_note))
     rows, buttons = [], []
     for index, item in enumerate(items[:10], 1):
         await db.put_refs({f"trend:{item['id']}": {"title": item["title"]}})
@@ -723,9 +720,25 @@ async def trending_command(bot, message, _arg):
             item.get("format") or "") if part)
         rows.append((f"{index}. {cut(item['title'], 34)}", meta or None))
         buttons.append(ui.btn(f"▶ {cut(item['title'], 22)}", f"atd:{item['id']}"))
-    await ui.send(bot, message.chat.id, ui.head("🔥 Trending now") + ui.kv(rows)
+    await ui.send(bot, message.chat.id, ui.head(head) + ui.kv(rows)
                   + ui.note("Tap a title below to find its episodes."),
                   ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue")]))
+
+
+@command("trending", about="Trending anime right now (AniList)", section="Reading", mode="anime")
+async def trending_command(bot, message, _arg):
+    data = await anime.discover()
+    await _media_list(bot, message, data.get("trending") or [], "🔥 Trending now",
+                      "I couldn't load the trending list right now. "
+                      "Try <code>/anime &lt;title&gt;</code> instead.")
+
+
+@command("new", "newanime", about="New anime this season (AniList)", section="Reading", mode="anime")
+async def new_season_command(bot, message, _arg):
+    data = await anime.discover()
+    await _media_list(bot, message, data.get("new") or [], "🆕 New this season",
+                      "I couldn't load this season's new anime right now. "
+                      "Try <code>/trending</code> instead.")
 
 
 @command("airing", about="Anime airing today, with episode times", section="Reading", mode="anime")

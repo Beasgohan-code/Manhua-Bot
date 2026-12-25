@@ -7629,12 +7629,15 @@ def test_anilist_discover_parsing_and_cache(monkeypatch):
             return {"Page": {"airingSchedules": [
                 {"episode": 5, "airingAt": 123, "timeUntilAiring": 3600,
                  "media": {"id": 9, "title": {"english": "Airing Show", "romaji": "Airing"},
-                           "coverImage": {"large": "c.jpg"}, "averageScore": 80}}]}}
+                           "coverImage": {"large": "c.jpg"}, "bannerImage": "ab.jpg",
+                           "description": "Airing <b>desc</b>.", "episodes": 12, "format": "TV",
+                           "genres": ["Action"], "averageScore": 80}}]}}
         return {"Page": {"media": [
             {"id": 1, "title": {"english": None, "romaji": "Frieren"},
              "coverImage": {"large": "f.jpg"}, "bannerImage": "b.jpg", "averageScore": 92,
              "episodes": 28, "format": "TV", "season": "FALL", "seasonYear": 2023,
              "genres": ["Fantasy", "Drama", "Adventure", "Extra"], "popularity": 500,
+             "description": "A <b>bold</b> journey.<br>Second line.",
              "startDate": {"year": 2023}}]}}
 
     monkeypatch.setattr(anime, "_anilist_fetch", fake_fetch)
@@ -7647,9 +7650,12 @@ def test_anilist_discover_parsing_and_cache(monkeypatch):
         assert first["trending"][0]["genres"] == ["Fantasy", "Drama", "Adventure"]
         assert first["airing"][0]["episode"] == 5 and first["airing"][0]["in"] == 3600
         assert first["airing"][0]["title"] == "Airing Show"
+        assert first["airing"][0]["banner"] == "ab.jpg" and first["airing"][0]["genres"] == ["Action"]
+        assert first["trending"][0]["description"] == "A bold journey. Second line."
+        assert first["new"][0]["title"] == "Frieren"
         assert first["season_label"].split()[0] in ("Winter", "Spring", "Summer", "Fall")
-        await anime.discover()  # served from cache: still only 3 fetches
-        assert len(calls) == 3
+        await anime.discover()  # served from cache: still only 4 fetches
+        assert len(calls) == 4
 
     asyncio.run(body())
     retries = []
@@ -7658,7 +7664,7 @@ def test_anilist_discover_parsing_and_cache(monkeypatch):
     empty = asyncio.run(anime.discover())
     assert empty["trending"] == [] and empty["airing"] == []
     asyncio.run(anime.discover())  # failure was not cached: it fetched again
-    assert len(retries) == 6  # 3 rails x 2 attempts
+    assert len(retries) == 8  # 4 rails x 2 attempts
 
 
 def test_webapp_anime_home_endpoint(tmp_path, monkeypatch):
@@ -7692,6 +7698,7 @@ def test_trending_and_airing_commands(tmp_path, monkeypatch):
     async def fake_discover():
         return {"trending": [{"id": 42, "title": "Frieren", "score": 92, "episodes": 28, "format": "TV"}],
                 "season": [],
+                "new": [{"id": 44, "title": "Brand New Show", "score": 88, "episodes": 3, "format": "TV"}],
                 "airing": [{"id": 43, "title": "Airing Show", "episode": 5, "in": 3600, "score": 80}],
                 "season_label": "Winter 2026"}
 
@@ -7788,3 +7795,64 @@ def test_worker_wait_room(tmp_path, monkeypatch):
             memguard.pressure.set()
 
     run(tmp_path, body)
+
+
+def test_new_this_season_command(tmp_path, monkeypatch):
+    """/new lists this season's new anime with watch buttons."""
+    from manhua import anime as anime_mod
+
+    async def fake_discover():
+        return {"trending": [], "season": [],
+                "new": [{"id": 44, "title": "Brand New Show", "score": 88, "episodes": 3, "format": "TV"}],
+                "airing": [], "season_label": "Winter 2026"}
+
+    monkeypatch.setattr(anime_mod, "discover", fake_discover)
+
+    async def body():
+        bot = FakeBot()
+        msg = SN(chat=SN(id=UID), from_user=SN(id=UID))
+        await _anime_handlers.new_season_command(bot, msg, "")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "New this season" in sent and "Brand New Show" in sent
+        assert any("atd:44" in b for b in bot.buttons())
+
+    run(tmp_path, body)
+
+
+def test_webapp_anime_follow_top(tmp_path, monkeypatch):
+    """One-tap auto-upload: follow-top finds the first hit and follows it."""
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        captured = {}
+
+        async def fake_search(title, adult=False, **kw):
+            return [{"id": "sid-1", "title": "Frieren"}] if title == "Frieren" else []
+
+        async def fake_follow(uid, chat, sid, title, quality="720", bot=None):
+            captured.update(sid=sid, title=title, quality=quality)
+            return {"id": "row-1", "title": title}
+
+        monkeypatch.setattr(webapp.anime, "search", fake_search)
+        monkeypatch.setattr(webapp.anime_watch, "follow", fake_follow)
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/follow-top", token, {"title": "Frieren", "quality": "1080"})
+        assert status == 200 and data["title"] == "Frieren", data
+        assert captured == {"sid": "sid-1", "title": "Frieren", "quality": "1080"}
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/anime/follow-top", token, {"title": "Nope Title"})
+        assert status == 404, data
+
+    run(tmp_path, body)
+
+
+def test_webapp_pass23_shell_and_bundle():
+    """Watchlist containers in the shell; detail/follow code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ('id="animeWatchlist"', 'id="watchlistH"'):
+        assert needle in PAGE, needle
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("follow-top", "mh-watchlist", "openDiscoverItem", "New this season"):
+        assert needle in bundle, needle

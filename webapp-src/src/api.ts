@@ -144,13 +144,21 @@ export interface AnimeDiscoverItem {
   format: string;
   year: number;
   genres: string[];
+  popularity: number;
+  description: string;
 }
 
 export interface AnimeAiringItem {
   id: number;
   title: string;
   cover: string;
+  banner: string;
   score: number;
+  episodes: number;
+  format: string;
+  year: number;
+  genres: string[];
+  description: string;
   episode: number;
   in: number;
   at: number;
@@ -160,6 +168,7 @@ export interface AnimeHomeData {
   ok?: boolean;
   trending: AnimeDiscoverItem[];
   season: AnimeDiscoverItem[];
+  new: AnimeDiscoverItem[];
   airing: AnimeAiringItem[];
   season_label?: string;
 }

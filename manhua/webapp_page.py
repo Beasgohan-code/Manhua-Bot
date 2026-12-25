@@ -454,6 +454,8 @@ section.on{animation:viewIn .32s ease both}
   </div>
   <div class="list" id="animeResults"></div>
   <div id="animeDetail"></div>
+  <h2 id="watchlistH" class="hidden">🔖 My watchlist</h2>
+  <div class="list" id="animeWatchlist"></div>
   <h2>Auto-upload</h2>
   <div class="list" id="animeSubs"></div>
 </section>
