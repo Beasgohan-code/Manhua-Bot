@@ -318,8 +318,9 @@ _refs: dict[str, Any] = {}
 async def put_refs(items: dict[str, Any]) -> None:
     """Remember what short button codes stand for, so buttons survive a restart."""
     fresh = {k: v for k, v in items.items() if _refs.get(k) != v}
-    if len(_refs) > 20000:
-        _refs.clear()
+    if len(_refs) > 20000:  # evict the oldest half; hot button refs stay cached
+        for stale in list(_refs)[:10000]:
+            _refs.pop(stale, None)
     _refs.update(items)
     if not fresh:
         return

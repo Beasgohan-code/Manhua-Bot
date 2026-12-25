@@ -38,7 +38,7 @@ HARD = 0.92
 RESUME = 0.52  # downloads stay paused until usage drops under this (hysteresis)
 RESTART_COOLDOWN = 1800  # at most one watchdog restart per 30 minutes (persisted in the DB)
 HARD_READS = 3  # readings 20s apart: a minute of sustained pressure means restart
-INTERVAL = 20
+INTERVAL = 10
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
 pressure.set()
 _share = 0.0  # share of the limit at the last watchdog reading (0..1); 0 = unknown

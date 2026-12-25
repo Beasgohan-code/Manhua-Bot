@@ -155,13 +155,27 @@ _gate: asyncio.Semaphore | None = None
 
 
 _calm: asyncio.Lock | None = None
+_calm_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _calm_lock() -> asyncio.Lock:
-    global _calm
-    if _calm is None:
-        _calm = asyncio.Lock()
+    global _calm, _calm_loop
+    loop = asyncio.get_running_loop()
+    if _calm is None or _calm_loop is not loop:
+        _calm, _calm_loop = asyncio.Lock(), loop
     return _calm
+
+
+_big_lock: asyncio.Lock | None = None
+_big_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _big_lock_for() -> asyncio.Lock:
+    global _big_lock, _big_loop
+    loop = asyncio.get_running_loop()
+    if _big_lock is None or _big_loop is not loop:
+        _big_lock, _big_loop = asyncio.Lock(), loop
+    return _big_lock
 
 
 def _download_gate() -> asyncio.Semaphore:
@@ -172,10 +186,21 @@ def _download_gate() -> asyncio.Semaphore:
     return _gate
 
 
-_BIG_PIXELS = 12_000_000  # pages bigger than this decode one at a time, never two at once
-_DRAFT_PIXELS = 40_000_000  # JPEGs bigger than this decode at a reduced size (draft mode)
-_MAX_PLAIN_PIXELS = 48_000_000  # non-JPEG pages bigger than this are refused, not decoded
-_big_lock = asyncio.Lock()
+def _pixel_caps(limit_mb: int) -> tuple[int, int, int]:
+    """(serialize-above, draft-above, refuse-above) megapixels by host RAM.
+
+    Measured on a 512 MB box: one 12 MP page prepare peaks ~150 MB, two at
+    once ~300 MB — with the bot baseline that alone reaches the ceiling.
+    Small hosts therefore serialize earlier and refuse plain decodes sooner.
+    """
+    if limit_mb <= 512:
+        return 6_000_000, 24_000_000, 28_000_000
+    if limit_mb <= 1024:
+        return 8_000_000, 32_000_000, 40_000_000
+    return 12_000_000, 40_000_000, 48_000_000
+
+
+_BIG_PIXELS, _DRAFT_PIXELS, _MAX_PLAIN_PIXELS = _pixel_caps(config.MEMORY_LIMIT)
 
 
 def _draft_box(width: int, height: int, kind: str | None, limit0: int | None) -> tuple[int, int] | None:
@@ -221,18 +246,19 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
         async def work() -> list[Page]:
             data = await picture(url, referer, tries)
             path = folder / f"{index:04d}"
+            args = (data, path, quality, mark, mark_text, mark_pos, mark_opacity)
             if _megapixels(data) > _BIG_PIXELS:
                 # One monster decode at a time (AnimeDL-style): a 50-100MB working set
                 # times two workers is what used to blow the 512MB ceiling.
-                async with _big_lock:
-                    return await asyncio.to_thread(prepare, data, path, quality, mark,
-                                                   mark_text, mark_pos, mark_opacity)
-            return await asyncio.to_thread(prepare, data, path, quality, mark,
-                                           mark_text, mark_pos, mark_opacity)
+                async with _big_lock_for():
+                    return await asyncio.to_thread(prepare, *args)
+            if config.MEMORY_LIMIT <= 512 or memguard.tight():
+                # One decode at a time on small hosts (fetches still run in parallel):
+                # two concurrent 12MP prepares peak ~300MB and OOM a 512MB box.
+                async with _calm_lock():
+                    return await asyncio.to_thread(prepare, *args)
+            return await asyncio.to_thread(prepare, *args)
 
-        if memguard.tight():  # one decode at a time while memory is tight
-            async with _calm_lock():
-                return await work()
         return await work()
 
     async def one(index: int, url: str, tries: int = 4) -> list[Page] | None:

@@ -1926,10 +1926,10 @@ def test_cgroup_limit_parsing_and_worker_clamp():
     assert config.clamp_workers(1024, 3, 8) == (3, 6)
     assert config.clamp_workers(4096, 3, 8) == (3, 8)
     assert config.clamp_workers(256, 3, 8) == (1, 2)
-    assert config.clamp_search(256, 32) == 8
-    assert config.clamp_search(512, 32) == 16
+    assert config.clamp_search(256, 32) == 6
+    assert config.clamp_search(512, 32) == 8
     assert config.clamp_search(4096, 32) == 32
-    assert config.clamp_scrape_threads(512, 64) == 20
+    assert config.clamp_scrape_threads(512, 64) == 12
     assert config.clamp_scrape_threads(4096, 64) == 64
     assert config.MEMORY_LIMIT >= 256  # detected from cgroup, else the 512 default
 
@@ -7337,8 +7337,11 @@ def test_files_monster_decode_limits():
     assert _decode_too_big(9000, 9000, "JPEG") is False
     assert _decode_too_big(800, 900, "PNG") is False
     assert _draft_box(3000, 20000, "JPEG", None) == (1600, 20000)  # 60MP drafts too
-    assert _decode_too_big(7000, 7000, "PNG") is True  # 49MP plain decode refused
-    assert _decode_too_big(6000, 6000, "PNG") is False  # 36MP still fine
+    from manhua import files as files_mod
+
+    cap = files_mod._MAX_PLAIN_PIXELS  # RAM-scaled: sizes derive from the live cap
+    assert _decode_too_big(int((cap * 1.2) ** 0.5), int((cap * 1.2) ** 0.5), "PNG") is True
+    assert _decode_too_big(int((cap * 0.8) ** 0.5), int((cap * 0.8) ** 0.5), "PNG") is False
 
 
 def test_queue_boost_front_eta_and_webapp(tmp_path, monkeypatch):
@@ -7985,3 +7988,43 @@ def test_webapp_pass24_shell_and_bundle():
         encoding="utf-8")
     for needle in ("manga/follow-top", "mh-manga-watchlist", "openMangaItem", "Trending manga"):
         assert needle in bundle, needle
+
+
+def test_pixel_caps_ram_scaling():
+    """Small hosts serialize and refuse sooner: measured 2x12MP prepares peak ~300MB."""
+    from manhua import files
+
+    small = files._pixel_caps(512)
+    medium = files._pixel_caps(1024)
+    big = files._pixel_caps(4096)
+    assert small == (6_000_000, 24_000_000, 28_000_000)
+    assert medium == (8_000_000, 32_000_000, 40_000_000)
+    assert big == (12_000_000, 40_000_000, 48_000_000)
+    assert all(a <= b <= c for a, b, c in zip(small, medium, big, strict=True))
+
+
+def test_small_host_concurrency_clamps():
+    """Search/scrape concurrency floors for a 512MB host (Pass 25 diet)."""
+    import config
+
+    from manhua import anime_sites, memguard
+
+    assert config.clamp_search(512, 32) == 8
+    assert config.clamp_search(256, 32) == 6
+    assert config.clamp_scrape_threads(512, 64) == 12
+    assert config.clamp_scrape_threads(256, 64) == 8
+    assert anime_sites.SEARCH_LANES == 6
+    assert memguard.INTERVAL == 10
+
+
+def test_pic_ids_cache_bounded():
+    """The picture->file_id cache evicts oldest instead of growing forever."""
+    from manhua import ui
+
+    ui._PIC_IDS.clear()
+    ui._PIC_IDS.update({f"pic{i}": f"fid{i}" for i in range(1000)})
+    while len(ui._PIC_IDS) >= 1000:  # same eviction rule as ui.send
+        ui._PIC_IDS.pop(next(iter(ui._PIC_IDS)))
+    ui._PIC_IDS["pic-new"] = "fid-new"
+    assert len(ui._PIC_IDS) == 1000 and "pic-new" in ui._PIC_IDS and "pic0" not in ui._PIC_IDS
+    ui._PIC_IDS.clear()

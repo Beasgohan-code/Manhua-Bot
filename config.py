@@ -187,9 +187,9 @@ def clamp_workers(limit_mb: int, workers: int, pages: int) -> tuple[int, int]:
 def clamp_search(limit_mb: int, lanes: int) -> int:
     """How many sites one search may ask at the same time on this host."""
     if limit_mb <= 256:
-        return max(1, min(lanes, 8))
+        return max(1, min(lanes, 6))
     if limit_mb <= 512:
-        return max(1, min(lanes, 16))
+        return max(1, min(lanes, 8))
     if limit_mb <= 1024:
         return max(1, min(lanes, 32))
     return lanes
@@ -251,9 +251,9 @@ def transmissions(limit_mb: int) -> int:
 def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
     """Blocking scraper requests run in threads; keep the pool small on free hosts."""
     if limit_mb <= 256:
-        return max(4, min(threads, 12))
+        return max(4, min(threads, 8))
     if limit_mb <= 512:
-        return max(8, min(threads, 20))
+        return max(8, min(threads, 12))
     if limit_mb <= 1024:
         return max(8, min(threads, 40))
     return threads

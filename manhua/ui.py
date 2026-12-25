@@ -390,6 +390,8 @@ async def _rich_only(bot, chat: int, html: str, markup, picture, effect) -> Mess
     if picture:  # remember the uploaded copy: the next showing costs no upload
         pid = _photo_id(sent)
         if pid:
+            while len(_PIC_IDS) >= 1000:  # bounded: evict oldest, never grow forever
+                _PIC_IDS.pop(next(iter(_PIC_IDS)))
             _PIC_IDS[_pic_key(picture)] = pid
     return sent
 
