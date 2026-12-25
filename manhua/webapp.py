@@ -711,6 +711,11 @@ async def _settings_set(uid: int, values):
 
 
 # ------------------------------------------------------------------ anime API
+async def _anime_home() -> dict:
+    """AniList discovery rails for the home screen (trending/season/airing)."""
+    return {"ok": True, **await anime.discover()}
+
+
 async def _anime_search(uid: int, query: str):
     choice = await prefs.load(uid)
     ckey = ("a", query.lower(), bool(choice.get("adult")))
@@ -1092,6 +1097,8 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
     if path == "/api/settings" and method == "POST":
         return _json(*_run(_settings_set(uid, data.get("values") or {})))
 
+    if path == "/api/anime/home" and method == "GET":
+        return _json(200, _run(_anime_home(), timeout=60))
     if path == "/api/anime/search" and method == "GET":
         q = (query.get("q") or "").strip()
         if len(q) < 2:

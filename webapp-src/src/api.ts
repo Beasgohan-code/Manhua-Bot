@@ -133,6 +133,37 @@ export interface AnimeSeries {
   episodes: AnimeEpisode[];
 }
 
+export interface AnimeDiscoverItem {
+  id: number;
+  title: string;
+  romaji: string;
+  cover: string;
+  banner: string;
+  score: number;
+  episodes: number;
+  format: string;
+  year: number;
+  genres: string[];
+}
+
+export interface AnimeAiringItem {
+  id: number;
+  title: string;
+  cover: string;
+  score: number;
+  episode: number;
+  in: number;
+  at: number;
+}
+
+export interface AnimeHomeData {
+  ok?: boolean;
+  trending: AnimeDiscoverItem[];
+  season: AnimeDiscoverItem[];
+  airing: AnimeAiringItem[];
+  season_label?: string;
+}
+
 export interface AnimeSub {
   id: string;
   sid: string;

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
+import datetime
 import hashlib
 import logging
 import re
@@ -260,6 +262,114 @@ async def search(query: str, adult: bool = False, progress=None, on_found=None,
     except Exception:
         pass
     return out[:150]
+
+
+# ------------------------------------------------------------------ discovery (AniList)
+# Trending / this-season / airing-today rails for the webapp home and the
+# /trending + /airing bot commands. AniList is free and keyless; results are
+# cached for 15 minutes so the API is never hammered, and any failure just
+# yields empty rails (the UI hides them).
+ANILIST_URL = "https://graphql.anilist.co"
+_DISCOVER_TTL = 900
+_discover_cache: dict[str, Any] = {"at": 0.0, "data": None}
+
+_MEDIA_FIELDS = ("id title { english romaji native } coverImage { large medium } "
+                 "bannerImage averageScore episodes format season seasonYear "
+                 "genres popularity startDate { year month day }")
+_TRENDING_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
+               "{ media(type: ANIME, sort: TRENDING_DESC) { " + _MEDIA_FIELDS + " } } }")
+_SEASON_Q = ("query ($season: MediaSeason, $year: Int, $page: Int, $perPage: Int) "
+             "{ Page(page: $page, perPage: $perPage) "
+             "{ media(type: ANIME, season: $season, seasonYear: $year, sort: POPULARITY_DESC) "
+             "{ " + _MEDIA_FIELDS + " } } }")
+_AIRING_Q = ("query ($from: Int, $to: Int, $page: Int, $perPage: Int) "
+             "{ Page(page: $page, perPage: $perPage) "
+             "{ airingSchedules(airingAt_greater: $from, airingAt_lesser: $to, sort: TIME_ASC) "
+             "{ episode airingAt timeUntilAiring media { id title { english romaji native } "
+             "coverImage { large medium } averageScore } } } }")
+
+
+def _anilist_season(day: datetime.date | None = None) -> tuple[str, int]:
+    """(AniList season, year) for a date: (\"WINTER\", 2026) and friends."""
+    today = day or datetime.date.today()
+    season = "WINTER" if today.month <= 3 else "SPRING" if today.month <= 6 \
+        else "SUMMER" if today.month <= 9 else "FALL"
+    return season, today.year
+
+
+def _anilist_fetch(query: str, variables: dict) -> dict | None:
+    """One AniList GraphQL call (blocking — call via to_thread). None on any failure."""
+    try:
+        reply = requests.post(ANILIST_URL, json={"query": query, "variables": variables}, timeout=15,
+                              headers={"Accept": "application/json", "User-Agent": "ManhuaBot/1.0"})
+        if reply.status_code != 200:
+            return None
+        return (reply.json() or {}).get("data") or None
+    except Exception:
+        log.debug("anilist fetch failed", exc_info=True)
+        return None
+
+
+def _media_item(media: dict) -> dict:
+    title = media.get("title") or {}
+    cover = media.get("coverImage") or {}
+    start = media.get("startDate") or {}
+    return {
+        "id": media.get("id"),
+        "title": title.get("english") or title.get("romaji") or title.get("native") or "",
+        "romaji": title.get("romaji") or "",
+        "cover": cover.get("large") or cover.get("medium") or "",
+        "banner": media.get("bannerImage") or "",
+        "score": media.get("averageScore") or 0,
+        "episodes": media.get("episodes") or 0,
+        "format": media.get("format") or "",
+        "season": media.get("season") or "",
+        "year": start.get("year") or media.get("seasonYear") or 0,
+        "genres": (media.get("genres") or [])[:3],
+        "popularity": media.get("popularity") or 0,
+    }
+
+
+def _discover_blocking() -> dict:
+    season, year = _anilist_season()
+    today = datetime.date.today()
+    day_start = calendar.timegm((today.year, today.month, today.day, 0, 0, 0, 0, 0, 0))
+    trending = _anilist_fetch(_TRENDING_Q, {"page": 1, "perPage": 14}) or {}
+    seasonal = _anilist_fetch(_SEASON_Q, {"season": season, "year": year, "page": 1, "perPage": 14}) or {}
+    airing = _anilist_fetch(_AIRING_Q, {"from": day_start, "to": day_start + 86400,
+                                        "page": 1, "perPage": 14}) or {}
+
+    def media_list(payload: dict) -> list[dict]:
+        rows = []
+        for raw in (payload.get("Page") or {}).get("media") or []:
+            item = _media_item(raw)
+            if item["title"]:
+                rows.append(item)
+        return rows
+
+    airing_rows = []
+    for schedule in (airing.get("Page") or {}).get("airingSchedules") or []:
+        item = _media_item(schedule.get("media") or {})
+        if not item["title"]:
+            continue
+        airing_rows.append({"title": item["title"], "cover": item["cover"], "id": item["id"],
+                            "score": item["score"], "episode": schedule.get("episode") or 0,
+                            "in": schedule.get("timeUntilAiring") or 0,
+                            "at": schedule.get("airingAt") or 0})
+    return {"trending": media_list(trending), "season": media_list(seasonal),
+            "airing": airing_rows, "season_label": f"{season.capitalize()} {year}"}
+
+
+async def discover() -> dict:
+    """AniList home rails (trending / this season / airing today), cached 15 min."""
+    cache = _discover_cache
+    if cache["data"] is not None and time.monotonic() - cache["at"] < _DISCOVER_TTL:
+        return cache["data"]
+    data = await asyncio.to_thread(_discover_blocking)
+    if data["trending"] or data["season"] or data["airing"]:  # don't cache a total failure
+        cache["at"] = time.monotonic()
+        cache["data"] = data
+    return data
 
 
 def title_key(title: str) -> str:

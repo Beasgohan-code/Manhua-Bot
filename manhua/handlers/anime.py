@@ -707,6 +707,56 @@ async def anime_command(bot, message, query):
     await run_search(bot, message, text, scope=scope)
 
 
+@command("trending", about="Trending anime right now (AniList)", section="Reading", mode="anime")
+async def trending_command(bot, message, _arg):
+    data = await anime.discover()
+    items = data.get("trending") or []
+    if not items:
+        return await ui.send(bot, message.chat.id, ui.head("🔥 Trending anime") + ui.note(
+            "I couldn't load the trending list right now. Try <code>/anime &lt;title&gt;</code> instead."))
+    rows, buttons = [], []
+    for index, item in enumerate(items[:10], 1):
+        await db.put_refs({f"trend:{item['id']}": {"title": item["title"]}})
+        meta = " · ".join(part for part in (
+            f"⭐ {item['score'] / 10:.1f}" if item.get("score") else "",
+            f"{item['episodes']} ep" if item.get("episodes") else "",
+            item.get("format") or "") if part)
+        rows.append((f"{index}. {cut(item['title'], 34)}", meta or None))
+        buttons.append(ui.btn(f"▶ {cut(item['title'], 22)}", f"atd:{item['id']}"))
+    await ui.send(bot, message.chat.id, ui.head("🔥 Trending now") + ui.kv(rows)
+                  + ui.note("Tap a title below to find its episodes."),
+                  ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue")]))
+
+
+@command("airing", about="Anime airing today, with episode times", section="Reading", mode="anime")
+async def airing_command(bot, message, _arg):
+    data = await anime.discover()
+    items = data.get("airing") or []
+    if not items:
+        return await ui.send(bot, message.chat.id, ui.head("📅 Airing today") + ui.note(
+            "Nothing on the airing list right now — try <code>/trending</code> instead."))
+    rows, buttons = [], []
+    for item in items[:12]:
+        await db.put_refs({f"trend:{item['id']}": {"title": item["title"]}})
+        secs = int(item.get("in") or 0)
+        when = f"in {anime._fmt_eta(secs)}" if secs >= 0 else f"aired {anime._fmt_eta(-secs)} ago"
+        rows.append((cut(item["title"], 34), f"Ep {item.get('episode') or '?'} · {when}"))
+        buttons.append(ui.btn(f"▶ {cut(item['title'], 22)}", f"atd:{item['id']}"))
+    await ui.send(bot, message.chat.id,
+                  ui.head("📅 Airing today") + ui.note(esc(data.get("season_label") or "Today's schedule."))
+                  + ui.kv(rows) + ui.note("Tap a title below to find its episodes."),
+                  ui.kb(*ui.rows(buttons, 2), [ui.btn("Search anime", "anime", "🔍", "blue")]))
+
+
+@button("atd")
+async def trending_open(bot, query, anilist_id):
+    """Watch button from /trending or /airing: search this title everywhere."""
+    data = await db.ref(f"trend:{anilist_id}")
+    if not data:
+        raise Gone("This list is too old. Send /trending again.")
+    await run_search(bot, query, data["title"])
+
+
 @button("anime")
 async def anime_button(bot, target, *_):
     """Anime search prompt with source-scope options (all / my sources / last site)."""

@@ -10,6 +10,9 @@ import {
   onUnauthorized,
   type AnimeEpisode,
   type AnimeItem,
+  type AnimeHomeData,
+  type AnimeDiscoverItem,
+  type AnimeAiringItem,
   type AnimeSeries,
   type AnimeSub,
   type ChannelRow,
@@ -228,6 +231,7 @@ function enterApp(me: Me): void {
   void loadFollows();
   void loadChannels();
   void loadQueue();
+  void loadAnimeHome();
   void loadAnimeSubs();
   void logLoop();
   void queueLoop();
@@ -1284,6 +1288,76 @@ function toggleAgroup(ev?: MouseEvent): void {
 
 let aPoll = 0;
 let aSeq = 0;
+let ANIME_HOME: AnimeHomeData | null = null;
+
+function railHTML(title: string, items: AnimeDiscoverItem[]): string {
+  if (!items.length) return '';
+  const cards = items.map((m) => {
+    const initial = esc((m.title || '?').charAt(0).toUpperCase());
+    const meta = [m.score ? `⭐ ${(m.score / 10).toFixed(1)}` : '',
+      m.episodes ? `${m.episodes} ep` : '', m.format].filter(Boolean).join(' · ');
+    const pic = m.cover
+      ? `<img src="${esc(m.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback">${initial}</div>`;
+    return `<div class="rail-card" tabindex="0" role="button" onclick="searchAnimeTitle('${jsStr(m.title)}')">`
+      + `${pic}<div class="rail-title">${esc(m.title)}</div><div class="rail-meta">${esc(meta)}</div></div>`;
+  }).join('');
+  return `<h2>${esc(title)}</h2><div class="rail">${cards}</div>`;
+}
+
+function airingHTML(items: AnimeAiringItem[]): string {
+  if (!items.length) return '';
+  const rows = items.map((a) => {
+    const initial = esc((a.title || '?').charAt(0).toUpperCase());
+    const when = a.in >= 0 ? `in ${fmtIdle(a.in)}` : `aired ${fmtIdle(-a.in)} ago`;
+    const thumb = a.cover
+      ? `<img src="${esc(a.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
+    const meta = `Episode ${a.episode} · ${when}` + (a.score ? ` · ⭐ ${(a.score / 10).toFixed(1)}` : '');
+    return `<div class="media-row" tabindex="0" role="button" onclick="searchAnimeTitle('${jsStr(a.title)}')">${thumb}`
+      + `<div style="min-width:0"><div class="t">${esc(a.title)}</div><div class="m">${esc(meta)}</div></div></div>`;
+  }).join('');
+  return `<h2>📅 Airing today</h2><div class="list">${rows}</div>`;
+}
+
+function renderAnimeHome(): void {
+  if (!ANIME_HOME) return;
+  const host = document.getElementById('animeHome');
+  if (host) {
+    const seasonTitle = ANIME_HOME.season_label ? `🌸 ${ANIME_HOME.season_label}` : '🌸 This season';
+    host.innerHTML = airingHTML(ANIME_HOME.airing)
+      + railHTML('🔥 Trending now', ANIME_HOME.trending)
+      + railHTML(seasonTitle, ANIME_HOME.season);
+  }
+  const chips = document.getElementById('animeTrending');
+  if (chips) {
+    chips.innerHTML = ANIME_HOME.trending.slice(0, 8)
+      .map((m) => `<button type="button" class="chip" onclick="searchAnimeTitle('${jsStr(m.title)}')">🔥 ${esc(m.title)}</button>`)
+      .join('');
+  }
+}
+
+async function loadAnimeHome(): Promise<void> {
+  if (ANIME_HOME) { renderAnimeHome(); return; }
+  const host = document.getElementById('animeHome');
+  if (host) host.innerHTML = '<h2>🎬 Anime</h2><div class="rail">'
+    + '<div class="skel rail-skel" style="aspect-ratio:3/4"></div>'.repeat(6) + '</div>';
+  try {
+    ANIME_HOME = await api<AnimeHomeData>('/api/anime/home');
+    renderAnimeHome();
+  } catch {
+    if (host) host.innerHTML = '';
+  }
+}
+
+function searchAnimeTitle(title: string): void {
+  showView('anime');
+  el<HTMLInputElement>('aq').value = title;
+  storeSet('mh-aqtext', title);
+  syncClearBtns();
+  void doAnimeSearch();
+}
+
 async function doAnimeSearch(): Promise<void> {
   const q = el<HTMLInputElement>('aq').value.trim();
   if (q.length < 2) {
@@ -2078,7 +2152,7 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
     t instanceof HTMLButtonElement
   )
     return;
-  const card = t instanceof HTMLElement ? t.closest<HTMLElement>('.poster-card,.media-row') : null;
+  const card = t instanceof HTMLElement ? t.closest<HTMLElement>('.poster-card,.media-row,.rail-card') : null;
   if (card) {
     e.preventDefault();
     card.click();
@@ -2126,6 +2200,7 @@ Object.assign(window, {
   unsubAnime,
   loadHealth,
   resetSite,
+  searchAnimeTitle,
   resetAllSites,
   checkAll,
   trimMemory,

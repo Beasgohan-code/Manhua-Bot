@@ -345,6 +345,14 @@ section.on{animation:viewIn .32s ease both}
 @keyframes viewIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 [data-motion="reduced"] *,[data-motion="reduced"] *::before,[data-motion="reduced"] *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+.rail{display:flex;gap:12px;overflow-x:auto;padding:2px 2px 12px;scroll-snap-type:x mandatory;scrollbar-width:none}
+.rail::-webkit-scrollbar{display:none}
+.rail-card{flex:0 0 116px;scroll-snap-align:start;cursor:pointer;min-width:0}
+.rail-card img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:12px;display:block;background:rgba(255,255,255,.06)}
+.rail-card .poster-fallback{aspect-ratio:3/4;border-radius:12px}
+.rail-title{font-size:12.5px;font-weight:600;margin-top:7px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rail-meta{font-size:11px;opacity:.62;margin-top:2px}
+.rail-skel{flex:0 0 116px;width:116px}
 </style>
 </head>
 <body>
@@ -397,6 +405,7 @@ section.on{animation:viewIn .32s ease both}
   <div class="list" id="homeUpdates"></div>
   <h2>In the queue now</h2>
   <div class="list" id="homeQueue"></div>
+  <div id="animeHome"></div>
 </section>
 
 <section id="view-search">
@@ -436,6 +445,7 @@ section.on{animation:viewIn .32s ease both}
     </div>
     <div class="hint" id="animeHint" style="margin-top:9px"></div>
     <div class="recents" id="recentA"></div>
+    <div class="recents" id="animeTrending" style="margin-top:10px"></div>
     <div class="row hidden" id="animeTools" style="margin-top:12px">
       <input id="aresFilter" class="glass-input" style="margin:0;min-width:0" placeholder="Filter titles…">
       <select id="animeSort" class="glass-input" style="margin:0;min-width:0"><option value="rel">Relevance</option><option value="az">A to Z</option></select>

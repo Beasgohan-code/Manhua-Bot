@@ -7600,3 +7600,125 @@ def test_webapp_new_user_and_api_error_notify_owner(tmp_path, monkeypatch):
         assert any("api-boom-unique" in t and "/api/me" in t for t in owner)
 
     run(tmp_path, body)
+
+
+def test_anilist_season():
+    """Season names follow the calendar months."""
+    import datetime
+
+    from manhua import anime
+
+    assert anime._anilist_season(datetime.date(2026, 1, 15)) == ("WINTER", 2026)
+    assert anime._anilist_season(datetime.date(2026, 5, 1)) == ("SPRING", 2026)
+    assert anime._anilist_season(datetime.date(2026, 8, 1)) == ("SUMMER", 2026)
+    assert anime._anilist_season(datetime.date(2026, 12, 1)) == ("FALL", 2026)
+
+
+def test_anilist_discover_parsing_and_cache(monkeypatch):
+    """AniList payloads normalise into rails; failures don't stick in cache."""
+    from manhua import anime
+
+    calls = []
+
+    def fake_fetch(query, variables):
+        calls.append(query)
+        if "airingSchedules" in query:
+            return {"Page": {"airingSchedules": [
+                {"episode": 5, "airingAt": 123, "timeUntilAiring": 3600,
+                 "media": {"id": 9, "title": {"english": "Airing Show", "romaji": "Airing"},
+                           "coverImage": {"large": "c.jpg"}, "averageScore": 80}}]}}
+        return {"Page": {"media": [
+            {"id": 1, "title": {"english": None, "romaji": "Frieren"},
+             "coverImage": {"large": "f.jpg"}, "bannerImage": "b.jpg", "averageScore": 92,
+             "episodes": 28, "format": "TV", "season": "FALL", "seasonYear": 2023,
+             "genres": ["Fantasy", "Drama", "Adventure", "Extra"], "popularity": 500,
+             "startDate": {"year": 2023}}]}}
+
+    monkeypatch.setattr(anime, "_anilist_fetch", fake_fetch)
+    monkeypatch.setattr(anime, "_discover_cache", {"at": 0.0, "data": None})
+
+    async def body():
+        first = await anime.discover()
+        assert first["trending"][0]["title"] == "Frieren"  # romaji fallback
+        assert first["trending"][0]["score"] == 92 and first["trending"][0]["cover"] == "f.jpg"
+        assert first["trending"][0]["genres"] == ["Fantasy", "Drama", "Adventure"]
+        assert first["airing"][0]["episode"] == 5 and first["airing"][0]["in"] == 3600
+        assert first["airing"][0]["title"] == "Airing Show"
+        assert first["season_label"].split()[0] in ("Winter", "Spring", "Summer", "Fall")
+        await anime.discover()  # served from cache: still only 3 fetches
+        assert len(calls) == 3
+
+    asyncio.run(body())
+    retries = []
+    monkeypatch.setattr(anime, "_anilist_fetch", lambda q, v: retries.append(q) and None)
+    monkeypatch.setattr(anime, "_discover_cache", {"at": 0.0, "data": None})
+    empty = asyncio.run(anime.discover())
+    assert empty["trending"] == [] and empty["airing"] == []
+    asyncio.run(anime.discover())  # failure was not cached: it fetched again
+    assert len(retries) == 6  # 3 rails x 2 attempts
+
+
+def test_webapp_anime_home_endpoint(tmp_path, monkeypatch):
+    """/api/anime/home serves the discovery rails."""
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+
+        async def fake_discover():
+            return {"trending": [{"id": 1, "title": "Frieren", "romaji": "", "cover": "",
+                                   "banner": "", "score": 92, "episodes": 28, "format": "TV",
+                                   "season": "", "year": 2023, "genres": [], "popularity": 1}],
+                    "season": [], "airing": [{"id": 2, "title": "Airing Show", "cover": "",
+                                                "score": 80, "episode": 5, "in": 3600, "at": 1}],
+                    "season_label": "Winter 2026"}
+
+        monkeypatch.setattr(webapp.anime, "discover", fake_discover)
+        status, data = await asyncio.to_thread(_web_call, "GET", "/api/anime/home", token)
+        assert status == 200, data
+        assert data["trending"][0]["title"] == "Frieren"
+        assert data["airing"][0]["episode"] == 5
+        assert data["season_label"] == "Winter 2026"
+
+    run(tmp_path, body)
+
+
+def test_trending_and_airing_commands(tmp_path, monkeypatch):
+    """/trending and /airing list with watch buttons that open the search."""
+    from manhua import anime as anime_mod
+
+    async def fake_discover():
+        return {"trending": [{"id": 42, "title": "Frieren", "score": 92, "episodes": 28, "format": "TV"}],
+                "season": [],
+                "airing": [{"id": 43, "title": "Airing Show", "episode": 5, "in": 3600, "score": 80}],
+                "season_label": "Winter 2026"}
+
+    monkeypatch.setattr(anime_mod, "discover", fake_discover)
+
+    async def body():
+        bot = FakeBot()
+        msg = SN(chat=SN(id=UID), from_user=SN(id=UID))
+        await _anime_handlers.trending_command(bot, msg, "")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "Trending now" in sent and "Frieren" in sent
+        assert any("atd:42" in b for b in bot.buttons())
+        await _anime_handlers.airing_command(bot, msg, "")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "Airing today" in sent and "Ep 5" in sent
+        seen = []
+
+        async def fake_run_search(b, target, title, **kw):
+            seen.append(title)
+
+        monkeypatch.setattr(_anime_handlers, "run_search", fake_run_search)
+        await _anime_handlers.trending_open(bot, SN(from_user=SN(id=UID)), "42")
+        assert seen == ["Frieren"]
+
+    run(tmp_path, body)
+
+
+def test_webapp_pass21_shell():
+    """Discovery rails containers and styles live in the shell."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ('id="animeHome"', 'id="animeTrending"', ".rail-card", ".rail-title", ".rail{"):
+        assert needle in PAGE, needle
