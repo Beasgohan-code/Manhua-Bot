@@ -428,6 +428,10 @@ section.on{animation:viewIn .32s ease both}
       <button class="btn btn-glass btn-sm narrow" type="button" id="groupBtn" onclick="toggleGroup(event)">▦ Sites</button>
     </div>
   </div>
+  <div id="mangaHome"></div>
+  <div id="mangaDetail"></div>
+  <h2 id="mangaWatchlistH" class="hidden">🔖 My manga watchlist</h2>
+  <div class="list" id="mangaWatchlist"></div>
   <div class="poster-grid" id="results"></div>
   <div id="detail"></div>
 </section>

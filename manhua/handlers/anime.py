@@ -741,6 +741,50 @@ async def new_season_command(bot, message, _arg):
                       "Try <code>/trending</code> instead.")
 
 
+async def _manga_media_list(bot, message, items, head: str, empty_note: str) -> None:
+    """AniList manga rows with read buttons (shared by /topmanga and /newmanga)."""
+    if not items:
+        return await ui.send(bot, message.chat.id, ui.head(head) + ui.note(empty_note))
+    rows, buttons = [], []
+    for index, item in enumerate(items[:10], 1):
+        await db.put_refs({f"trendm:{item['id']}": {"title": item["title"]}})
+        meta = " · ".join(part for part in (
+            f"⭐ {item['score'] / 10:.1f}" if item.get("score") else "",
+            f"{item['chapters']} ch" if item.get("chapters") else "",
+            item.get("format") or "") if part)
+        rows.append((f"{index}. {cut(item['title'], 34)}", meta or None))
+        buttons.append(ui.btn(f"📖 {cut(item['title'], 22)}", f"mtd:{item['id']}"))
+    await ui.send(bot, message.chat.id, ui.head(head) + ui.kv(rows)
+                  + ui.note("Tap a title below to find its chapters."),
+                  ui.kb(*ui.rows(buttons, 2), [ui.btn("Search manga", "find", "🔍", "blue")]))
+
+
+@command("topmanga", "trendingmanga", about="Trending manga right now (AniList)", section="Reading", mode="manga")
+async def top_manga_command(bot, message, _arg):
+    data = await anime.discover_manga()
+    await _manga_media_list(bot, message, data.get("trending") or [], "🔥 Trending manga",
+                            "I couldn't load the trending manga list right now. "
+                            "Try <code>/search &lt;title&gt;</code> instead.")
+
+
+@command("newmanga", about="New manga on AniList, newest first", section="Reading", mode="manga")
+async def new_manga_command(bot, message, _arg):
+    data = await anime.discover_manga()
+    await _manga_media_list(bot, message, data.get("new") or [], "🆕 New manga",
+                            "I couldn't load the new manga list right now. "
+                            "Try <code>/topmanga</code> instead.")
+
+
+@button("mtd")
+async def manga_trending_open(bot, query, anilist_id):
+    """Read button from /topmanga or /newmanga: search this title everywhere."""
+    from . import search as manga_search
+    data = await db.ref(f"trendm:{anilist_id}")
+    if not data:
+        raise Gone("This list is too old. Send /topmanga again.")
+    await manga_search.run(bot, query, data["title"])
+
+
 @command("airing", about="Anime airing today, with episode times", section="Reading", mode="anime")
 async def airing_command(bot, message, _arg):
     data = await anime.discover()

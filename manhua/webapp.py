@@ -1052,6 +1052,10 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if snap is None:
             return _json(404, {"error": "search expired — search again"})
         return _json(200, snap)
+    if path == "/api/manga/home" and method == "GET":
+        return _json(200, _run(_manga_home(), timeout=60))
+    if path == "/api/manga/follow-top" and method == "POST":
+        return _json(*_run(_manga_follow_top(uid, data), timeout=120))
     if head == "manga" and len(parts) == 3 and method == "GET":
         return _json(*_run(_manga_detail(uid, parts[2])))
     if path == "/api/download" and method == "POST":
@@ -1146,6 +1150,28 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         return _json(200, {"ok": _run(_anime_unsub(uid, parts[3]), timeout=30)})
 
     return _json(404, {"error": "not found"})
+
+
+async def _manga_home() -> dict:
+    return await anime.discover_manga()
+
+
+async def _manga_follow_top(uid: int, data: dict):
+    """Auto-track the first search hit for an AniList manga title (one-tap follow)."""
+    title = str(data.get("title") or "").strip()
+    if len(title) < 2:
+        return 400, {"error": "title is required"}
+    status, payload = await _search(uid, title)
+    if status != 200:
+        return status, payload
+    items = payload.get("items") or []
+    if not items:
+        return 404, {"error": f"no manga found for {title}"}
+    hit = items[0]
+    status, out = await _follow(uid, str(hit.get("ref") or ""), uid, None)
+    if status != 200:
+        return status, out
+    return 200, {"ok": True, "id": out.get("id"), "title": hit.get("title") or title}
 
 
 async def _anime_follow_top(uid: int, data: dict):

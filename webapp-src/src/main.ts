@@ -12,6 +12,8 @@ import {
   type AnimeItem,
   type AnimeHomeData,
   type AnimeDiscoverItem,
+  type MangaHomeData,
+  type MangaDiscoverItem,
   type AnimeAiringItem,
   type AnimeSeries,
   type AnimeSub,
@@ -165,6 +167,7 @@ function clearSearch(kind: 'm' | 'a'): void {
     mSeq++;
     mPoll++;
     el('detail').innerHTML = '';
+    setMangaBrowse(true);
     el('searchHint').textContent = '';
     el<HTMLInputElement>('q').focus();
   } else {
@@ -233,6 +236,8 @@ function enterApp(me: Me): void {
   void loadQueue();
   void loadAnimeHome();
   renderWatchlist();
+  void loadMangaHome();
+  renderMangaWatchlist();
   void loadAnimeSubs();
   void logLoop();
   void queueLoop();
@@ -447,6 +452,8 @@ async function doSearch(): Promise<void> {
   const btn = el('q').closest('.searchbar')?.querySelector('button');
   const stopPulse = fx.pulse(btn instanceof HTMLElement ? btn : null);
   el('detail').innerHTML = '';
+  el('mangaDetail').innerHTML = '';
+  setMangaBrowse(false);
   el('searchHint').textContent = 'Searching all sites…';
   el('results').innerHTML = '<div class="skel"></div>'.repeat(9);
   el('siteChips').innerHTML = '';
@@ -523,6 +530,7 @@ async function doSearch(): Promise<void> {
 
 function closeDetail(kind: 'm' | 'a', ev?: MouseEvent): void {
   el(kind === 'm' ? 'detail' : 'animeDetail').innerHTML = '';
+  if (kind === 'm') el('mangaDetail').innerHTML = '';
   fx.pop(burstTarget(ev));
 }
 
@@ -1291,16 +1299,17 @@ let aPoll = 0;
 let aSeq = 0;
 let ANIME_HOME: AnimeHomeData | null = null;
 
-function railHTML(title: string, items: AnimeDiscoverItem[]): string {
+function railHTML(title: string, items: AnimeDiscoverItem[], openFn = 'openDiscoverItem', unit = 'ep'): string {
   if (!items.length) return '';
   const cards = items.map((m) => {
     const initial = esc((m.title || '?').charAt(0).toUpperCase());
+    const count = unit === 'ch' ? (m as MangaDiscoverItem).chapters : m.episodes;
     const meta = [m.score ? `⭐ ${(m.score / 10).toFixed(1)}` : '',
-      m.episodes ? `${m.episodes} ep` : '', m.format].filter(Boolean).join(' · ');
+      count ? `${count} ${unit}` : '', m.format].filter(Boolean).join(' · ');
     const pic = m.cover
       ? `<img src="${esc(m.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
       : `<div class="poster-fallback">${initial}</div>`;
-    return `<div class="rail-card" tabindex="0" role="button" onclick="openDiscoverItem(${m.id})">`
+    return `<div class="rail-card" tabindex="0" role="button" onclick="${openFn}(${m.id})">`
       + `${pic}<div class="rail-title">${esc(m.title)}</div><div class="rail-meta">${esc(meta)}</div></div>`;
   }).join('');
   return `<h2>${esc(title)}</h2><div class="rail">${cards}</div>`;
@@ -1458,6 +1467,134 @@ function searchAnimeTitle(title: string): void {
   storeSet('mh-aqtext', title);
   syncClearBtns();
   void doAnimeSearch();
+}
+
+let MANGA_HOME: MangaHomeData | null = null;
+
+function setMangaBrowse(visible: boolean): void {
+  document.getElementById('mangaHome')?.classList.toggle('hidden', !visible);
+  document.getElementById('mangaWatchlist')?.classList.toggle('hidden', !visible);
+  if (!visible) document.getElementById('mangaWatchlistH')?.classList.add('hidden');
+  else renderMangaWatchlist();
+}
+
+function renderMangaHome(): void {
+  if (!MANGA_HOME) return;
+  const host = document.getElementById('mangaHome');
+  if (host) {
+    host.innerHTML = railHTML('🔥 Trending manga', MANGA_HOME.trending, 'openMangaItem', 'ch')
+      + railHTML('⭐ Most popular', MANGA_HOME.popular || [], 'openMangaItem', 'ch')
+      + railHTML('🆕 New manga', MANGA_HOME.new || [], 'openMangaItem', 'ch');
+  }
+}
+
+async function loadMangaHome(): Promise<void> {
+  if (MANGA_HOME) { renderMangaHome(); return; }
+  const host = document.getElementById('mangaHome');
+  if (host) host.innerHTML = '<h2>📚 Manga</h2><div class="rail">'
+    + '<div class="skel rail-skel" style="aspect-ratio:3/4"></div>'.repeat(6) + '</div>';
+  try {
+    MANGA_HOME = await api<MangaHomeData>('/api/manga/home');
+    renderMangaHome();
+  } catch {
+    if (host) host.innerHTML = '';
+  }
+}
+
+function mangaDiscoverItem(id: number): MangaDiscoverItem | null {
+  if (!MANGA_HOME) return null;
+  const pools = [...MANGA_HOME.trending, ...(MANGA_HOME.popular || []), ...(MANGA_HOME.new || [])];
+  return pools.find((m) => m.id === id) || null;
+}
+
+function openMangaItem(id: number, scroll = true): void {
+  const m = mangaDiscoverItem(id);
+  if (!m) { toast('That title is not loaded right now'); return; }
+  showView('search');
+  setMangaBrowse(true);
+  const initial = esc((m.title || '?').charAt(0).toUpperCase());
+  const cover = m.cover
+    ? `<img src="${esc(m.cover)}" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
+    : `<div class="poster-fallback">${initial}</div>`;
+  const pills = [m.score ? `<span class="pill">⭐ ${(m.score / 10).toFixed(1)}</span>` : '',
+    m.format ? `<span class="pill">${esc(m.format)}</span>` : '',
+    m.year ? `<span class="pill">${m.year}</span>` : '',
+    m.chapters ? `<span class="pill">${m.chapters} chapters</span>` : ''].join('');
+  const genres = (m.genres || []).map((g) => `<span class="pill">${esc(g)}</span>`).join('');
+  const banner = m.banner
+    ? `<img src="${esc(m.banner)}" loading="lazy" decoding="async" alt="" style="width:100%;height:150px;object-fit:cover;border-radius:14px;margin-bottom:12px" onerror="this.remove()">`
+    : '';
+  el('mangaDetail').innerHTML =
+    `<div class="glass sheet"><button type="button" class="sheet-x" aria-label="Close details" onclick="closeDetail('m',event)">×</button>${banner}<div class="sheet-head"><div class="sheet-cover">${cover}</div>`
+    + `<div style="min-width:0"><div class="sheet-title">${esc(m.title)}</div>`
+    + `${m.romaji && m.romaji !== m.title ? `<div class="hint">${esc(m.romaji)}</div>` : ''}`
+    + `<div class="pills">${pills}</div>${genres ? `<div class="pills">${genres}</div>` : ''}</div></div>`
+    + (m.description ? `<p class="summary">${esc(m.description)}</p>` : '')
+    + `<div class="action-bar"><button class="btn btn-primary" type="button" onclick="searchMangaTitle('${jsStr(m.title)}')">▶ Find chapters</button>`
+    + `<button class="btn btn-glass" type="button" onclick="trackTop('${jsStr(m.title)}')">🔔 Auto-track</button>`
+    + `<button class="btn btn-glass" type="button" id="mwlBtn" onclick="toggleMangaWatchlist(${id})">${inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div></div>`;
+  el('detail').innerHTML = '';
+  if (scroll) window.setTimeout(() => el('mangaDetail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
+}
+
+function searchMangaTitle(title: string): void {
+  showView('search');
+  el<HTMLInputElement>('q').value = title;
+  syncClearBtns();
+  void doSearch();
+}
+
+async function trackTop(title: string): Promise<void> {
+  try {
+    const d = await api<{ title?: string }>('/api/manga/follow-top', { method: 'POST', body: { title } });
+    toast(`🔔 Tracking ${d.title || title} — new chapters to your DM`);
+    void loadFollows();
+  } catch (e) {
+    toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  }
+}
+
+function mangaWatchlist(): WLItem[] {
+  try { return JSON.parse(storeGet('mh-manga-watchlist') || '[]') as WLItem[]; } catch { return []; }
+}
+
+function inMangaWatchlist(id: number): boolean {
+  return mangaWatchlist().some((w) => w.id === id);
+}
+
+function toggleMangaWatchlist(id: number): void {
+  let list = mangaWatchlist();
+  const had = list.some((w) => w.id === id);
+  if (had) {
+    list = list.filter((w) => w.id !== id);
+  } else {
+    const m = mangaDiscoverItem(id);
+    if (!m) return;
+    list = [{ id: m.id, title: m.title, cover: m.cover, score: m.score }, ...list].slice(0, 60);
+  }
+  storeSet('mh-manga-watchlist', JSON.stringify(list));
+  renderMangaWatchlist();
+  const btn = document.getElementById('mwlBtn');
+  if (btn) btn.textContent = inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save';
+  toast(had ? 'Removed from manga watchlist' : '🔖 Saved to manga watchlist');
+}
+
+function renderMangaWatchlist(): void {
+  const list = mangaWatchlist();
+  document.getElementById('mangaWatchlistH')?.classList.toggle('hidden', !list.length);
+  const host = document.getElementById('mangaWatchlist');
+  if (!host) return;
+  host.innerHTML = list.map((w) => {
+    const initial = esc((w.title || '?').charAt(0).toUpperCase());
+    const thumb = w.cover
+      ? `<img src="${esc(w.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
+    return `<div class="media-row" tabindex="0" role="button" onclick="openMangaItem(${w.id})">${thumb}`
+      + `<div style="min-width:0;flex:1"><div class="t">${esc(w.title)}</div>`
+      + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();searchMangaTitle('${jsStr(w.title)}')">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();toggleMangaWatchlist(${w.id})">✕</button></div>`;
+  }).join('');
 }
 
 async function doAnimeSearch(): Promise<void> {
@@ -2306,6 +2443,10 @@ Object.assign(window, {
   openDiscoverItem,
   followTop,
   toggleWatchlist,
+  openMangaItem,
+  trackTop,
+  toggleMangaWatchlist,
+  searchMangaTitle,
   resetAllSites,
   checkAll,
   trimMemory,

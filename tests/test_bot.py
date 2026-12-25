@@ -7856,3 +7856,132 @@ def test_webapp_pass23_shell_and_bundle():
         encoding="utf-8")
     for needle in ("follow-top", "mh-watchlist", "openDiscoverItem", "New this season"):
         assert needle in bundle, needle
+
+
+def test_anilist_manga_discover(monkeypatch):
+    """AniList manga rails parse chapters and cache; total failure is not cached."""
+    from manhua import anime
+
+    calls = []
+
+    def fake_fetch(query, variables):
+        calls.append(query)
+        assert "MANGA" in query
+        if "TRENDING_DESC" in query:
+            title, chapters = "Solo Leveling", 179
+        elif "POPULARITY_DESC" in query:
+            title, chapters = "Berserk", 364
+        else:
+            title, chapters = "Fresh Comic", 3
+        return {"Page": {"media": [
+            {"id": 7, "title": {"english": title}, "coverImage": {"large": "c.jpg"},
+             "chapters": chapters, "averageScore": 88, "format": "MANGA", "genres": ["Action"],
+             "description": "A <b>big</b> story.", "startDate": {"year": 2018}}]}}
+
+    monkeypatch.setattr(anime, "_anilist_fetch", fake_fetch)
+    monkeypatch.setattr(anime, "_manga_discover_cache", {"at": 0.0, "data": None})
+
+    async def body():
+        data = await anime.discover_manga()
+        assert data["trending"][0]["title"] == "Solo Leveling"
+        assert data["trending"][0]["chapters"] == 179
+        assert data["trending"][0]["description"] == "A big story."
+        assert data["popular"][0]["title"] == "Berserk" and data["popular"][0]["chapters"] == 364
+        assert data["new"][0]["title"] == "Fresh Comic"
+        await anime.discover_manga()  # served from cache: still only 3 fetches
+        assert len(calls) == 3
+
+    asyncio.run(body())
+    retries = []
+    monkeypatch.setattr(anime, "_anilist_fetch", lambda q, v: retries.append(q) and None)
+    monkeypatch.setattr(anime, "_manga_discover_cache", {"at": 0.0, "data": None})
+    empty = asyncio.run(anime.discover_manga())
+    assert empty == {"trending": [], "popular": [], "new": []}
+    asyncio.run(anime.discover_manga())  # failure was not cached: it fetched again
+    assert len(retries) == 6  # 3 rails x 2 attempts
+
+
+def test_topmanga_commands(tmp_path, monkeypatch):
+    """/topmanga and /newmanga list with read buttons that open the manga search."""
+    from manhua import anime as anime_mod
+    from manhua.handlers import search as manga_search_mod
+
+    async def fake_discover_manga():
+        return {"trending": [{"id": 55, "title": "Solo Leveling", "score": 88, "chapters": 179, "format": "MANGA"}],
+                "popular": [],
+                "new": [{"id": 56, "title": "Fresh Comic", "score": 70, "chapters": 4, "format": "MANHWA"}]}
+
+    monkeypatch.setattr(anime_mod, "discover_manga", fake_discover_manga)
+
+    async def body():
+        bot = FakeBot()
+        msg = SN(chat=SN(id=UID), from_user=SN(id=UID))
+        await _anime_handlers.top_manga_command(bot, msg, "")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "Trending manga" in sent and "Solo Leveling" in sent and "179 ch" in sent
+        assert any("mtd:55" in b for b in bot.buttons())
+        await _anime_handlers.new_manga_command(bot, msg, "")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "New manga" in sent and "Fresh Comic" in sent
+        assert any("mtd:56" in b for b in bot.buttons())
+        seen = []
+
+        async def fake_run(b, target, title, sites=None):
+            seen.append(title)
+
+        monkeypatch.setattr(manga_search_mod, "run", fake_run)
+        await _anime_handlers.manga_trending_open(bot, SN(from_user=SN(id=UID)), "55")
+        assert seen == ["Solo Leveling"]
+
+    run(tmp_path, body)
+
+
+def test_webapp_manga_home_and_follow_top(tmp_path, monkeypatch):
+    """/api/manga/home serves the rails; follow-top tracks the first search hit."""
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+
+        async def fake_discover_manga():
+            return {"trending": [{"id": 55, "title": "Solo Leveling", "chapters": 179}],
+                    "popular": [], "new": []}
+
+        monkeypatch.setattr(webapp.anime, "discover_manga", fake_discover_manga)
+        status, data = await asyncio.to_thread(_web_call, "GET", "/api/manga/home", token)
+        assert status == 200, data
+        assert data["trending"][0]["title"] == "Solo Leveling"
+        assert data["trending"][0]["chapters"] == 179
+
+        captured = {}
+
+        async def fake_search(uid, query):
+            items = [{"ref": "m-1", "title": "Solo Leveling"}] if query == "Solo Leveling" else []
+            return 200, {"items": items}
+
+        async def fake_follow(uid, ref, chat_id, start):
+            captured.update(ref=ref, chat_id=chat_id, start=start)
+            return 200, {"id": 7, "queued": 0}
+
+        monkeypatch.setattr(webapp, "_search", fake_search)
+        monkeypatch.setattr(webapp, "_follow", fake_follow)
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/manga/follow-top", token, {"title": "Solo Leveling"})
+        assert status == 200 and data["title"] == "Solo Leveling" and data["id"] == 7, data
+        assert captured["ref"] == "m-1" and captured["start"] is None
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/manga/follow-top", token, {"title": "Nope Title"})
+        assert status == 404, data
+
+    run(tmp_path, body)
+
+
+def test_webapp_pass24_shell_and_bundle():
+    """Manga discovery containers in the shell; manga detail/track code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ('id="mangaHome"', 'id="mangaDetail"', 'id="mangaWatchlist"', 'id="mangaWatchlistH"'):
+        assert needle in PAGE, needle
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("manga/follow-top", "mh-manga-watchlist", "openMangaItem", "Trending manga"):
+        assert needle in bundle, needle

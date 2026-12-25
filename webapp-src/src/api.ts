@@ -173,6 +173,17 @@ export interface AnimeHomeData {
   season_label?: string;
 }
 
+export interface MangaDiscoverItem extends AnimeDiscoverItem {
+  chapters: number;
+}
+
+export interface MangaHomeData {
+  ok?: boolean;
+  trending: MangaDiscoverItem[];
+  popular: MangaDiscoverItem[];
+  new: MangaDiscoverItem[];
+}
+
 export interface AnimeSub {
   id: string;
   sid: string;

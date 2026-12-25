@@ -274,7 +274,7 @@ _DISCOVER_TTL = 900
 _discover_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 _MEDIA_FIELDS = ("id title { english romaji native } coverImage { large medium } "
-                 "bannerImage description averageScore episodes format season seasonYear "
+                 "bannerImage description averageScore episodes chapters format season seasonYear "
                  "genres popularity startDate { year month day }")
 _TRENDING_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
                "{ media(type: ANIME, sort: TRENDING_DESC) { " + _MEDIA_FIELDS + " } } }")
@@ -290,6 +290,13 @@ _NEW_Q = ("query ($season: MediaSeason, $year: Int, $page: Int, $perPage: Int) "
           "{ Page(page: $page, perPage: $perPage) "
           "{ media(type: ANIME, season: $season, seasonYear: $year, sort: START_DATE_DESC) "
           "{ " + _MEDIA_FIELDS + " } } }")
+_MANGA_TRENDING_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
+                     "{ media(type: MANGA, sort: TRENDING_DESC) { " + _MEDIA_FIELDS + " } } }")
+_MANGA_POPULAR_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
+                    "{ media(type: MANGA, sort: POPULARITY_DESC) { " + _MEDIA_FIELDS + " } } }")
+_MANGA_NEW_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
+                "{ media(type: MANGA, sort: START_DATE_DESC) { " + _MEDIA_FIELDS + " } } }")
+_manga_discover_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 
 def _anilist_season(day: datetime.date | None = None) -> tuple[str, int]:
@@ -326,6 +333,7 @@ def _media_item(media: dict) -> dict:
         "banner": media.get("bannerImage") or "",
         "score": media.get("averageScore") or 0,
         "episodes": media.get("episodes") or 0,
+        "chapters": media.get("chapters") or 0,
         "format": media.get("format") or "",
         "season": media.get("season") or "",
         "year": start.get("year") or media.get("seasonYear") or 0,
@@ -373,6 +381,35 @@ async def discover() -> dict:
         return cache["data"]
     data = await asyncio.to_thread(_discover_blocking)
     if data["trending"] or data["season"] or data["new"] or data["airing"]:  # don't cache a total failure
+        cache["at"] = time.monotonic()
+        cache["data"] = data
+    return data
+
+
+def _manga_discover_blocking() -> dict:
+    trending = _anilist_fetch(_MANGA_TRENDING_Q, {"page": 1, "perPage": 14}) or {}
+    popular = _anilist_fetch(_MANGA_POPULAR_Q, {"page": 1, "perPage": 14}) or {}
+    fresh = _anilist_fetch(_MANGA_NEW_Q, {"page": 1, "perPage": 14}) or {}
+
+    def media_list(payload: dict) -> list[dict]:
+        rows = []
+        for raw in (payload.get("Page") or {}).get("media") or []:
+            item = _media_item(raw)
+            if item["title"]:
+                rows.append(item)
+        return rows
+
+    return {"trending": media_list(trending), "popular": media_list(popular),
+            "new": media_list(fresh)}
+
+
+async def discover_manga() -> dict:
+    """AniList manga rails (trending / popular / new), cached 15 min."""
+    cache = _manga_discover_cache
+    if cache["data"] is not None and time.monotonic() - cache["at"] < _DISCOVER_TTL:
+        return cache["data"]
+    data = await asyncio.to_thread(_manga_discover_blocking)
+    if data["trending"] or data["popular"] or data["new"]:  # don't cache a total failure
         cache["at"] = time.monotonic()
         cache["data"] = data
     return data
