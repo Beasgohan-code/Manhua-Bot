@@ -406,6 +406,7 @@ section.on{animation:viewIn .32s ease both}
   <h2>In the queue now</h2>
   <div class="list" id="homeQueue"></div>
   <div id="animeHome"></div>
+  <div id="becauseHome"></div>
 </section>
 
 <section id="view-search">

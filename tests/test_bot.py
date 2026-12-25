@@ -8162,3 +8162,29 @@ def test_webapp_pass27_shell_and_bundle():
         encoding="utf-8")
     for needle in ("recommendations", "More like this", "airingToday", "unifiedWatchlist"):
         assert needle in bundle, needle
+
+
+def test_fast_soup_parser_patch():
+    """Scrapers asking for html.parser (or nothing) get the lxml-backed soup."""
+    import importlib.util
+
+    import bs4
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup("<div class='x'><a href='/y'>T</a></div>", "html.parser")
+    assert soup.a["href"] == "/y" and len(soup.select("div.x a")) == 1
+    frag = BeautifulSoup("<tr><td>1</td><td>2</td></tr>", "html.parser")
+    assert len(frag.find_all("td")) == 2  # fragments survive the parser swap
+    if importlib.util.find_spec("lxml") is not None:
+        assert bs4.BeautifulSoup.__name__ == "_FastSoup"
+
+
+def test_webapp_pass28_shell_and_bundle():
+    """Because-you-saved rail container in the shell; reco/random code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    assert 'id="becauseHome"' in PAGE
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("becauseHome", "openRandomDiscover", "Surprise me", "Because you saved"):
+        assert needle in bundle, needle

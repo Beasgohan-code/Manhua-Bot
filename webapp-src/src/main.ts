@@ -240,6 +240,7 @@ function enterApp(me: Me): void {
   void loadMangaHome();
   renderMangaWatchlist();
   renderUnifiedWatchlist();
+  void loadBecauseRail();
   void loadAnimeSubs();
   void logLoop();
   void queueLoop();
@@ -1354,7 +1355,10 @@ function renderAnimeHome(): void {
   const host = document.getElementById('animeHome');
   if (host) {
     const seasonTitle = ANIME_HOME.season_label ? `🌸 ${ANIME_HOME.season_label}` : '🌸 This season';
-    host.innerHTML = airingHTML(ANIME_HOME.airing)
+    const hasPool = ANIME_HOME.trending.length || ANIME_HOME.season.length || (ANIME_HOME.new || []).length;
+    host.innerHTML = (hasPool
+      ? `<div class="row" style="margin:2px 0 10px"><button type="button" class="btn btn-glass btn-sm" onclick="openRandomDiscover('anime')">🎲 Surprise me</button></div>` : '')
+      + airingHTML(ANIME_HOME.airing)
       + railHTML('🔥 Trending now', ANIME_HOME.trending)
       + railHTML(seasonTitle, ANIME_HOME.season)
       + railHTML('🆕 New this season', ANIME_HOME.new || []);
@@ -1462,6 +1466,7 @@ function toggleWatchlist(id: number): void {
   storeSet('mh-watchlist', JSON.stringify(list));
   renderWatchlist();
   renderUnifiedWatchlist();
+  void loadBecauseRail();
   const btn = document.getElementById('wlBtn');
   if (btn) btn.textContent = inWatchlist(id) ? '✓ Saved' : '🔖 Save';
   toast(had ? 'Removed from watchlist' : '🔖 Saved to watchlist');
@@ -1506,7 +1511,10 @@ function renderMangaHome(): void {
   if (!MANGA_HOME) return;
   const host = document.getElementById('mangaHome');
   if (host) {
-    host.innerHTML = railHTML('🔥 Trending manga', MANGA_HOME.trending, 'openMangaItem', 'ch')
+    const hasPool = MANGA_HOME.trending.length || (MANGA_HOME.popular || []).length || (MANGA_HOME.new || []).length;
+    host.innerHTML = (hasPool
+      ? `<div class="row" style="margin:2px 0 10px"><button type="button" class="btn btn-glass btn-sm" onclick="openRandomDiscover('manga')">🎲 Surprise me</button></div>` : '')
+      + railHTML('🔥 Trending manga', MANGA_HOME.trending, 'openMangaItem', 'ch')
       + railHTML('⭐ Most popular', MANGA_HOME.popular || [], 'openMangaItem', 'ch')
       + railHTML('🆕 New manga', MANGA_HOME.new || [], 'openMangaItem', 'ch');
   }
@@ -1600,6 +1608,7 @@ function toggleMangaWatchlist(id: number): void {
   storeSet('mh-manga-watchlist', JSON.stringify(list));
   renderMangaWatchlist();
   renderUnifiedWatchlist();
+  void loadBecauseRail();
   const btn = document.getElementById('mwlBtn');
   if (btn) btn.textContent = inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save';
   toast(had ? 'Removed from manga watchlist' : '🔖 Saved to manga watchlist');
@@ -1693,6 +1702,43 @@ function renderUnifiedWatchlist(): void {
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${toggle}">✕</button></div>`;
   };
   host.innerHTML = [...anime.map((w) => row(w, 'anime')), ...manga.map((w) => row(w, 'manga'))].join('');
+}
+
+async function loadBecauseRail(): Promise<void> {
+  const host = document.getElementById('becauseHome');
+  if (!host) return;
+  const animeWl = watchlist();
+  const mangaWl = mangaWatchlist();
+  let id = 0;
+  let type: 'ANIME' | 'MANGA' = 'ANIME';
+  let label = '';
+  if (animeWl.length) { id = animeWl[0].id; label = animeWl[0].title; }
+  else if (mangaWl.length) { id = mangaWl[0].id; type = 'MANGA'; label = mangaWl[0].title; }
+  if (!id) { host.innerHTML = ''; return; }
+  try {
+    const d = await api<RecoData>(`/api/anilist/recommendations?id=${id}&type=${type}`);
+    if (!document.getElementById('becauseHome')) return;
+    const items = (d.items || []).filter((m) => m.id !== id);
+    items.forEach(rememberExtra);
+    host.innerHTML = items.length
+      ? railHTML(`✨ Because you saved ${label}`, items,
+          type === 'ANIME' ? 'openDiscoverItem' : 'openMangaItem', type === 'MANGA' ? 'ch' : 'ep')
+      : '';
+  } catch {
+    /* silent: the rail is a bonus, never an error */
+  }
+}
+
+function openRandomDiscover(kind: 'anime' | 'manga'): void {
+  if (kind === 'anime') {
+    if (!ANIME_HOME) return;
+    const pool = [...ANIME_HOME.trending, ...ANIME_HOME.season, ...(ANIME_HOME.new || [])];
+    if (pool.length) openDiscoverItem(pool[Math.floor(Math.random() * pool.length)].id);
+  } else {
+    if (!MANGA_HOME) return;
+    const pool = [...MANGA_HOME.trending, ...(MANGA_HOME.popular || []), ...(MANGA_HOME.new || [])];
+    if (pool.length) openMangaItem(pool[Math.floor(Math.random() * pool.length)].id);
+  }
 }
 
 async function doAnimeSearch(): Promise<void> {
@@ -2544,6 +2590,7 @@ Object.assign(window, {
   followTop,
   toggleWatchlist,
   openMangaItem,
+  openRandomDiscover,
   trackTop,
   toggleMangaWatchlist,
   searchMangaTitle,
