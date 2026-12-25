@@ -210,7 +210,7 @@ function enterApp(me: Me): void {
   el('login').classList.add('hidden');
   el('app').classList.remove('hidden');
   const role = me.role === 'owner' ? 'Owner' : me.role === 'admin' ? 'Admin' : me.premium ? 'Premium' : 'Free';
-  el('who').textContent = `${me.name || 'there'} · ${role} · ${me.mode === 'anime' ? 'Anime mode' : 'Manga mode'}`;
+  el('who').textContent = `${me.name || 'there'} · ${role}`;
   if (me.role === 'admin' || me.role === 'owner') {
     el('navAdmin').classList.remove('hidden');
     if (me.role === 'owner') el('btnRestart').classList.remove('hidden');

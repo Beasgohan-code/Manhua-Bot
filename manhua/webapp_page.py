@@ -222,13 +222,13 @@ td .err{color:var(--ink-faint);font-size:11px;margin-top:2px;word-break:break-wo
 
 /* floating glass nav */
 nav{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;
-  display:flex;gap:3px;padding:7px;border-radius:22px;max-width:calc(100vw - 20px);overflow-x:auto;scrollbar-width:none;
+  display:flex;gap:3px;padding:7px;border-radius:22px;width:min(640px,calc(100vw - 20px));
   background:linear-gradient(135deg,rgba(255,255,255,.14),rgba(255,255,255,.05));
   backdrop-filter:blur(24px) saturate(190%);-webkit-backdrop-filter:blur(24px) saturate(190%);
   border:1px solid var(--stroke);box-shadow:0 18px 50px rgba(2,2,12,.6),inset 0 1px 0 rgba(255,255,255,.18)}
 nav::-webkit-scrollbar{display:none}
-nav button{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;color:var(--ink-faint);
-  font-size:10px;font-weight:600;padding:8px 12px;border-radius:16px;transition:color .2s ease;min-width:56px;position:relative;z-index:1}
+nav button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:3px;background:none;border:0;color:var(--ink-dim);
+  font-size:10px;font-weight:600;padding:8px 2px;border-radius:16px;transition:color .2s ease;position:relative;z-index:1}
 nav button svg{width:20px;height:20px}
 nav button.on{color:#fff}
 #navPill{position:absolute;top:7px;bottom:7px;left:0;width:0;border-radius:16px;background:var(--accent);z-index:0;opacity:0;
@@ -316,7 +316,8 @@ input[type=number]{-moz-appearance:textfield;appearance:textfield}
 .logbox{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.25) transparent}
 .logbox::-webkit-scrollbar{width:6px}
 .logbox::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:99px}
-@media (max-width:430px){nav{gap:1px;padding:6px;max-width:calc(100vw - 12px)}nav button{min-width:46px;padding:7px 5px;font-size:9.5px}#navPill{top:6px;bottom:6px}}
+@media (max-width:430px){nav{gap:1px;padding:6px;width:calc(100vw - 12px)}nav button{padding:7px 1px;font-size:9px;letter-spacing:-.02em}nav button svg{width:19px;height:19px}#navPill{top:6px;bottom:6px}}
+@media (max-width:340px){nav button{font-size:8.5px}nav button svg{width:17px;height:17px}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>

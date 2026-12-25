@@ -7164,3 +7164,12 @@ def test_prepare_rgba_flattens_and_peek(tmp_path):
         rgb = done.convert("RGB")
         assert rgb.getpixel((10, 10)) == (255, 255, 255)  # transparent -> white
         assert rgb.getpixel((150, 10)) == (10, 20, 30)  # opaque kept
+
+
+def test_webapp_nav_fits_without_scroll():
+    """The bottom nav is fluid-width: all tabs fit on one row, nothing scrolls away."""
+    from manhua.webapp_page import PAGE
+
+    assert "width:min(640px,calc(100vw - 20px))" in PAGE
+    assert "nav button{flex:1 1 0;min-width:0;" in PAGE
+    assert "min-width:56px" not in PAGE

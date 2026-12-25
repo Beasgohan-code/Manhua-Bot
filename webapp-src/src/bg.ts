@@ -18,23 +18,23 @@ const FRAG = [
   '  vec2 p = uv * 2.6 + u_ptr * 0.35;',
   '  float n1 = fbm(p + vec2(t, -t * 0.7));',
   '  float n2 = fbm(p * 1.8 - vec2(t * 1.3, t * 0.5) + n1);',
-  '  vec3 deep = vec3(0.027, 0.031, 0.086);',
-  '  vec3 indigo = vec3(0.16, 0.14, 0.42);',
-  '  vec3 violet = vec3(0.42, 0.20, 0.78);',
-  '  vec3 cyan = vec3(0.10, 0.72, 0.86);',
+  '  vec3 deep = vec3(0.014, 0.016, 0.045);',
+  '  vec3 indigo = vec3(0.09, 0.08, 0.28);',
+  '  vec3 violet = vec3(0.24, 0.11, 0.50);',
+  '  vec3 cyan = vec3(0.05, 0.42, 0.52);',
   '  vec3 col = deep;',
-  '  col = mix(col, indigo, smoothstep(0.25, 0.85, n1));',
-  '  col = mix(col, violet, smoothstep(0.55, 1.05, n1 * 0.7 + n2 * 0.55));',
-  '  col = mix(col, cyan, smoothstep(0.72, 1.25, n2) * 0.75);',
+  '  col = mix(col, indigo, smoothstep(0.3, 0.9, n1) * 0.9);',
+  '  col = mix(col, violet, smoothstep(0.6, 1.1, n1 * 0.7 + n2 * 0.55) * 0.8);',
+  '  col = mix(col, cyan, smoothstep(0.8, 1.3, n2) * 0.45);',
   '  float glow = pow(max(0.0, 1.0 - length(v_uv - 0.5 - u_ptr * 0.18) * 1.6), 2.0);',
-  '  col += vec3(0.20, 0.16, 0.38) * glow;',
+  '  col += vec3(0.11, 0.08, 0.22) * glow;',
   '  float d = distance(v_uv, vec2(0.5));',
-  '  col *= 1.0 - 0.55 * smoothstep(0.45, 0.95, d);',
+  '  col *= 1.0 - 0.65 * smoothstep(0.4, 0.95, d);',
   '  gl_FragColor = vec4(col, 1.0);',
   '}',
 ].join('\n');
 
-const PARTICLES = 420;
+const PARTICLES = 150;
 
 function softSprite(canvas: HTMLCanvasElement): THREE.CanvasTexture {
   canvas.width = 64;
@@ -85,12 +85,12 @@ export function initBackground(canvas: HTMLCanvasElement): void {
   const points = new THREE.Points(
     pgeo,
     new THREE.PointsMaterial({
-      size: 0.09,
+      size: 0.055,
       map: softSprite(document.createElement('canvas')),
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      opacity: 0.7,
+      opacity: 0.45,
       color: 0xc7d2fe,
     }),
   );
