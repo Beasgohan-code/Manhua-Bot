@@ -17,7 +17,7 @@ from wzgram.types import (
 
 import config
 
-from .. import db, engine, jobs, prefs, ui, watch
+from .. import db, engine, jobs, ownerlog, prefs, ui, watch
 from ..router import BUTTONS, WAITING, Gone, ask, button, command, expect
 from ..text import cut, esc
 from . import tracks
@@ -26,6 +26,23 @@ from .search import load, siblings
 log = logging.getLogger("channels")
 ADMIN = (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
 CANCEL = "Cancel"
+
+
+def _who(user) -> str | None:
+    """A person as one details line: name, <code>id</code> and @username."""
+    if user is None:
+        return None
+    name = esc(" ".join(part for part in (getattr(user, "first_name", None),
+                                          getattr(user, "last_name", None)) if part))
+    line = f"{name} (<code>{user.id}</code>)" if name else f"<code>{user.id}</code>"
+    return line + (f" @{esc(user.username)}" if getattr(user, "username", None) else "")
+
+
+def _chat_rows(chat, kind: str) -> list:
+    return [("Title", esc(chat.title or str(chat.id))),
+            ("ID", f"<code>{chat.id}</code>"),
+            ("Username", f"@{esc(chat.username)}" if getattr(chat, "username", None) else None),
+            ("Type", kind)]
 
 
 class Refused(Exception):
@@ -56,7 +73,19 @@ async def link(bot, uid: int, ref) -> dict:
         member = None
     if member is None or member.status not in ADMIN:
         raise Refused(f"Only admins of <b>{name}</b> can add it here, and you are not one.")
+    existed = any(r["chat_id"] == chat.id for r in await db.user_channels(uid))
     await db.add_channel(uid, chat.id, chat.title or "", chat.username or "")
+    if not existed:  # first time this chat is linked: full details to the owners
+        kind = "channel" if chat.type == ChatType.CHANNEL else "group"
+        rights = "admin" if me.status in ADMIN else "member"
+        privileges = getattr(me, "privileges", None)
+        if privileges is not None:
+            rights += " · can post" if privileges.can_post_messages else " · cannot post"
+        who = await db.user(uid)
+        by = f"{esc(who.get('name') or '')} (<code>{uid}</code>)" if who.get("name") else f"<code>{uid}</code>"
+        by += f" @{esc(who['username'])}" if who.get("username") else ""
+        await ownerlog.event(bot, f"{'📢' if kind == 'channel' else '👥'} New {kind} linked",
+                             [*_chat_rows(chat, kind), ("Bot rights", rights), ("Linked by", by)])
     return {"chat_id": chat.id, "title": chat.title or "", "username": chat.username or ""}
 
 
@@ -253,7 +282,7 @@ async def begin(bot, query, mid, chat, start):
 
     async def go(target, value: float | None) -> None:
         full, chapters = await engine.details(manga)
-        track, _ = await watch.follow(uid, row["chat_id"], full, chapters, value, others)
+        track, _ = await watch.follow(uid, row["chat_id"], full, chapters, value, others, bot=bot)
         found = (await watch.check([track])).get(track["id"], 0)
         note = "✅ Done. New chapters are posted on their own." if value is None else f"✅ Done. {tracks.result(found)}"
         if others:
@@ -286,11 +315,25 @@ async def on_member(bot, update) -> None:
         return
     is_admin = new is not None and new.status in ADMIN
     was_admin = old is not None and old.status in ADMIN
+    inside = (ChatMemberStatus.MEMBER, *ADMIN, ChatMemberStatus.RESTRICTED)
+    joined = new is not None and new.status in inside and (old is None or old.status not in inside)
+    left = old is not None and old.status in inside and (new is None or new.status not in inside)
     try:
         if user.id == bot.me.id:
+            if joined or left:
+                kind = "channel" if chat.type == ChatType.CHANNEL else "group"
+                status = new if joined else old
+                await ownerlog.event(
+                    bot, f"{'🚪 Bot removed from' if left else '📢 Bot added to'} {kind}",
+                    [*_chat_rows(chat, kind),
+                     ("Bot status", str(getattr(status, "status", status)).split(".")[-1].lower()),
+                     (("Removed by" if left else "Added by"), _who(update.from_user))])
             if is_admin and not was_admin and chat.type == ChatType.CHANNEL and update.from_user:
                 await _welcome(bot, update.from_user.id, chat)
             elif not is_admin and chat.type == ChatType.CHANNEL and was_admin:
+                await ownerlog.event(bot, "⚠️ Bot lost admin rights",
+                                     [*_chat_rows(chat, "channel"),
+                                      ("Removed by", _who(update.from_user))])
                 await _thrown_out(bot, chat)
         elif was_admin and not is_admin:
             await _lost_rights(bot, user.id, chat)

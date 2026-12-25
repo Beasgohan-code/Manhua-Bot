@@ -15,7 +15,7 @@ from wzgram.types import CallbackQuery, Message
 
 import config
 
-from . import db, prefs, ui
+from . import db, ownerlog, prefs, ui
 from .engine import SourceError
 from .text import esc
 
@@ -163,7 +163,7 @@ async def on_message(bot, message: Message) -> None:
         if message.text and await gate(bot, message, Entry(PLAIN["text"])):
             await PLAIN["text"](bot, message, message.text.strip())
     except Exception as exc:
-        await _trouble(bot, uid, exc)
+        await _trouble(bot, uid, exc, where=f"/{name}" if name else "message")
 
 
 def _name(user) -> str:
@@ -171,14 +171,20 @@ def _name(user) -> str:
 
 
 async def _newcomer(bot, user) -> None:
-    if not config.LOG_CHAT:
-        return
+    """A brand-new user: tell the log chat (if set) and DM the owners, full details."""
+    rows = [("Name", esc(_name(user))), ("ID", f"<code>{user.id}</code>"),
+            ("Username", f"@{esc(user.username)}" if user.username else None)]
     try:
-        await ui.send(bot, config.LOG_CHAT, ui.head("👤 New user") + ui.kv([
-            ("Name", esc(_name(user))), ("ID", f"<code>{user.id}</code>"),
-            ("Username", f"@{esc(user.username)}" if user.username else None)]))
-    except RPCError as exc:
-        log.info("log chat: %s", exc)
+        counts = await db.stats()
+        rows.append(("👥 Users total", str(counts.get("users", 0))))
+    except Exception:
+        pass
+    if config.LOG_CHAT:
+        try:
+            await ui.send(bot, config.LOG_CHAT, ui.head("👤 New user") + ui.kv(rows))
+        except RPCError as exc:
+            log.info("log chat: %s", exc)
+    await ownerlog.event(bot, "👤 New user", rows)
 
 
 # ------------------------------------------------------------------ buttons
@@ -197,13 +203,14 @@ async def on_button(bot, query: CallbackQuery) -> None:
             await ui.toast(query)  # stop the spinner now; handlers can take seconds
             await entry.call(bot, query, *args)
     except Exception as exc:
-        await _trouble(bot, uid, exc, query)
+        await _trouble(bot, uid, exc, query, where=f"button {name}")
     finally:
         if not getattr(query, "answered", False):
             await ui.toast(query)
 
 
-async def _trouble(bot, uid: int, exc: Exception, query: CallbackQuery | None = None) -> None:
+async def _trouble(bot, uid: int, exc: Exception, query: CallbackQuery | None = None,
+                   where: str = "") -> None:
     """Nobody is left without an answer when something breaks."""
     if isinstance(exc, (UserIsBlocked, MessageNotModified)):
         return
@@ -213,6 +220,7 @@ async def _trouble(bot, uid: int, exc: Exception, query: CallbackQuery | None = 
         text = str(exc)
     else:
         log.error("a handler failed", exc_info=exc)
+        await ownerlog.error(bot, exc, where=where or "handler")
         text = "Something went wrong. Please try again."
     if query is not None:
         return await ui.toast(query, text, True)

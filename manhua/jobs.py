@@ -389,6 +389,13 @@ async def _why(task: Task, exc: BaseException) -> str:
         return "Telegram asked for a pause"
     if isinstance(exc, OSError) and getattr(exc, "errno", 0) == 28:
         return "the server's disk is full"
+    try:
+        from . import ownerlog
+
+        await ownerlog.error(bot, exc, where=f"job #{task.id}: {task.manga.title} {task.label} "
+                                              f"(chat {task.chat}, user {task.uid})")
+    except Exception:
+        log.debug("owner error report for job %s failed", task.id, exc_info=True)
     log.error("job %s (%s, %s) failed", task.id, task.manga.title, task.label, exc_info=exc)
     return "Telegram refused the file" if isinstance(exc, RPCError) else f"unexpected error ({type(exc).__name__})"
 

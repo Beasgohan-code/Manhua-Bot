@@ -8,7 +8,7 @@ import secrets
 import time
 
 import config
-from . import anime, db, ui
+from . import anime, db, ownerlog, ui
 from .text import esc
 
 log = logging.getLogger("anime_watch")
@@ -48,7 +48,7 @@ def _last_of(row: dict) -> float:
 
 
 async def follow(uid: int, chat: int, sid: str, title: str, quality: str = "720",
-                 keep_last: bool = False) -> dict:
+                 keep_last: bool = False, bot=None) -> dict:
     """Follow an anime for a chat; starts from the latest episode available now.
 
     With no numeric episodes to baseline from, last stays at -1: the first
@@ -70,9 +70,21 @@ async def follow(uid: int, chat: int, sid: str, title: str, quality: str = "720"
         "title": (info or {}).get("title") or title, "quality": quality or "720",
         "last": baseline, "created": db.now(), "checked": 0, "error": "",
     }
+    existed = any(r.get("uid") == int(uid) and r.get("chat") == int(chat) and r.get("sid") == sid
+                  for r in await tracks())
     rows = [r for r in await tracks() if not (r["uid"] == row["uid"] and r["chat"] == row["chat"] and r["sid"] == sid)]
     rows.append(row)
     await save(rows)
+    if not existed and bot is not None:
+        who = await db.user(uid)
+        by = f"{esc(who.get('name') or '')} (<code>{uid}</code>)" if who.get("name") else f"<code>{uid}</code>"
+        by += f" @{esc(who['username'])}" if who.get("username") else ""
+        await ownerlog.event(bot, "🎬 New anime follow", [
+            ("Anime", esc(row["title"])),
+            ("ID", f"<code>{sid}</code>"),
+            ("Quality", esc(quality or "720")),
+            ("Posts to", "their DM" if chat == uid else f"<code>{chat}</code>"),
+            ("Followed by", by)])
     return row
 
 

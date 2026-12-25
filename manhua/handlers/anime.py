@@ -1521,7 +1521,7 @@ async def auto_upload_follow(bot, query, key, quality="720"):
         raise Gone("This anime result is too old. Search again.")
     uid = query.from_user.id
     already = any(r.get("sid") == data["id"] for r in await anime_watch.user_tracks(uid))
-    row = await anime_watch.follow(uid, uid, data["id"], data["title"], quality, keep_last=already)
+    row = await anime_watch.follow(uid, uid, data["id"], data["title"], quality, keep_last=already, bot=bot)
     label = QUALITY_LABELS.get(quality, quality)
     await ui.toast(query, f"Auto upload on ({label})", True)
     await ui.send(bot, uid, ui.head("🔔 Auto upload on") + ui.kv([

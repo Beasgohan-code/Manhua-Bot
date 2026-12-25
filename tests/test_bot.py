@@ -7448,3 +7448,155 @@ def test_sysinfo_render_shows_tool_ram():
     assert "Download tools (children)" in rows
     assert "RAM total (bot + tools)" in rows
     assert "of 512 MB limit" in rows["RAM (RSS)"]
+
+
+def test_ownerlog_error_full_details_and_throttle(tmp_path, monkeypatch):
+    """Errors DM the owners with type/message/traceback; duplicates throttle."""
+    import config
+
+    from manhua import ownerlog
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "OWNER_EVENTS", True)
+
+        def owner_texts():
+            return [t for c, t, *_ in bot.sent if c == 4242]
+
+        try:
+            raise ValueError("boom-unique-xyz")
+        except ValueError as exc:
+            await ownerlog.error(bot, exc, where="unit test")
+            await ownerlog.error(bot, exc, where="unit test")  # throttled duplicate
+        assert len(owner_texts()) == 1
+        assert "ValueError" in owner_texts()[0] and "boom-unique-xyz" in owner_texts()[0]
+        assert "unit test" in owner_texts()[0] and "Traceback" in owner_texts()[0]
+        monkeypatch.setattr(config, "OWNER_EVENTS", False)
+        try:
+            raise RuntimeError("quiet-unique")
+        except RuntimeError as exc:
+            await ownerlog.error(bot, exc, where="x")
+        assert len(owner_texts()) == 1  # feed switched off: nothing sent
+        monkeypatch.setattr(config, "OWNER_EVENTS", True)
+        from manhua.engine import SourceError
+
+        await router._trouble(bot, UID, SourceError("site is down"))
+        assert len(owner_texts()) == 1  # expected site errors stay owner-silent
+        try:
+            raise KeyError("trouble-unique")
+        except KeyError as exc:
+            await router._trouble(bot, UID, exc, where="/start")
+        assert any("KeyError" in t and "/start" in t for t in owner_texts())
+
+    run(tmp_path, body)
+
+
+def test_new_user_notifies_owner_dm(tmp_path, monkeypatch):
+    """First sight of a user DMs the owners even without a log chat set."""
+    import config
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "LOG_CHAT", None)
+        await db.seen(777001, "New Person", "newperson")
+        await router._newcomer(bot, SN(id=777001, first_name="New", last_name="Person",
+                                       username="newperson"))
+        owner = "\n".join(t for c, t, *_ in bot.sent if c == 4242)
+        assert "New user" in owner and "777001" in owner and "@newperson" in owner
+        assert "Users total" in owner
+
+    run(tmp_path, body)
+
+
+def test_channel_link_notifies_owner_once(tmp_path, monkeypatch):
+    """Linking a channel DMs the owners full details — once, not on re-link."""
+    import config
+
+    from manhua.handlers import channels
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        await db.seen(UID, "Test", "testuser")
+        await channels.link(bot, UID, CHAT)
+        await channels.link(bot, UID, CHAT)  # re-link: no second event
+        owner = "\n".join(t for c, t, *_ in bot.sent if c == 4242)
+        assert owner.count("New channel linked") == 1
+        assert "My Channel" in owner and str(CHAT) in owner and "@mychannel" in owner
+        assert "testuser" in owner
+
+    run(tmp_path, body)
+
+
+def test_bot_added_to_group_notifies_owner(tmp_path, monkeypatch):
+    """Bot joining a group DMs the owners with chat + who-added details."""
+    import config
+
+    from wzgram.enums import ChatMemberStatus, ChatType
+
+    from manhua.handlers import channels
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        chat = SN(id=-100777, title="Cool Group", username="coolgroup", type=ChatType.SUPERGROUP)
+        me = SN(id=bot.me.id, first_name="Manhua", last_name=None, username="manhuabot")
+        update = SN(chat=chat,
+                    from_user=SN(id=555, first_name="Adder", last_name=None, username="adder"),
+                    new_chat_member=SN(user=me, status=ChatMemberStatus.MEMBER),
+                    old_chat_member=None)
+        await channels.on_member(bot, update)
+        owner = "\n".join(t for c, t, *_ in bot.sent if c == 4242)
+        assert "Bot added to group" in owner and "Cool Group" in owner
+        assert "-100777" in owner and "@adder" in owner
+
+    run(tmp_path, body)
+
+
+def test_watch_follow_notifies_owner(tmp_path, monkeypatch):
+    """A new manga follow DMs the owners; following again stays silent."""
+    import config
+
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        await db.seen(UID, "Test", "testuser")
+        _row, created = await watch.follow(UID, UID, manga, chapters, None, [], bot=bot)
+        assert created
+        _row, created = await watch.follow(UID, UID, manga, chapters, None, [], bot=bot)
+        assert not created
+        owner = "\n".join(t for c, t, *_ in bot.sent if c == 4242)
+        assert owner.count("New manga follow") == 1
+        assert "Solo Leveling" in owner and "testuser" in owner
+
+    run(tmp_path, body)
+
+
+def test_webapp_new_user_and_api_error_notify_owner(tmp_path, monkeypatch):
+    """Webapp signup and API 500s both land in the owner DM with details."""
+    import config
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "OWNER_EVENTS", True)
+        token = await _web_auth(bot, monkeypatch)  # first sight: newcomer event fires
+        owner = [t for c, t, *_ in bot.sent if c == 4242]
+        assert any("New user (webapp)" in t for t in owner)
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("api-boom-unique")
+
+        monkeypatch.setattr(webapp, "_api", boom)
+        status, _ctype, _payload = webapp.handle(
+            "GET", "/api/me", {"authorization": f"Bearer {token}"}, b"")
+        assert status == 500
+        await asyncio.sleep(0.5)  # the spawned owner report runs on this loop
+        owner = [t for c, t, *_ in bot.sent if c == 4242]
+        assert any("api-boom-unique" in t and "/api/me" in t for t in owner)
+
+    run(tmp_path, body)

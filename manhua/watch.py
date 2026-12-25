@@ -14,7 +14,7 @@ from wzgram.errors import RPCError
 
 import config
 
-from . import db, engine, jobs, memguard, prefs, ui
+from . import db, engine, jobs, memguard, ownerlog, prefs, ui
 from .engine import Chapter, Manga, SourceError
 from .text import cut, esc
 
@@ -38,7 +38,7 @@ def baseline(chapters: list[Chapter], start: float | None) -> tuple[float | None
 
 
 async def follow(uid: int, chat: int, manga: Manga, chapters: list[Chapter], start: float | None = None,
-                 backups: list[Manga] | None = None) -> tuple[dict, bool]:
+                 backups: list[Manga] | None = None, bot=None) -> tuple[dict, bool]:
     """Follow a manga for a chat. Returns the row and whether it is new."""
     floor, known = baseline(chapters, start)
     row, created = await db.add_track(
@@ -47,6 +47,17 @@ async def follow(uid: int, chat: int, manga: Manga, chapters: list[Chapter], sta
         paused=False, fails=0, error="", last_url="", checked=0)
     if created and known:
         await db.mark_sent(row["id"], known)
+    if created and bot is not None:
+        who = await db.user(uid)
+        by = f"{esc(who.get('name') or '')} (<code>{uid}</code>)" if who.get("name") else f"<code>{uid}</code>"
+        by += f" @{esc(who['username'])}" if who.get("username") else ""
+        await ownerlog.event(bot, "🔔 New manga follow", [
+            ("Manga", esc(manga.title)),
+            ("Site", esc(engine.site_name(manga.site))),
+            ("Source", esc(manga.url)),
+            ("Chapters listed", str(len(chapters))),
+            ("Posts to", "their DM" if chat == uid else f"<code>{chat}</code>"),
+            ("Followed by", by)])
     return row, created
 
 

@@ -487,7 +487,7 @@ async def follow(bot, query, mid):
     manga = await load(mid)
     manga, chapters = await engine.details(manga)
     others = await siblings(uid, manga)
-    await watch.follow(uid, uid, manga, chapters, None, others[:4])
+    await watch.follow(uid, uid, manga, chapters, None, others[:4], bot=bot)
     await ui.toast(query, "New chapters will be sent to you here.", True)
     await _manga_page(bot, query, manga, chapters, others)
 

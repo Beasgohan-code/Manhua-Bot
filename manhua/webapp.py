@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import config
 
-from . import anime, anime_sites, anime_watch, db, engine, jobs, memguard, mode, prefs, sysinfo, ui, watch
+from . import anime, anime_sites, anime_watch, db, engine, jobs, memguard, mode, ownerlog, prefs, sysinfo, ui, watch
 from .engine import Manga
 from .text import cut, esc, parse_picks
 from .webapp_page import PAGE
@@ -70,6 +70,16 @@ def _spawn(coro):
 
     fut.add_done_callback(_done)
     return fut
+
+
+def _owner_error(exc: BaseException, where: str) -> None:
+    """Tell the owners about a webapp failure (full details), never raising."""
+    if _bot is None or _loop is None:
+        return
+    try:
+        _spawn(ownerlog.error(_bot, exc, where=where))
+    except Exception:
+        pass
 
 
 # ------------------------------------------------------------------ live logs
@@ -205,7 +215,12 @@ async def _me(uid: int) -> dict:
 
 async def _auth_from_init(user: dict) -> dict | None:
     uid = user["id"]
-    await db.seen(uid, user.get("first_name") or str(uid), user.get("username") or "")
+    if await db.seen(uid, user.get("first_name") or str(uid), user.get("username") or "") and _bot is not None:
+        name = " ".join(p for p in (user.get("first_name") or "", user.get("last_name") or "") if p)
+        await ownerlog.event(_bot, "👤 New user (webapp)", [
+            ("Name", esc(name) if name else None), ("ID", f"<code>{uid}</code>"),
+            ("Username", f"@{esc(user['username'])}" if user.get("username") else None),
+            ("Via", "Telegram Webapp")])
     me = await _me(uid)
     if me["banned"]:
         return None
@@ -520,7 +535,7 @@ async def _follow(uid: int, ref: str, chat_id, start):
     known = await db.find_track(uid, chat, manga.site, manga.url)
     if known:
         return 200, {"id": known["id"], "exists": True, "queued": 0}
-    row, _created = await watch.follow(uid, chat, manga, chapters, start, await _siblings(uid, manga))
+    row, _created = await watch.follow(uid, chat, manga, chapters, start, await _siblings(uid, manga), bot=_bot)
     queued = 0
     if start is not None:  # "from the first / a number" also downloads what is due now, like the bot
         found = await watch.check([row])
@@ -1131,7 +1146,7 @@ async def _anime_sub(uid: int, data: dict):
     quality = str(data.get("quality") or "720")
     if quality not in ("480", "720", "1080", "best"):
         quality = "720"
-    row = await anime_watch.follow(uid, uid, sid, str(data.get("title") or ""), quality)
+    row = await anime_watch.follow(uid, uid, sid, str(data.get("title") or ""), quality, bot=_bot)
     return 200, {"ok": True, "id": row.get("id")}
 
 
@@ -1203,7 +1218,9 @@ def handle(method: str, raw_path: str, headers: dict, body: bytes):
         if "not bound" in str(exc):
             return _json(503, {"error": "the bot is still starting — try again in a few seconds"})
         log.exception("webapp request failed")
+        _owner_error(exc, f"webapp {method} {raw_path}")
         return _json(500, {"error": "internal error"})
-    except Exception:
+    except Exception as exc:
         log.exception("webapp request failed")
+        _owner_error(exc, f"webapp {method} {raw_path}")
         return _json(500, {"error": "internal error"})

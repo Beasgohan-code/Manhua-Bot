@@ -1,9 +1,14 @@
-"""Health logs for the owners: a report when the bot starts, a note when it
-goes offline, and the same report every HEALTH_HOURS while it runs.
+"""Owner DM logs: health reports, the event feed, and full-detail errors.
 
-Everything goes only to the owner IDs (OWNER_ID), never to channels or users,
-and can be switched off with HEALTH_LOGS=false. The very same page is what
-the /health command shows.
+Health: a report when the bot starts, a note when it goes offline, and the
+same report every HEALTH_HOURS while it runs (HEALTH_LOGS=false switches
+those off). Events: new user, new channel/group linked, bot added to or
+removed from a chat, new manga/anime follow, and unexpected errors with a
+traceback (OWNER_EVENTS=false switches the feed off; identical errors are
+throttled to one DM per 10 minutes).
+
+Everything goes only to the owner IDs (OWNER_ID), never to channels or users.
+The health page is what the /health command shows.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ import asyncio
 import logging
 import platform
 import time
+import traceback
 
 import config
 
@@ -23,11 +29,13 @@ STARTED = time.monotonic()
 
 
 def _memory() -> str:
-    rss = memguard.rss_mb()
+    used = memguard.used_mb()
     limit = config.MEMORY_LIMIT or 512
-    if rss <= 0:
+    if used <= 0:
         return "—"
-    return f"{rss:.0f} MB of {limit} MB ({rss * 100 // limit}%)"
+    child = memguard.child_rss_mb()
+    tools = f" · tools {child:.0f} MB" if child >= 1 else ""
+    return f"{used:.0f} MB of {limit} MB ({used * 100 // limit}%){tools}"
 
 
 async def report(bot, title: str) -> str:
@@ -72,8 +80,10 @@ async def report(bot, title: str) -> str:
     return ui.head(title) + ui.kv(rows)
 
 
-async def _send_all(bot, text: str) -> None:
-    if not config.HEALTH_LOGS:
+async def _send_all(bot, text: str, enabled: bool | None = None) -> None:
+    if enabled is None:
+        enabled = config.HEALTH_LOGS
+    if not enabled:
         return
     for uid in config.OWNERS:
         try:
@@ -85,6 +95,56 @@ async def _send_all(bot, text: str) -> None:
 async def notify(bot, text: str) -> None:
     """One-off alert to every owner (stalls and other warnings)."""
     await _send_all(bot, text)
+
+
+async def event(bot, title: str, rows) -> None:
+    """One owner-DM event with full details (new user/channel/group/follow...).
+
+    Sent only to OWNER_IDs and only while OWNER_EVENTS is on. Never raises:
+    an event must never break the thing it reports on.
+    """
+    if bot is None or not getattr(config, "OWNER_EVENTS", True):
+        return
+    try:
+        await _send_all(bot, ui.head(title) + ui.kv(rows), enabled=True)
+    except Exception:
+        log.exception("owner event %r failed", title)
+
+
+_errors: dict[str, float] = {}
+
+
+async def error(bot, exc: BaseException, where: str = "") -> None:
+    """Full-details error DM to the owners: type, message and traceback.
+
+    Identical errors are throttled to one DM per 10 minutes so a repeating
+    failure cannot flood the owner. Never raises.
+    """
+    if bot is None or not getattr(config, "OWNER_EVENTS", True):
+        return
+    try:
+        from .text import esc
+
+        key = f"{type(exc).__name__}: {exc}"[:160]
+        now = time.monotonic()
+        if now - _errors.get(key, -1e18) < 600:
+            return
+        _errors[key] = now
+        if len(_errors) > 100:
+            _errors.clear()
+            _errors[key] = now
+        try:
+            tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        except Exception:
+            tb = ""
+        rows = [("Where", esc(where) if where else None),
+                ("Error", f"<code>{esc(type(exc).__name__)}</code>: {esc(str(exc)[:300])}")]
+        text = ui.head("🚨 Bot error") + ui.kv(rows)
+        if tb:
+            text += ui.note(f"<code>{esc(tb[-2200:])}</code>")
+        await _send_all(bot, text, enabled=True)
+    except Exception:
+        log.exception("owner error report failed")
 
 
 async def startup(bot, restored: int = 0) -> None:

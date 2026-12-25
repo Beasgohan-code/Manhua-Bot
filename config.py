@@ -144,6 +144,8 @@ ADMIN_MODE_TXT = _text("ADMIN_MODE_TXT", default=(
     "Please try again later.</blockquote>"))
 # Health logs to the owners: a report on start, a note when going offline, then every HEALTH_HOURS.
 HEALTH_LOGS = _flag("HEALTH_LOGS", default=True)
+# Owner DM event feed: new user / channel / group / follow / errors with full details.
+OWNER_EVENTS = _flag("OWNER_EVENTS", default=True)
 HEALTH_HOURS = max(1, _int("HEALTH_HOURS", default=6))
 
 # Link shortener: address with {} where the link goes, e.g. https://site.com/api?api=KEY&url={}
