@@ -72,6 +72,8 @@ export interface QueueTask {
   track: number;
   idle: number;
   stuck: boolean;
+  elapsed: number;
+  pos: number;
 }
 
 export interface QueueData {

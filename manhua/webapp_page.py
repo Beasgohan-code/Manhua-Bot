@@ -337,6 +337,13 @@ input[type=number]{-moz-appearance:textfield;appearance:textfield}
 .logbox::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:99px}
 @media (max-width:430px){nav{gap:1px;padding:6px;width:calc(100vw - 12px)}nav button{padding:7px 1px;font-size:9px;letter-spacing:-.02em}nav button svg{width:19px;height:19px}#navPill{top:6px;bottom:6px}}
 @media (max-width:340px){nav button{font-size:8.5px}nav button svg{width:17px;height:17px}}
+.sheet{position:relative}
+.sheet-head{padding-right:42px}
+.sheet-x{position:absolute;top:10px;right:10px;z-index:3;width:36px;height:36px;border-radius:12px;border:1px solid var(--stroke);background:rgba(10,10,24,.55);color:var(--ink);font-size:18px;line-height:1;display:grid;place-items:center;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);transition:transform .12s ease}
+.sheet-x:active{transform:scale(.9)}
+section.on{animation:viewIn .32s ease both}
+@keyframes viewIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+[data-motion="reduced"] *,[data-motion="reduced"] *::before,[data-motion="reduced"] *::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -501,6 +508,7 @@ input[type=number]{-moz-appearance:textfield;appearance:textfield}
       <button type="button" class="rchip" data-density-btn="cozy" onclick="setDensity('cozy',event)">☁️ Cozy</button>
       <button type="button" class="rchip" data-density-btn="compact" onclick="setDensity('compact',event)">📦 Compact</button>
     </div></div>
+    <div class="set-row"><span class="lbl">Calm animations</span><label class="switch"><input type="checkbox" id="s-calm" onchange="setCalm(this.checked)"><span class="track"></span></label></div>
     <div class="set-row"><span class="lbl">Dump channel</span>
       <select id="s-dump" class="glass-input"></select></div>
     <div class="set-row"><span class="lbl">Update channel</span>

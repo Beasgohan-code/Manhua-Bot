@@ -585,11 +585,14 @@ async def _unlink_channel(uid: int, chat_id):
 # ------------------------------------------------------------------ queue + settings
 def _queue(uid: int) -> dict:
     now = time.monotonic()
-    tasks = [{"id": t.id, "label": t.label, "manga": t.manga.title,
-              "step": jobs.STEPS.get(t.step, t.step), "running": t.id in jobs.running,
-              "done": t.done, "total": t.total, "track": t.track,
-              "idle": int(now - t.touched) if t.touched else 0, "stuck": bool(t.stalled)}
-             for t in jobs.of_user(uid)]
+    tasks = []
+    for pos, t in enumerate(jobs.of_user(uid), 1):
+        running = t.id in jobs.running
+        tasks.append({"id": t.id, "label": t.label, "manga": t.manga.title,
+                      "step": jobs.STEPS.get(t.step, t.step), "running": running,
+                      "done": t.done, "total": t.total, "track": t.track,
+                      "idle": int(now - t.touched) if t.touched else 0, "stuck": bool(t.stalled),
+                      "elapsed": int(now - t.started) if running and t.started else 0, "pos": pos})
     return {"tasks": tasks, "auto": sum(1 for t in jobs.waiting if t.uid == uid and t.track)}
 
 

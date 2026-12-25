@@ -200,6 +200,14 @@ declare global {
 }
 
 /* ------------------------------------------------------------------ auth */
+let lastErrToast = 0;
+window.addEventListener('unhandledrejection', () => {
+  const now = Date.now();
+  if (now - lastErrToast < 10000) return;
+  lastErrToast = now;
+  toast('⚠️ Something hiccuped — please try again');
+});
+
 function showLogin(msg?: string): void {
   el('app').classList.add('hidden');
   el('login').classList.remove('hidden');
@@ -327,7 +335,7 @@ function posterHTML(m: SearchItem, onclick: string, q = ''): string {
     ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
-  return `<div class="poster-card" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
+  return `<div class="poster-card" tabindex="0" role="button" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
     `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}</div></div></div>`;
 }
 
@@ -507,6 +515,11 @@ async function doSearch(): Promise<void> {
   }
 }
 
+function closeDetail(kind: 'm' | 'a', ev?: MouseEvent): void {
+  el(kind === 'm' ? 'detail' : 'animeDetail').innerHTML = '';
+  fx.pop(burstTarget(ev));
+}
+
 let chapReversed = false;
 
 function chapRowsHTML(m: MangaDetail): string {
@@ -554,7 +567,7 @@ async function openManga(ref: string): Promise<void> {
       ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
       : `<div class="poster-fallback" style="border-radius:14px;aspect-ratio:3/4">${esc((m.title || '?').charAt(0))}</div>`;
     el('detail').innerHTML =
-      `<div class="glass sheet"><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
+      `<div class="glass sheet"><button type="button" class="sheet-x" aria-label="Close details" onclick="closeDetail('m',event)">×</button><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
       `<div style="min-width:0"><div class="sheet-title">${esc(m.title)}</div>` +
       `<div class="hint">${esc(m.site)} · ${m.total_chapters} chapters</div>` +
       `<div class="pills">${facts}</div>` +
@@ -878,7 +891,7 @@ function renderHomeQueue(): void {
           const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
           return (
             `<div class="row-card" onclick="showView('queue')" style="cursor:pointer"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
             (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
             `</div>`
           );
@@ -1081,7 +1094,7 @@ function renderQueue(): void {
           const pct = t.total ? Math.min(100, Math.round((100 * (t.done || 0)) / t.total)) : 0;
           return (
             `<div class="row-card"><div class="t">${esc(t.label)} <span class="hint">· ${esc(t.manga)}</span></div>` +
-            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
+            `<div class="m">${t.running ? '▶ ' : ''}${esc(t.step)}${t.total ? ` · ${t.done}/${t.total}` : ''}${t.running ? (t.elapsed ? ` · ${fmtIdle(t.elapsed)}` : '') : ` · #${t.pos} in line`}${t.stuck ? ` · <span class="warn">⚠️ no progress ${fmtIdle(t.idle)}</span>` : ''}</div>` +
             (t.total ? `<div class="progress"><i style="width:${pct}%"></i></div>` : '') +
             `<div class="acts"><button class="btn btn-danger btn-sm" type="button" onclick="stopTask(${t.id})">⏹ Stop</button></div></div>`
           );
@@ -1375,7 +1388,7 @@ async function openSeries(sid: string): Promise<void> {
       })
       .join('');
     el('animeDetail').innerHTML =
-      `<div class="glass sheet"><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
+      `<div class="glass sheet"><button type="button" class="sheet-x" aria-label="Close details" onclick="closeDetail('a',event)">×</button><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
       `<div style="min-width:0"><div class="sheet-title">${esc(s.title)}</div>` +
       `<div class="hint">${s.total} episodes${s.subs ? ` · ${esc(s.subs)}` : ''}</div>` +
       (meta ? `<div class="pills">${meta}</div>` : '') +
@@ -1700,7 +1713,11 @@ function renderLogs(): void {
     )
     .join('');
   box.scrollTop = keepScroll ? st : box.scrollHeight;
-  el('logCount').textContent = LOG_ENTRIES.length ? `${LOG_ENTRIES.length} lines · #${LOG_LAST_SEEN}` : '';
+  const warns = LOG_ENTRIES.reduce((n, e) => n + (e.level === 'WARNING' ? 1 : 0), 0);
+  const errs = LOG_ENTRIES.reduce((n, e) => n + (e.level === 'ERROR' || e.level === 'CRITICAL' ? 1 : 0), 0);
+  el('logCount').textContent = LOG_ENTRIES.length
+    ? `${LOG_ENTRIES.length} lines · #${LOG_LAST_SEEN}${warns ? ` · ${warns} warn` : ''}${errs ? ` · ${errs} err` : ''}`
+    : '';
   updateLogJump();
 }
 
@@ -1850,6 +1867,19 @@ function setBgMode(mode: string, ev?: MouseEvent): void {
   fx.pop(burstTarget(ev));
 }
 
+function applyCalm(): void {
+  const on = storeGet('mh-calm') === '1';
+  if (on) document.documentElement.dataset.motion = 'reduced';
+  else delete document.documentElement.dataset.motion;
+  const box = document.getElementById('s-calm');
+  if (box instanceof HTMLInputElement) box.checked = on;
+}
+
+function setCalm(on: boolean): void {
+  storeSet('mh-calm', on ? '1' : '0');
+  applyCalm();
+}
+
 function applyDensity(mode: string): void {
   const m = mode === 'compact' ? 'compact' : 'cozy';
   if (m === 'compact') document.documentElement.dataset.density = 'compact';
@@ -1889,8 +1919,19 @@ el('logbox').addEventListener('scroll', () => {
 });
 el<HTMLInputElement>('followFilter').addEventListener('input', renderFollows);
 el<HTMLSelectElement>('followSort').addEventListener('change', renderFollows);
-el<HTMLInputElement>('q').addEventListener('input', syncClearBtns);
-el<HTMLInputElement>('aq').addEventListener('input', syncClearBtns);
+el<HTMLInputElement>('q').addEventListener('input', () => {
+  syncClearBtns();
+  storeSet('mh-q', el<HTMLInputElement>('q').value);
+});
+el<HTMLInputElement>('aq').addEventListener('input', () => {
+  syncClearBtns();
+  storeSet('mh-aqtext', el<HTMLInputElement>('aq').value);
+});
+const savedQ = storeGet('mh-q');
+if (savedQ) el<HTMLInputElement>('q').value = savedQ;
+const savedAq = storeGet('mh-aqtext');
+if (savedAq) el<HTMLInputElement>('aq').value = savedAq;
+syncClearBtns();
 el<HTMLInputElement>('siteFilter').addEventListener('input', filterSiteRows);
 el<HTMLInputElement>('resFilter').addEventListener('input', () => {
   if (lastItems.length) renderResults();
@@ -1984,6 +2025,7 @@ document.addEventListener(
 applyAccent(storeGet('mh-accent') || 'violet');
 applyBgMode(storeGet('mh-bg') || 'live');
 applyDensity(storeGet('mh-density') || 'cozy');
+applyCalm();
 
 /* Esc closes an open detail sheet */
 document.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1999,6 +2041,24 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
   if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return;
   e.preventDefault();
   (VIEW === 'anime' ? el<HTMLInputElement>('aq') : el<HTMLInputElement>('q')).focus();
+});
+
+/* Enter/Space activates poster cards and media rows (keyboard users) */
+document.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const t = e.target;
+  if (
+    t instanceof HTMLInputElement ||
+    t instanceof HTMLTextAreaElement ||
+    t instanceof HTMLSelectElement ||
+    t instanceof HTMLButtonElement
+  )
+    return;
+  const card = t instanceof HTMLElement ? t.closest<HTMLElement>('.poster-card,.media-row') : null;
+  if (card) {
+    e.preventDefault();
+    card.click();
+  }
 });
 
 /* back-to-top button */
@@ -2065,6 +2125,8 @@ Object.assign(window, {
   setBgMode,
   setDensity,
   toggleChapSort,
+  closeDetail,
+  setCalm,
 });
 
 try {

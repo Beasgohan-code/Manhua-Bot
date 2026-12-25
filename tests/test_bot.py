@@ -7241,3 +7241,36 @@ def test_webapp_themes_present():
     for needle in ('data-accent="mono"', 'data-accent="slate"', 'id="bgRow"',
                    'id="densityRow"', 'data-density-btn="compact"', "setBgMode('off'"):
         assert needle in PAGE, needle
+
+
+def test_queue_elapsed_and_pos(tmp_path, monkeypatch):
+    """Queue payload carries running elapsed time and queue position."""
+    manga, chapters = fake_site(monkeypatch)
+
+    async def body():
+        import time as _time
+
+        from manhua import jobs, webapp
+
+        waiting = jobs.Task(997, UID, UID, 0, manga, chapters, [], 0, "b1")
+        running = jobs.Task(996, UID, UID, 0, manga, chapters, [], 0, "b1")
+        running.started = running.touched = _time.monotonic() - 125
+        jobs.waiting.append(waiting)
+        jobs.running[running.id] = running
+        try:
+            rows = {t["id"]: t for t in webapp._queue(UID)["tasks"]}
+            assert rows[996]["elapsed"] >= 120 and rows[996]["pos"] == 1
+            assert rows[997]["elapsed"] == 0 and rows[997]["pos"] == 2
+        finally:
+            jobs.waiting.remove(waiting)
+            jobs.running.pop(running.id, None)
+
+    run(tmp_path, body)
+
+
+def test_webapp_pass17_shell():
+    """Close buttons, calm mode and view transitions live in the shell."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ("sheet-x", 'id="s-calm"', "viewIn", 'data-motion="reduced"'):
+        assert needle in PAGE, needle
