@@ -196,6 +196,19 @@ async def add(uid: int, chat: int, manga: Manga, groups: Sequence[Sequence[Chapt
     return batch
 
 
+async def _wait_room() -> None:
+    """While memory is tight, hold the picked job instead of starting it.
+
+    The job stays in the running set (step "wait"), so nothing is lost and
+    the queue stays honest; up to an hour of holding, then it starts anyway
+    rather than wedging the worker forever on a stuck reading.
+    """
+    waited = 0
+    while not memguard.pressure.is_set() and waited < 3600:
+        await asyncio.sleep(2)
+        waited += 2
+
+
 async def wake() -> None:
     if _wake is not None:
         async with _wake:
@@ -311,6 +324,7 @@ async def _worker() -> None:
             while task is None:
                 await _wake.wait()
                 task = _pick()
+        await _wait_room()
         _active_marker = {"id": task.id, "uid": task.uid, "title": task.manga.title}
         try:
             await db.put("active_job", _active_marker)

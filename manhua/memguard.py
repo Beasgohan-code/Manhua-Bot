@@ -1,12 +1,15 @@
 """Memory watchdog: keeps the bot inside the host's RAM limit (Render free = 512 MB).
 
-Soft pressure (75% of the limit): free what Python is holding, hand memory back
+Soft pressure (68% of the limit): free what Python is holding, hand memory back
 to the OS, and pause starting new page downloads until things calm down.
 Readings count this process *plus* its child processes (ffmpeg, aria2c,
 yt-dlp subprocesses and friends): the host limit applies to the whole
 container, and a 250 MB ffmpeg next to a calm 120 MB bot is how a 512 MB
 box actually dies. Downloads only resume once usage falls under RESUME
-(60%), so the pause does not flap on and off around the soft line.
+(52%), so the pause does not flap on and off around the soft line. A hard
+restart is allowed at most once per RESTART_COOLDOWN: if the same heavy
+job is what spikes memory, restarting just re-runs it into the same wall,
+so the bot then stays paused (but online) instead of bouncing.
 
 Hard pressure (92%, three readings in a row): tell the owners and restart the
 process — the host brings it straight back, queued jobs are restored from the
@@ -30,9 +33,10 @@ import config
 from . import ui
 
 log = logging.getLogger("memguard")
-SOFT = 0.75
+SOFT = 0.68
 HARD = 0.92
-RESUME = 0.60  # downloads stay paused until usage drops under this (hysteresis)
+RESUME = 0.52  # downloads stay paused until usage drops under this (hysteresis)
+RESTART_COOLDOWN = 1800  # at most one watchdog restart per 30 minutes (persisted in the DB)
 HARD_READS = 3  # readings 20s apart: a minute of sustained pressure means restart
 INTERVAL = 20
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
@@ -310,11 +314,49 @@ async def tick(bot, state: dict) -> str:
     log.warning("memory hard pressure (%s/%s): %.0f of %s MB (bot %.0f + children %.0f)",
                 state["hard"], HARD_READS, used, config.MEMORY_LIMIT, rss, child)
     if state["hard"] >= HARD_READS:
-        await _tell(bot, ui.head("🧠 Memory limit — restarting") + ui.note(
-            f"Using {used:.0f} of {config.MEMORY_LIMIT} MB for over a minute. Restarting now so "
-            "the host does not kill the bot mid-download; queued jobs resume after the restart."))
-        _restart()
+        if await _restart_due(state):
+            await _tell(bot, ui.head("🧠 Memory limit — restarting") + ui.note(
+                f"Using {used:.0f} of {config.MEMORY_LIMIT} MB for over a minute. Restarting now so "
+                "the host does not kill the bot mid-download; queued jobs resume after the restart."))
+            _restart()
+        else:  # restarting again already proved useless: stay paused, stay online
+            state["hard"] = 0
+            now = time.monotonic()
+            told = state.get("held")
+            if told is None or now - told > RESTART_COOLDOWN:
+                state["held"] = now
+                log.warning("memory hard pressure persists; restart held (cooldown) — staying paused")
+                await _tell(bot, ui.head("🧠 Memory is tight — holding, not restarting") + ui.note(
+                    f"Using {used:.0f} of {config.MEMORY_LIMIT} MB. I am NOT restarting this time: "
+                    "restarting in a loop helps nobody, so new downloads stay paused until memory "
+                    "calms down. The bot stays online — search and the webapp still work."))
     return stage
+
+
+async def _restart_due(state: dict) -> bool:
+    """True when a watchdog restart is allowed (at most one per cooldown).
+
+    The last restart time is kept in the database, so the cooldown survives
+    the restart itself. Without a database to ask, fall back to restarting.
+    """
+    try:
+        from . import db
+
+        last = state.get("restart_at")
+        if last is None:
+            last = float(await db.get("memguard_restart_at") or 0)
+        now = float(db.now())
+    except Exception:
+        return True
+    state["restart_at"] = float(last or 0)
+    if now - (last or 0) < RESTART_COOLDOWN:
+        return False
+    state["restart_at"] = now
+    try:
+        await db.put("memguard_restart_at", now)
+    except Exception:
+        pass
+    return True
 
 
 async def watch(bot) -> None:
@@ -330,4 +372,4 @@ async def watch(bot) -> None:
             await tick(bot, state)
         except Exception:
             log.exception("memory watchdog tick failed")
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(INTERVAL if pressure.is_set() else 5)  # poll faster while paused

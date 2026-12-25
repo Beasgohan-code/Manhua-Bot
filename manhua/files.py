@@ -173,8 +173,8 @@ def _download_gate() -> asyncio.Semaphore:
 
 
 _BIG_PIXELS = 12_000_000  # pages bigger than this decode one at a time, never two at once
-_DRAFT_PIXELS = 64_000_000  # JPEGs bigger than this decode at a reduced size (draft mode)
-_MAX_PLAIN_PIXELS = 80_000_000  # non-JPEG pages bigger than this are refused, not decoded
+_DRAFT_PIXELS = 40_000_000  # JPEGs bigger than this decode at a reduced size (draft mode)
+_MAX_PLAIN_PIXELS = 48_000_000  # non-JPEG pages bigger than this are refused, not decoded
 _big_lock = asyncio.Lock()
 
 
@@ -314,10 +314,10 @@ def prepare(data: bytes, path: Path, quality: int = 0, mark: Path | None = None,
             return [Page(out, image.width, image.height, image.mode == "L")]
         if turned:
             image = ImageOps.exif_transpose(image)
-        image = _flat(image)
         limit = limit_for(quality)
-        if limit and image.width > limit:
+        if limit and image.width > limit:  # shrink before flattening: one big copy in RAM, not two
             image = image.resize((limit, max(1, round(image.height * limit / image.width))), Image.Resampling.LANCZOS)
+        image = _flat(image)
         if mark:
             image = _marked(image, mark)
         if mark_text:

@@ -302,7 +302,7 @@ def _cache_get(key: tuple):
 def _cache_put(key: tuple, items: list[dict]) -> None:
     ttl = 120 if items else 30  # an empty sweep may just mean slow sites; retry sooner
     _SEARCH_CACHE[key] = (time.monotonic() + ttl, items)
-    while len(_SEARCH_CACHE) > 32:
+    while len(_SEARCH_CACHE) > 16:
         _SEARCH_CACHE.pop(next(iter(_SEARCH_CACHE)))
 
 
@@ -459,7 +459,7 @@ async def _manga_detail(uid: int, ref: str):
     else:
         manga, chapters = await engine.details(source)
         _DETAILS_CACHE[cache_key] = (time.monotonic(), manga, chapters)
-        while len(_DETAILS_CACHE) > 32:
+        while len(_DETAILS_CACHE) > 16:
             _DETAILS_CACHE.pop(next(iter(_DETAILS_CACHE)))
     await db.put_refs({manga.id: manga.dump()})
     tracked = await db.find_track(uid, uid, manga.site, manga.url)
@@ -745,7 +745,7 @@ async def _anime_series(sid: str):
         info = await anime.series(sid)
         if info:
             _SERIES_CACHE[sid] = (time.monotonic(), info)
-            while len(_SERIES_CACHE) > 32:
+            while len(_SERIES_CACHE) > 16:
                 _SERIES_CACHE.pop(next(iter(_SERIES_CACHE)))
     if not info:
         return 404, {"error": "series not found"}

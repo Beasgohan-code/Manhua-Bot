@@ -7307,7 +7307,7 @@ def test_memguard_counts_children_and_hysteresis(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [4242])
         monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
         monkeypatch.setattr(memguard, "_restart", lambda: None)
-        rss = iter([40, 70, 50])
+        rss = iter([40, 62, 45])
         child = iter([40, 0, 0])
         monkeypatch.setattr(memguard, "rss_mb", lambda: next(rss))
         monkeypatch.setattr(memguard, "child_rss_mb", lambda: next(child))
@@ -7317,9 +7317,9 @@ def test_memguard_counts_children_and_hysteresis(tmp_path, monkeypatch):
         assert not memguard.pressure.is_set()
         stats = memguard.stats()
         assert stats["used_mb"] == 80 and stats["child_mb"] == 40 and stats["share"] == 0.8
-        assert await memguard.tick(bot, state) == "ok"  # 70%: ok, but above RESUME
+        assert await memguard.tick(bot, state) == "ok"  # 62%: ok, but above RESUME
         assert not memguard.pressure.is_set()  # hysteresis: still paused
-        assert await memguard.tick(bot, state) == "ok"  # 50% <= RESUME: resume
+        assert await memguard.tick(bot, state) == "ok"  # 45% <= RESUME: resume
         assert memguard.pressure.is_set()
 
     run(tmp_path, body)
@@ -7336,6 +7336,9 @@ def test_files_monster_decode_limits():
     assert _decode_too_big(9000, 9000, "PNG") is True
     assert _decode_too_big(9000, 9000, "JPEG") is False
     assert _decode_too_big(800, 900, "PNG") is False
+    assert _draft_box(3000, 20000, "JPEG", None) == (1600, 20000)  # 60MP drafts too
+    assert _decode_too_big(7000, 7000, "PNG") is True  # 49MP plain decode refused
+    assert _decode_too_big(6000, 6000, "PNG") is False  # 36MP still fine
 
 
 def test_queue_boost_front_eta_and_webapp(tmp_path, monkeypatch):
@@ -7722,3 +7725,66 @@ def test_webapp_pass21_shell():
 
     for needle in ('id="animeHome"', 'id="animeTrending"', ".rail-card", ".rail-title", ".rail{"):
         assert needle in PAGE, needle
+
+
+def test_memory_anti_loop_defaults():
+    """Guard rails against the restart loop: cooldown, thresholds, cache caps."""
+    import config
+
+    from manhua import engine, memguard
+
+    assert memguard.SOFT == 0.68 and memguard.RESUME == 0.52
+    assert memguard.RESTART_COOLDOWN == 1800
+    assert config.BOOT_LOOP_LIMIT == 3 and config.BOOT_LOOP_WINDOW_SECONDS == 900
+    assert engine._DETAILS_MAX == 120
+
+
+def test_memguard_restart_cooldown(tmp_path, monkeypatch):
+    """Hard pressure inside the cooldown holds (paused, online) instead of restarting."""
+    import config
+
+    from manhua import memguard
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(4242, "Owner", "owner")
+        monkeypatch.setattr(config, "OWNERS", [4242])
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        monkeypatch.setattr(memguard, "rss_mb", lambda: 95.0)
+        monkeypatch.setattr(memguard, "child_rss_mb", lambda: 0.0)
+        restarts = []
+        monkeypatch.setattr(memguard, "_restart", lambda: restarts.append(1))
+        memguard.pressure.set()
+        held = {"restart_at": float(db.now())}  # restarted just now: cooldown active
+        for _ in range(3):
+            assert await memguard.tick(bot, held) == "hard"
+        assert restarts == [] and not memguard.pressure.is_set()
+        due = {"restart_at": 0.0}  # no recent restart: allowed again
+        for _ in range(3):
+            assert await memguard.tick(bot, due) == "hard"
+        assert restarts == [1]
+        memguard.pressure.set()
+
+    run(tmp_path, body)
+
+
+def test_worker_wait_room(tmp_path, monkeypatch):
+    """A picked job waits while memory is tight and starts when it calms."""
+    from manhua import memguard
+
+    async def body():
+        memguard.pressure.set()
+        await asyncio.wait_for(jobs._wait_room(), 2)  # calm: immediate
+        memguard.pressure.clear()
+        try:
+            async def releaser():
+                await asyncio.sleep(0.3)
+                memguard.pressure.set()
+
+            task = asyncio.create_task(releaser())
+            await asyncio.wait_for(jobs._wait_room(), 5)  # held, then released
+            await task
+        finally:
+            memguard.pressure.set()
+
+    run(tmp_path, body)

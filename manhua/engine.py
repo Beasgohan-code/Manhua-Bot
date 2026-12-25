@@ -1359,6 +1359,7 @@ def group_results(query: str, found: list[Manga]) -> list[list[Manga]]:
 
 # ------------------------------------------------------------------ chapters and pages
 _details: dict[str, tuple[float, Manga, list[Chapter]]] = {}
+_DETAILS_MAX = 120  # cached series (each entry holds a full chapter list, raw data included)
 
 
 async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> tuple[Manga, list[Chapter]]:
@@ -1385,8 +1386,8 @@ async def details(manga: Manga, fresh: bool = False, ttl: float = 600) -> tuple[
         raise SourceError(problem or "no chapters found on the site")
     full.poster = manga.poster or _picture(extra.get("poster"), manga.url)
     full.info = {**manga.info, **(extra.get("info") or {})}
-    if len(_details) > 300:
-        for key, _ in sorted(_details.items(), key=lambda kv: kv[1][0])[:150]:
+    if len(_details) > _DETAILS_MAX:
+        for key, _ in sorted(_details.items(), key=lambda kv: kv[1][0])[:_DETAILS_MAX // 2]:
             del _details[key]
     _details[manga.id] = (time.monotonic(), full, chapters)
     health.good(manga.site)
