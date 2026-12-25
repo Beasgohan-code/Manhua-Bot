@@ -7369,3 +7369,82 @@ def test_queue_boost_front_eta_and_webapp(tmp_path, monkeypatch):
                 jobs.running.pop(task.id, None)
 
     run(tmp_path, body)
+
+
+def test_transmissions_scaling():
+    """Telegram transmissions in flight scale with host RAM."""
+    import config
+
+    assert config.transmissions(256) == 1
+    assert config.transmissions(512) == 2
+    assert config.transmissions(1024) == 3
+    assert config.transmissions(4096) == 4
+
+
+def test_webapp_trim_is_admin_and_reports(tmp_path, monkeypatch):
+    """Free-memory action: admins only, reports before/after incl. child tools."""
+    import config
+
+    from manhua import memguard
+
+    readings = iter([300.0, 250.0])
+    monkeypatch.setattr(memguard, "used_mb", lambda: next(readings))
+    monkeypatch.setattr(memguard, "child_rss_mb", lambda: 12.0)
+    monkeypatch.setattr(memguard, "trim", lambda: None)
+    monkeypatch.setattr(memguard, "_shed", lambda: None)
+    monkeypatch.setattr(memguard, "scratch_cleanup", lambda: 3)
+
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+        status, _data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/trim", token, {})
+        assert status == 403  # plain users may not trim the bot
+        monkeypatch.setattr(config, "OWNERS", {UID})
+        status, data = await asyncio.to_thread(
+            _web_call, "POST", "/api/admin/trim", token, {})
+        assert status == 200, data
+        assert data["before_mb"] == 300 and data["after_mb"] == 250
+        assert data["child_mb"] == 12 and data["scratch_removed"] == 3
+
+    run(tmp_path, body)
+
+
+def test_live_search_gate_caps_concurrency(tmp_path, monkeypatch):
+    """Stacked live searches run at most two at a time."""
+    from manhua import webapp
+
+    async def body():
+        state = {"now": 0, "peak": 0}
+
+        async def fake_inner(uid, job_id, query):
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            try:
+                await asyncio.sleep(0.25)
+            finally:
+                state["now"] -= 1
+            webapp._LIVE[job_id]["done"] = True
+
+        monkeypatch.setattr(webapp, "_live_manga_inner", fake_inner)
+        ids = [webapp._live_new() for _ in range(4)]
+        await asyncio.gather(*(webapp._live_manga(UID, j, "q") for j in ids))
+        assert 1 <= state["peak"] <= 2
+        assert all(webapp._LIVE[j]["done"] for j in ids)
+
+    run(tmp_path, body)
+
+
+def test_sysinfo_render_shows_tool_ram():
+    """/sys Bot Process section shows child tool RAM and the combined total."""
+    from manhua import sysinfo
+
+    info = {"limit_mb": 512, "process": {
+        "pid": 7, "cpu": 1.0, "rss": 100_000_000, "vms": 200_000_000,
+        "child_rss": 50_000_000, "used_rss": 150_000_000,
+        "threads": 3, "files": 9, "uptime": 61}}
+    sections = dict(sysinfo.render(info))
+    rows = dict(sections["🔌 Bot Process"])
+    assert "Download tools (children)" in rows
+    assert "RAM total (bot + tools)" in rows
+    assert "of 512 MB limit" in rows["RAM (RSS)"]

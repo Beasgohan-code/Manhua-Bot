@@ -235,6 +235,17 @@ def aria2_conns(limit_mb: int) -> int:
     return 8
 
 
+def transmissions(limit_mb: int) -> int:
+    """Telegram uploads/downloads in flight at once that fit this host's RAM."""
+    if limit_mb <= 256:
+        return 1
+    if limit_mb <= 512:
+        return 2
+    if limit_mb <= 1024:
+        return 3
+    return 4
+
+
 def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
     """Blocking scraper requests run in threads; keep the pool small on free hosts."""
     if limit_mb <= 256:

@@ -114,7 +114,7 @@ def make() -> Bot:
         workers=32,
         parse_mode=ParseMode.HTML,
         sleep_threshold=60,
-        max_concurrent_transmissions=4,
+        max_concurrent_transmissions=config.transmissions(config.MEMORY_LIMIT),
         skip_updates=False,
     )
 

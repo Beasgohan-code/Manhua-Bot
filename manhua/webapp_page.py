@@ -533,6 +533,7 @@ section.on{animation:viewIn .32s ease both}
     <button class="btn btn-glass btn-sm" type="button" onclick="checkAll()">🔎 Check my follows</button>
     <button class="btn btn-glass btn-sm" type="button" onclick="resetAllSites()">♻️ Reset bad sites</button>
     <button class="btn btn-danger btn-sm hidden" type="button" id="btnRestart" onclick="restartBot()">♻️ Restart bot</button>
+    <button class="btn btn-glass btn-sm hidden" type="button" id="btnTrim" onclick="trimMemory()">🧹 Free memory</button>
   </div>
   <input id="siteFilter" class="glass-input" placeholder="Filter sites by name…">
   <div class="recents" id="siteSummary"></div>

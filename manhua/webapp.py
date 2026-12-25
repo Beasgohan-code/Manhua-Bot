@@ -313,6 +313,17 @@ async def _search(uid: int, query: str):
 
 
 _LIVE: dict[str, dict] = {}
+_LIVE_GATES: dict[int, asyncio.Semaphore] = {}
+
+
+def _live_gate() -> asyncio.Semaphore:
+    """At most two live searches run at once (per event loop), so stacked
+    searches cannot multiply scraper fleets past the RAM limit."""
+    loop = asyncio.get_running_loop()
+    gate = _LIVE_GATES.get(id(loop))
+    if gate is None:
+        gate = _LIVE_GATES[id(loop)] = asyncio.Semaphore(2)
+    return gate
 
 
 def _live_new() -> str:
@@ -334,6 +345,11 @@ def _live_snapshot(job_id: str):
 
 
 async def _live_manga(uid: int, job_id: str, query: str) -> None:
+    async with _live_gate():
+        await _live_manga_inner(uid, job_id, query)
+
+
+async def _live_manga_inner(uid: int, job_id: str, query: str) -> None:
     """Streaming manga search: results appear per site batch instead of all at once."""
     job = _LIVE[job_id]
     try:
@@ -374,6 +390,11 @@ async def _live_manga(uid: int, job_id: str, query: str) -> None:
 
 
 async def _live_anime(uid: int, job_id: str, query: str) -> None:
+    async with _live_gate():
+        await _live_anime_inner(uid, job_id, query)
+
+
+async def _live_anime_inner(uid: int, job_id: str, query: str) -> None:
     """Streaming anime search via search_all's on_found/progress callbacks."""
     job = _LIVE[job_id]
     try:
@@ -864,6 +885,23 @@ def _restart_now() -> None:
     os.execv(sys.executable, [sys.executable, "-B", str(config.ROOT / "bot.py")])
 
 
+def _trim_now() -> dict:
+    """Free memory on demand (admin button): trim Python, shed caches and
+    stale scratch folders, then report before/after including child tools."""
+    before = memguard.used_mb()
+    memguard.trim()
+    memguard._shed()
+    removed = memguard.scratch_cleanup()
+    after = memguard.used_mb()
+    return {"before_mb": round(before, 1), "after_mb": round(after, 1),
+            "child_mb": round(memguard.child_rss_mb(), 1), "scratch_removed": removed,
+            "stats": memguard.stats()}
+
+
+async def _trim_action() -> dict:
+    return await asyncio.to_thread(_trim_now)
+
+
 async def _check_all(uid: int):
     rows = [r for r in await db.user_tracks(uid) if not r["paused"]]
     if rows:
@@ -971,6 +1009,11 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if denied:
             return _json(*denied)
         return _json(200, _run(_check_all(uid), timeout=60))
+    if path == "/api/admin/trim" and method == "POST":
+        denied = _run(_admin_only(uid), timeout=30)
+        if denied:
+            return _json(*denied)
+        return _json(200, _run(_trim_action(), timeout=60))
 
     if path == "/api/search" and method == "GET":
         q = (query.get("q") or "").strip()

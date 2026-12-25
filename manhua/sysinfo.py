@@ -248,9 +248,10 @@ def render(info: dict[str, Any], *, ping_ms: int | None = None, sites: int = 0, 
     if proc:
         limit = info.get("limit_mb") or 0
         rss_row = human_bytes(proc["rss"])
+        used_rss = proc.get("used_rss") or proc["rss"]
         if limit:
-            rss_row += f" ({proc['rss'] / (limit * 1024 * 1024) * 100:.0f}% of {limit} MB limit)"
-        sections.append(("🔌 Bot Process", [
+            rss_row += f" ({used_rss / (limit * 1024 * 1024) * 100:.0f}% of {limit} MB limit, incl. tools)"
+        rows = [
             ("PID", str(proc["pid"])),
             ("CPU", f"{proc['cpu']:.1f}%"),
             ("RAM (RSS)", rss_row),
@@ -258,7 +259,11 @@ def render(info: dict[str, Any], *, ping_ms: int | None = None, sites: int = 0, 
             ("Threads", str(proc["threads"])),
             ("Open files", str(proc["files"]) if proc.get("files") is not None else None),
             ("Process uptime", human_duration(proc["uptime"])),
-        ]))
+        ]
+        if proc.get("child_rss"):
+            rows.insert(3, ("Download tools (children)", human_bytes(proc["child_rss"])))
+            rows.insert(4, ("RAM total (bot + tools)", human_bytes(used_rss)))
+        sections.append(("🔌 Bot Process", rows))
 
     net = info.get("network")
     if net:

@@ -222,6 +222,7 @@ function enterApp(me: Me): void {
   el('who').textContent = `${me.name || 'there'} · ${role}`;
   if (me.role === 'admin' || me.role === 'owner') {
     el('navAdmin').classList.remove('hidden');
+    el('btnTrim').classList.remove('hidden');
     if (me.role === 'owner') el('btnRestart').classList.remove('hidden');
   }
   void loadFollows();
@@ -604,7 +605,7 @@ async function openManga(ref: string): Promise<void> {
     el<HTMLSelectElement>('dlChat').innerHTML = el<HTMLSelectElement>('followChat').innerHTML;
     fx.revealIn('#detail .chap-row', 'chaps');
     fx.pop(document.querySelector<HTMLElement>('#detail .sheet-cover'));
-    window.setTimeout(() => el('detail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    window.setTimeout(() => el('detail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
   } catch (e) {
     el('detail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to open')}</p></div>`;
   }
@@ -1412,7 +1413,7 @@ async function openSeries(sid: string): Promise<void> {
       `</div>`;
     fx.revealIn('#animeDetail .ep-chip', 'eps');
     el<HTMLInputElement>('epFilter').addEventListener('input', filterEps);
-    window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+    window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
   } catch (e) {
     el('animeDetail').innerHTML = `<div class="glass sheet"><p class="hint">${esc(e instanceof Error ? e.message : 'failed to load')}</p></div>`;
   }
@@ -1667,6 +1668,19 @@ async function checkAll(): Promise<void> {
   try {
     const d = await api<{ tracks?: number }>('/api/admin/check-all', { method: 'POST', body: {} });
     toast(`🔎 Checking ${d.tracks || 0} followed manga…`);
+  } catch (e) {
+    toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
+  }
+}
+
+async function trimMemory(): Promise<void> {
+  try {
+    const d = await api<{ before_mb: number; after_mb: number; scratch_removed: number }>(
+      '/api/admin/trim', { method: 'POST', body: {} });
+    const freed = Math.max(0, Math.round(d.before_mb - d.after_mb));
+    toast(`🧹 Freed ~${freed} MB (${Math.round(d.before_mb)} → ${Math.round(d.after_mb)} MB)`
+      + (d.scratch_removed ? ` · cleared ${d.scratch_removed} stale folder(s)` : ''));
+    void loadHealth();
   } catch (e) {
     toast(`⚠️ ${e instanceof Error ? e.message : 'failed'}`);
   }
@@ -2072,8 +2086,12 @@ document.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 
 /* back-to-top button */
+function calmBehavior(): ScrollBehavior {
+  return storeGet('mh-calm') === '1' ? 'auto' : 'smooth';
+}
+
 function scrollTopSmooth(): void {
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: calmBehavior() });
 }
 window.addEventListener(
   'scroll',
@@ -2110,6 +2128,7 @@ Object.assign(window, {
   resetSite,
   resetAllSites,
   checkAll,
+  trimMemory,
   restartBot,
   toggleLogs,
   loginKey,
