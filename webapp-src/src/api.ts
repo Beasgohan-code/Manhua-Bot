@@ -145,6 +145,7 @@ export interface AnimeDiscoverItem {
   year: number;
   genres: string[];
   popularity: number;
+  status: string;
   description: string;
 }
 
@@ -184,6 +185,10 @@ export interface MangaHomeData {
   new: MangaDiscoverItem[];
 }
 
+export interface RecoData {
+  items: AnimeDiscoverItem[];
+}
+
 export interface AnimeSub {
   id: string;
   sid: string;
@@ -214,7 +219,7 @@ export interface HealthData {
     network?: { up_speed?: number; down_speed?: number };
     limit_mb?: number;
   };
-  memguard?: { rss_mb: number; child_mb: number; used_mb: number; cgroup_mb: number; share: number; soft: number; hard: number; sheds: number; restarts: number; paused: boolean };
+  memguard?: { rss_mb: number; child_mb: number; used_mb: number; cgroup_mb: number; share: number; peak_share: number; soft: number; hard: number; sheds: number; restarts: number; paused: boolean };
   db: Record<string, number>;
   jobs: { running: number; waiting: number; batches: number };
   counts: { manga_sites: number; anime_sites: number; engines: number };

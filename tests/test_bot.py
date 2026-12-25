@@ -8059,3 +8059,106 @@ def test_safe_mode_one_dm_per_user(tmp_path, monkeypatch):
         await jobs.stop()
 
     run(tmp_path, body)
+
+
+def test_anilist_recommendations_parsing_and_cache(monkeypatch):
+    """Recommendations drop self/duplicates/blanks, carry status, and cache; failures retry."""
+    from manhua import anime
+
+    calls = []
+
+    def fake_fetch(query, variables):
+        calls.append(query)
+        assert "recommendations" in query and "status" in query
+        return {"Media": {"id": 5, "recommendations": {"edges": [
+            {"node": {"mediaRecommendation": {"id": 5, "title": {"english": "Self"}}}},
+            {"node": {"mediaRecommendation": {"id": 9, "title": {"english": "Reco Show"},
+                                              "status": "FINISHED", "chapters": 42, "averageScore": 85}}},
+            {"node": {"mediaRecommendation": {"id": 9, "title": {"english": "Reco Show"}}}},
+            {"node": {}},
+        ]}}}
+
+    monkeypatch.setattr(anime, "_anilist_fetch", fake_fetch)
+    monkeypatch.setattr(anime, "_reco_cache", {})
+
+    async def body():
+        first = await anime.recommendations(5, "MANGA")
+        assert [m["id"] for m in first] == [9]
+        assert first[0]["status"] == "FINISHED" and first[0]["chapters"] == 42
+        await anime.recommendations(5, "MANGA")  # cache hit: still one fetch
+        assert len(calls) == 1
+
+    asyncio.run(body())
+    retries = []
+    monkeypatch.setattr(anime, "_anilist_fetch", lambda q, v: retries.append(q) and None)
+    monkeypatch.setattr(anime, "_reco_cache", {})
+    assert asyncio.run(anime.recommendations(5)) == []
+    asyncio.run(anime.recommendations(5))  # failure was not cached: fetched again
+    assert len(retries) == 2
+
+
+def test_webapp_recommendations_endpoint(tmp_path, monkeypatch):
+    """/api/anilist/recommendations validates id/type and serves items."""
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+
+        async def fake_reco(mid, mtype):
+            assert (mid, mtype) == (5, "MANGA")
+            return [{"id": 9, "title": "Reco Show"}]
+
+        monkeypatch.setattr(webapp.anime, "recommendations", fake_reco)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/recommendations?id=5&type=MANGA", token)
+        assert status == 200 and data["items"][0]["title"] == "Reco Show", data
+        status, _ = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/recommendations?id=5&type=BOOK", token)
+        assert status == 400
+        status, _ = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/recommendations?id=abc", token)
+        assert status == 400
+
+    run(tmp_path, body)
+
+
+def test_memguard_peak_share(tmp_path, monkeypatch):
+    """stats() remembers the worst share since boot, even after usage drops."""
+    import config
+    from manhua import memguard
+
+    async def body():
+        bot = FakeBot()
+        monkeypatch.setattr(config, "MEMORY_LIMIT", 100)
+        monkeypatch.setattr(memguard, "rss_mb", lambda: 80.0)   # 80% of the limit
+        monkeypatch.setattr(memguard, "child_rss_mb", lambda: 0.0)
+        await memguard.tick(bot, {})
+        assert memguard.stats()["peak_share"] >= 0.8
+        monkeypatch.setattr(memguard, "rss_mb", lambda: 10.0)  # calms down again
+        await memguard.tick(bot, {})
+        assert memguard.stats()["share"] <= 0.2 < memguard.stats()["peak_share"]
+        memguard.pressure.set()
+
+    run(tmp_path, body)
+
+
+def test_sysinfo_peak_row():
+    """/sys shows the peak RAM share since boot when the watchdog has readings."""
+    from manhua import sysinfo
+
+    info = {"process": {"pid": 1, "cpu": 1.0, "rss": 1000, "vms": 2000, "threads": 3,
+                        "files": 4, "uptime": 60.0, "child_rss": 0, "used_rss": 1000},
+            "limit_mb": 512, "memguard_peak_share": 0.83}
+    rows = dict(dict(sysinfo.render(info))["🔌 Bot Process"])
+    assert rows["Peak RAM since boot"] == "83% of limit"
+
+
+def test_webapp_pass27_shell_and_bundle():
+    """Library containers in the shell; reco/unified/airing code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    for needle in ('id="airingToday"', 'id="airingTodayH"', 'id="unifiedWatchlist"', 'id="unifiedWatchlistH"'):
+        assert needle in PAGE, needle
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("recommendations", "More like this", "airingToday", "unifiedWatchlist"):
+        assert needle in bundle, needle

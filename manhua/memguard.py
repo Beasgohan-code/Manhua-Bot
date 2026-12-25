@@ -42,6 +42,7 @@ INTERVAL = 10
 pressure = asyncio.Event()  # cleared while memory is tight; page downloads wait in room()
 pressure.set()
 _share = 0.0  # share of the limit at the last watchdog reading (0..1); 0 = unknown
+_peak_share = 0.0  # worst share seen since boot: 'did we nearly die?' without watching live
 _last_rss = 0.0
 _last_child = 0.0
 _last_used = 0.0
@@ -153,7 +154,7 @@ def stats() -> dict:
     """Watchdog counters for the dashboard: readings, sheds, restarts, current pause."""
     return {"rss_mb": round(_last_rss, 1), "child_mb": round(_last_child, 1),
             "used_mb": round(_last_used, 1), "cgroup_mb": round(cgroup_used_mb(), 1),
-            "share": round(_share, 3),
+            "share": round(_share, 3), "peak_share": round(_peak_share, 3),
             "soft": _soft_hits, "hard": _hard_hits, "sheds": _sheds,
             "restarts": _restarts, "paused": not pressure.is_set()}
 
@@ -280,12 +281,13 @@ def _restart() -> None:
 
 async def tick(bot, state: dict) -> str:
     """One watchdog reading. Returns what it did: ok / soft / hard."""
-    global _share, _soft_hits, _hard_hits, _last_rss, _last_child, _last_used
+    global _share, _peak_share, _soft_hits, _hard_hits, _last_rss, _last_child, _last_used
     rss = rss_mb()
     child = child_rss_mb()
     used = rss + child
     _last_rss, _last_child, _last_used = rss, child, used
     _share = used / config.MEMORY_LIMIT if used > 0 and config.MEMORY_LIMIT > 0 else 0.0
+    _peak_share = max(_peak_share, _share)
     stage = assess(used, config.MEMORY_LIMIT)
     if stage == "ok":
         state["hard"] = 0

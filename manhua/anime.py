@@ -274,7 +274,7 @@ _DISCOVER_TTL = 900
 _discover_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
 _MEDIA_FIELDS = ("id title { english romaji native } coverImage { large medium } "
-                 "bannerImage description averageScore episodes chapters format season seasonYear "
+                 "bannerImage description averageScore episodes chapters format status season seasonYear "
                  "genres popularity startDate { year month day }")
 _TRENDING_Q = ("query ($page: Int, $perPage: Int) { Page(page: $page, perPage: $perPage) "
                "{ media(type: ANIME, sort: TRENDING_DESC) { " + _MEDIA_FIELDS + " } } }")
@@ -335,6 +335,7 @@ def _media_item(media: dict) -> dict:
         "episodes": media.get("episodes") or 0,
         "chapters": media.get("chapters") or 0,
         "format": media.get("format") or "",
+        "status": media.get("status") or "",
         "season": media.get("season") or "",
         "year": start.get("year") or media.get("seasonYear") or 0,
         "genres": (media.get("genres") or [])[:3],
@@ -413,6 +414,38 @@ async def discover_manga() -> dict:
         cache["at"] = time.monotonic()
         cache["data"] = data
     return data
+
+
+_RECO_TTL = 900
+_reco_cache: dict[tuple[int, str], tuple[float, list[dict]]] = {}
+_RECO_Q = ("query ($id: Int) { Media(id: $id) { id recommendations(sort: RATING_DESC, perPage: 14) "
+           "{ edges { node { mediaRecommendation { " + _MEDIA_FIELDS + " } } } } } }")
+
+
+def _recommendations_blocking(media_id: int) -> list[dict]:
+    data = _anilist_fetch(_RECO_Q, {"id": media_id}) or {}
+    edges = (((data.get("Media") or {}).get("recommendations") or {}).get("edges")) or []
+    out, seen = [], {media_id}
+    for edge in edges:
+        item = _media_item(((edge or {}).get("node") or {}).get("mediaRecommendation") or {})
+        if item["title"] and item["id"] not in seen:
+            seen.add(item["id"])
+            out.append(item)
+    return out[:12]
+
+
+async def recommendations(media_id: int, media_type: str = "ANIME") -> list[dict]:
+    """'More like this' for a media id, cached 15 min (AniList ids are type-unique)."""
+    key = (media_id, str(media_type or "ANIME").upper())
+    hit = _reco_cache.get(key)
+    if hit and time.monotonic() - hit[0] < _RECO_TTL:
+        return hit[1]
+    items = await asyncio.to_thread(_recommendations_blocking, media_id)
+    if items:  # don't cache a total failure
+        while len(_reco_cache) >= 64:
+            _reco_cache.pop(next(iter(_reco_cache)))
+        _reco_cache[key] = (time.monotonic(), items)
+    return items
 
 
 def title_key(title: str) -> str:

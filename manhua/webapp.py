@@ -1052,6 +1052,15 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if snap is None:
             return _json(404, {"error": "search expired — search again"})
         return _json(200, snap)
+    if path == "/api/anilist/recommendations" and method == "GET":
+        try:
+            mid = int(query.get("id") or 0)
+        except (TypeError, ValueError):
+            mid = 0
+        mtype = str(query.get("type") or "ANIME").upper()
+        if not mid or mtype not in ("ANIME", "MANGA"):
+            return _json(400, {"error": "bad id/type"})
+        return _json(200, {"items": _run(anime.recommendations(mid, mtype), timeout=30)})
     if path == "/api/manga/home" and method == "GET":
         return _json(200, _run(_manga_home(), timeout=60))
     if path == "/api/manga/follow-top" and method == "POST":

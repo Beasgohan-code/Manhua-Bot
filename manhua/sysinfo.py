@@ -102,6 +102,11 @@ def collect() -> dict[str, Any]:
     }
     now = time.monotonic()
     try:
+        from . import memguard as _memguard
+        info["memguard_peak_share"] = _memguard.stats().get("peak_share") or 0.0
+    except Exception:
+        info["memguard_peak_share"] = 0.0
+    try:
         import psutil
     except Exception:
         return info
@@ -263,6 +268,8 @@ def render(info: dict[str, Any], *, ping_ms: int | None = None, sites: int = 0, 
         if proc.get("child_rss"):
             rows.insert(3, ("Download tools (children)", human_bytes(proc["child_rss"])))
             rows.insert(4, ("RAM total (bot + tools)", human_bytes(used_rss)))
+        if info.get("memguard_peak_share"):
+            rows.append(("Peak RAM since boot", f"{info['memguard_peak_share'] * 100:.0f}% of limit"))
         sections.append(("🔌 Bot Process", rows))
 
     net = info.get("network")

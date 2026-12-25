@@ -468,6 +468,10 @@ section.on{animation:viewIn .32s ease both}
   <h2>Your library</h2>
   <div class="hint">New chapters land in your DM (or channel) the moment they drop.</div>
   <div class="mini-stats" id="libStats"></div>
+  <h2 id="airingTodayH" class="hidden">📅 Releasing today</h2>
+  <div class="list" id="airingToday"></div>
+  <h2 id="unifiedWatchlistH" class="hidden">🔖 Watchlist</h2>
+  <div class="list" id="unifiedWatchlist"></div>
   <input id="followFilter" class="glass-input" placeholder="Filter followed manga…">
   <select id="followSort" class="glass-input" style="margin-top:0"><option value="recent">Sort: recently added</option><option value="az">Sort: A to Z</option><option value="latest">Sort: latest chapter</option></select>
   <div class="list" id="follows"></div>

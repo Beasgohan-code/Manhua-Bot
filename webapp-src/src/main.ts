@@ -14,6 +14,7 @@ import {
   type AnimeDiscoverItem,
   type MangaHomeData,
   type MangaDiscoverItem,
+  type RecoData,
   type AnimeAiringItem,
   type AnimeSeries,
   type AnimeSub,
@@ -238,6 +239,7 @@ function enterApp(me: Me): void {
   renderWatchlist();
   void loadMangaHome();
   renderMangaWatchlist();
+  renderUnifiedWatchlist();
   void loadAnimeSubs();
   void logLoop();
   void queueLoop();
@@ -1299,6 +1301,23 @@ let aPoll = 0;
 let aSeq = 0;
 let ANIME_HOME: AnimeHomeData | null = null;
 
+const EXTRA_ITEMS = new Map<number, AnimeDiscoverItem>();
+
+function rememberExtra(item: AnimeDiscoverItem): void {
+  EXTRA_ITEMS.set(item.id, item);
+  while (EXTRA_ITEMS.size > 300) {
+    const oldest = EXTRA_ITEMS.keys().next().value;
+    if (oldest === undefined) break;
+    EXTRA_ITEMS.delete(oldest);
+  }
+}
+
+function statusPill(m: AnimeDiscoverItem): string {
+  if (m.status === 'RELEASING') return '<span class="pill">🔴 Releasing</span>';
+  if (m.status === 'FINISHED') return '<span class="pill">✅ Finished</span>';
+  return '';
+}
+
 function railHTML(title: string, items: AnimeDiscoverItem[], openFn = 'openDiscoverItem', unit = 'ep'): string {
   if (!items.length) return '';
   const cards = items.map((m) => {
@@ -1346,6 +1365,7 @@ function renderAnimeHome(): void {
       .map((m) => `<button type="button" class="chip" onclick="searchAnimeTitle('${jsStr(m.title)}')">🔥 ${esc(m.title)}</button>`)
       .join('');
   }
+  renderAiringToday();
 }
 
 async function loadAnimeHome(): Promise<void> {
@@ -1372,14 +1392,16 @@ function inWatchlist(id: number): boolean {
 }
 
 function discoverItem(id: number): AnimeDiscoverItem | null {
-  if (!ANIME_HOME) return null;
+  const extra = EXTRA_ITEMS.get(id);
+  if (!ANIME_HOME) return extra || null;
   const pools = [...ANIME_HOME.trending, ...ANIME_HOME.season, ...(ANIME_HOME.new || [])];
   const hit = pools.find((m) => m.id === id);
   if (hit) return hit;
   const air = ANIME_HOME.airing.find((a) => a.id === id);
   return air ? { id: air.id, title: air.title, romaji: '', cover: air.cover, banner: air.banner || '',
-    score: air.score, episodes: air.episodes || 0, format: air.format || '', year: air.year || 0,
-    genres: air.genres || [], popularity: 0, description: air.description || '' } : null;
+    score: air.score, episodes: air.episodes || 0, format: air.format || '', status: '',
+    year: air.year || 0, genres: air.genres || [], popularity: 0,
+    description: air.description || '' } : extra || null;
 }
 
 function openDiscoverItem(id: number, scroll = true): void {
@@ -1394,7 +1416,7 @@ function openDiscoverItem(id: number, scroll = true): void {
   const pills = [m.score ? `<span class="pill">⭐ ${(m.score / 10).toFixed(1)}</span>` : '',
     m.format ? `<span class="pill">${esc(m.format)}</span>` : '',
     m.year ? `<span class="pill">${m.year}</span>` : '',
-    m.episodes ? `<span class="pill">${m.episodes} episodes</span>` : ''].join('');
+    m.episodes ? `<span class="pill">${m.episodes} episodes</span>` : ''].join('') + statusPill(m);
   const genres = (m.genres || []).map((g) => `<span class="pill">${esc(g)}</span>`).join('');
   const banner = m.banner
     ? `<img src="${esc(m.banner)}" loading="lazy" decoding="async" alt="" style="width:100%;height:150px;object-fit:cover;border-radius:14px;margin-bottom:12px" onerror="this.remove()">`
@@ -1410,8 +1432,9 @@ function openDiscoverItem(id: number, scroll = true): void {
     + (m.description ? `<p class="summary">${esc(m.description)}</p>` : '') + airNote
     + `<div class="action-bar"><button class="btn btn-primary" type="button" onclick="searchAnimeTitle('${jsStr(m.title)}')">▶ Find episodes</button>`
     + `<button class="btn btn-glass" type="button" onclick="followTop('${jsStr(m.title)}')">🔔 Auto-upload</button>`
-    + `<button class="btn btn-glass" type="button" id="wlBtn" onclick="toggleWatchlist(${id})">${inWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div></div>`;
+    + `<button class="btn btn-glass" type="button" id="wlBtn" onclick="toggleWatchlist(${id})">${inWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div><div id="recoA"></div></div>`;
   el('animeResults').innerHTML = '';
+  void loadRecos('recoA', id, 'ANIME', 'openDiscoverItem');
   if (scroll) window.setTimeout(() => el('animeDetail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
 }
 
@@ -1438,6 +1461,7 @@ function toggleWatchlist(id: number): void {
   }
   storeSet('mh-watchlist', JSON.stringify(list));
   renderWatchlist();
+  renderUnifiedWatchlist();
   const btn = document.getElementById('wlBtn');
   if (btn) btn.textContent = inWatchlist(id) ? '✓ Saved' : '🔖 Save';
   toast(had ? 'Removed from watchlist' : '🔖 Saved to watchlist');
@@ -1504,7 +1528,7 @@ async function loadMangaHome(): Promise<void> {
 function mangaDiscoverItem(id: number): MangaDiscoverItem | null {
   if (!MANGA_HOME) return null;
   const pools = [...MANGA_HOME.trending, ...(MANGA_HOME.popular || []), ...(MANGA_HOME.new || [])];
-  return pools.find((m) => m.id === id) || null;
+  return pools.find((m) => m.id === id) || (EXTRA_ITEMS.get(id) as MangaDiscoverItem | undefined) || null;
 }
 
 function openMangaItem(id: number, scroll = true): void {
@@ -1519,7 +1543,7 @@ function openMangaItem(id: number, scroll = true): void {
   const pills = [m.score ? `<span class="pill">⭐ ${(m.score / 10).toFixed(1)}</span>` : '',
     m.format ? `<span class="pill">${esc(m.format)}</span>` : '',
     m.year ? `<span class="pill">${m.year}</span>` : '',
-    m.chapters ? `<span class="pill">${m.chapters} chapters</span>` : ''].join('');
+    m.chapters ? `<span class="pill">${m.chapters} chapters</span>` : ''].join('') + statusPill(m);
   const genres = (m.genres || []).map((g) => `<span class="pill">${esc(g)}</span>`).join('');
   const banner = m.banner
     ? `<img src="${esc(m.banner)}" loading="lazy" decoding="async" alt="" style="width:100%;height:150px;object-fit:cover;border-radius:14px;margin-bottom:12px" onerror="this.remove()">`
@@ -1532,8 +1556,9 @@ function openMangaItem(id: number, scroll = true): void {
     + (m.description ? `<p class="summary">${esc(m.description)}</p>` : '')
     + `<div class="action-bar"><button class="btn btn-primary" type="button" onclick="searchMangaTitle('${jsStr(m.title)}')">▶ Find chapters</button>`
     + `<button class="btn btn-glass" type="button" onclick="trackTop('${jsStr(m.title)}')">🔔 Auto-track</button>`
-    + `<button class="btn btn-glass" type="button" id="mwlBtn" onclick="toggleMangaWatchlist(${id})">${inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div></div>`;
+    + `<button class="btn btn-glass" type="button" id="mwlBtn" onclick="toggleMangaWatchlist(${id})">${inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save'}</button></div><div id="recoM"></div></div>`;
   el('detail').innerHTML = '';
+  void loadRecos('recoM', id, 'MANGA', 'openMangaItem');
   if (scroll) window.setTimeout(() => el('mangaDetail').scrollIntoView({ behavior: calmBehavior(), block: 'start' }), 60);
 }
 
@@ -1574,6 +1599,7 @@ function toggleMangaWatchlist(id: number): void {
   }
   storeSet('mh-manga-watchlist', JSON.stringify(list));
   renderMangaWatchlist();
+  renderUnifiedWatchlist();
   const btn = document.getElementById('mwlBtn');
   if (btn) btn.textContent = inMangaWatchlist(id) ? '✓ Saved' : '🔖 Save';
   toast(had ? 'Removed from manga watchlist' : '🔖 Saved to manga watchlist');
@@ -1595,6 +1621,78 @@ function renderMangaWatchlist(): void {
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();searchMangaTitle('${jsStr(w.title)}')">▶</button>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();toggleMangaWatchlist(${w.id})">✕</button></div>`;
   }).join('');
+}
+
+async function loadRecos(hostId: string, id: number, type: 'ANIME' | 'MANGA', openFn: string): Promise<void> {
+  const host = document.getElementById(hostId);
+  if (!host) return;
+  try {
+    const d = await api<RecoData>(`/api/anilist/recommendations?id=${id}&type=${type}`);
+    if (!document.getElementById(hostId)) return; // sheet was closed or replaced meanwhile
+    const items = (d.items || []).filter((m) => m.id !== id);
+    items.forEach(rememberExtra);
+    host.innerHTML = items.length
+      ? railHTML('✨ More like this', items, openFn, type === 'MANGA' ? 'ch' : 'ep') : '';
+  } catch {
+    /* silent: recommendations are a bonus, never an error */
+  }
+}
+
+function normTitle(t: string): string {
+  return t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(19|20)\d{2}\b/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+let SUB_TITLES: string[] = [];
+
+function renderAiringToday(): void {
+  const host = document.getElementById('airingToday');
+  const heading = document.getElementById('airingTodayH');
+  if (!host || !ANIME_HOME) return;
+  const subs = SUB_TITLES.map(normTitle).filter((t) => t.length >= 4);
+  const hits = (ANIME_HOME.airing || []).filter((a) => {
+    const t = normTitle(a.title);
+    return t.length >= 4 && subs.some((s) => s === t || s.startsWith(t) || t.startsWith(s));
+  });
+  heading?.classList.toggle('hidden', !hits.length);
+  host.classList.toggle('hidden', !hits.length);
+  host.innerHTML = hits.length ? hits.map((a) => {
+    const initial = esc((a.title || '?').charAt(0).toUpperCase());
+    const when = a.in >= 0 ? `in ${fmtIdle(a.in)}` : `aired ${fmtIdle(-a.in)} ago`;
+    const thumb = a.cover
+      ? `<img src="${esc(a.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
+    return `<div class="media-row" tabindex="0" role="button" onclick="openDiscoverItem(${a.id})">${thumb}`
+      + `<div style="min-width:0"><div class="t">${esc(a.title)}</div>`
+      + `<div class="m">Episode ${a.episode} · ${when}</div></div></div>`;
+  }).join('') : '';
+}
+
+function renderUnifiedWatchlist(): void {
+  const host = document.getElementById('unifiedWatchlist');
+  const heading = document.getElementById('unifiedWatchlistH');
+  if (!host) return;
+  const anime = watchlist();
+  const manga = mangaWatchlist();
+  const show = !!anime.length || !!manga.length;
+  heading?.classList.toggle('hidden', !show);
+  host.classList.toggle('hidden', !show);
+  const row = (w: WLItem, kind: 'anime' | 'manga'): string => {
+    const initial = esc((w.title || '?').charAt(0).toUpperCase());
+    const thumb = w.cover
+      ? `<img src="${esc(w.cover)}" loading="lazy" decoding="async" alt="" style="width:48px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot; style=&quot;width:48px;height:64px;flex:0 0 auto&quot;>${initial}</div>'">`
+      : `<div class="poster-fallback" style="width:48px;height:64px;flex:0 0 auto">${initial}</div>`;
+    const open = kind === 'anime' ? `openDiscoverItem(${w.id})` : `openMangaItem(${w.id})`;
+    const search = kind === 'anime' ? `searchAnimeTitle('${jsStr(w.title)}')` : `searchMangaTitle('${jsStr(w.title)}')`;
+    const toggle = kind === 'anime' ? `toggleWatchlist(${w.id})` : `toggleMangaWatchlist(${w.id})`;
+    const badge = kind === 'anime' ? '🎬' : '📚';
+    return `<div class="media-row" tabindex="0" role="button" onclick="${open}">${thumb}`
+      + `<div style="min-width:0;flex:1"><div class="t">${badge} ${esc(w.title)}</div>`
+      + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${search}">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${toggle}">✕</button></div>`;
+  };
+  host.innerHTML = [...anime.map((w) => row(w, 'anime')), ...manga.map((w) => row(w, 'manga'))].join('');
 }
 
 async function doAnimeSearch(): Promise<void> {
@@ -1799,6 +1897,8 @@ async function followAnime(sid: string, ev?: MouseEvent): Promise<void> {
 async function loadAnimeSubs(): Promise<void> {
   try {
     const data = await api<{ items: AnimeSub[] }>('/api/anime/subs');
+    SUB_TITLES = data.items.map((r) => r.title || '');
+    renderAiringToday();
     el('animeSubs').innerHTML = data.items.length
       ? data.items
           .map(
@@ -1913,7 +2013,7 @@ async function loadHealth(): Promise<void> {
     el('ramText').textContent = ramMb != null ? `${ramMb} MB${limitMb ? ` of ${limitMb} MB` : ''} (${pct}%)` : 'unknown';
     const mg = h.memguard;
     el('memguardText').textContent = mg
-      ? `Watchdog: soft ×${mg.soft} · hard ×${mg.hard} · sheds ×${mg.sheds} · restarts ×${mg.restarts}${mg.child_mb ? ` · tools ${mg.child_mb} MB` : ''}${mg.paused ? ' · ⏸ downloads paused now' : ''}`
+      ? `Watchdog: soft ×${mg.soft} · hard ×${mg.hard} · sheds ×${mg.sheds} · restarts ×${mg.restarts}${mg.child_mb ? ` · tools ${mg.child_mb} MB` : ''}${mg.paused ? ' · ⏸ downloads paused now' : ''}${mg.peak_share ? ` · peak ${Math.round(mg.peak_share * 100)}%` : ''}`
       : '';
     all<HTMLElement>('#healthCards [data-count]').forEach((n) => fx.countUp(n, Number(n.dataset.count || 0)));
     fx.revealIn('#healthCards .stat-tile', 'stats');
