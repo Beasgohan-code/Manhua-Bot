@@ -3442,3 +3442,52 @@ def test_series_page_latest_episode_button(tmp_path, monkeypatch):
         assert "aq:a8888888888" in datas and "ar:a8888888888" in datas
 
     run(tmp_path, body)
+
+
+def test_probes_cover_all_site_languages():
+    """Every language in SITES has probe words (a missing one crashed /check-all: KeyError 'pt')."""
+    from manhua import engine
+
+    langs = {site.lang for site in engine.SITES.values()}
+    assert langs <= set(engine.PROBES), langs - set(engine.PROBES)
+
+
+def test_check_site_unknown_lang_falls_back(monkeypatch):
+    """A language with no probe words falls back to English instead of raising KeyError."""
+    from manhua import engine
+
+    async def fake_search(key, word, wait=30):
+        return ["hit"]
+
+    monkeypatch.setattr(engine, "search", fake_search)
+    monkeypatch.setattr(engine, "PROBES", {k: v for k, v in engine.PROBES.items() if k != "pt"})
+    pt_key = next(k for k, s in engine.SITES.items() if s.lang == "pt")
+    _key, ok, _note, _secs = asyncio.run(engine.check_site(pt_key))
+    assert ok
+
+
+def test_check_all_survives_crashing_site(tmp_path, monkeypatch):
+    """One site whose check explodes is reported down; the sweep still completes."""
+    from manhua import engine as engine_mod
+
+    async def body():
+        victim = next(iter(engine_mod.SITES))
+
+        async def fake_check(key):
+            if key == victim:
+                raise RuntimeError("boom")
+            return key, True, "ok", 0.01
+
+        monkeypatch.setattr(engine_mod, "check_site", fake_check)
+        seen = []
+
+        async def progress(result):
+            seen.append(result[0])
+
+        results = await engine_mod.check_all(progress)
+        assert len(results) == len(engine_mod.SITES)
+        crashed = next(r for r in results if r[0] == victim)
+        assert crashed[1] is False and "boom" in crashed[2]
+        assert len(seen) == len(engine_mod.SITES)
+
+    run(tmp_path, body)

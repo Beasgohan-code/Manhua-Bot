@@ -1598,7 +1598,7 @@ def all_sites(adult: bool = True) -> list[Site]:
     return [s for s in SITES.values() if adult or not s.adult]
 
 
-SEARCH_LANES = 12  # concurrent site searches (keeps the 512 MB Render host safe)
+SEARCH_LANES = 6  # concurrent site searches (keeps the 512 MB Render host safe)
 HEALTH_COOLDOWN = 1800  # seconds a site that failed is skipped before trying again
 _fails: dict[str, int] = {}
 _down_at: dict[str, float] = {}

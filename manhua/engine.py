@@ -1561,7 +1561,8 @@ async def from_url(url: str) -> Manga | None:
 
 
 # ------------------------------------------------------------------ health check
-PROBES = {"en": ("solo", "the", "love", "chapter"), "es": ("amor", "el", "capítulo", "yo")}
+PROBES = {"en": ("solo", "the", "love", "chapter"), "es": ("amor", "el", "capítulo", "yo"),
+          "pt": ("amor", "o", "capítulo", "eu"), "id": ("cinta", "yang", "bab", "aku")}
 
 
 async def _answers(key: str) -> bool:
@@ -1585,7 +1586,7 @@ async def check_site(key: str) -> tuple[str, bool, str, float]:
     start = time.monotonic()
     problem: str | None = None
     answered = False
-    for word in PROBES[SITES[key].lang]:
+    for word in PROBES.get(SITES[key].lang) or PROBES["en"]:  # unknown language: English probes, never a crash
         try:
             found = await search(key, word, 30)
         except SourceError as exc:
@@ -1608,9 +1609,16 @@ async def check_all(progress=None) -> list[tuple[str, bool, str, float]]:
 
     async def one(key: str):
         async with gate:
-            result = await check_site(key)
+            try:
+                result = await check_site(key)
+            except Exception as exc:  # one broken site must not sink the whole check
+                log.debug("site check crashed for %s: %r", key, exc)
+                result = (key, False, f"check crashed: {exc}", 0.0)
         if progress:
-            await progress(result)
+            try:
+                await progress(result)
+            except Exception:
+                pass
         return result
 
     results = await asyncio.gather(*(one(key) for key in SITES))
