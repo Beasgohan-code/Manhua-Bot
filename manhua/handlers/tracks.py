@@ -184,8 +184,18 @@ async def check_all(bot, target, *_):
     _checked[uid] = time.monotonic()
     live = ui.Live(bot, uid)
     await live.start(ui.head("🔄 Looking for new chapters") + f"<tg-thinking>Checking {len(rows)} manga</tg-thinking>")
+    last_edit = [0.0]
+
+    async def progress(done_count: int, total: int) -> None:
+        now = time.monotonic()
+        if now - last_edit[0] < 2:
+            return
+        last_edit[0] = now
+        await live.update(ui.head("🔄 Looking for new chapters")
+                          + f"<tg-thinking>Checked {done_count} of {total} manga…</tg-thinking>")
+
     try:
-        found = await watch.check(rows)
+        found = await watch.check(rows, progress)
         names = {r["id"]: r["title"] for r in rows}
         new = [(esc(cut(names[i], 45)), v) for i, v in found.items() if isinstance(v, int) and v]
         bad = [(esc(cut(names[i], 45)), esc(cut(str(v), 80))) for i, v in found.items() if not isinstance(v, int)]
@@ -205,6 +215,7 @@ async def check_command(bot, message, text):
     if not text:
         return await check_all(bot, message)
     row = await own(message, text)
+    await ui.send(bot, message.chat.id, ui.note(f"🔍 Checking <b>{esc(cut(row['title'], 40))}</b>…"))
     found = (await watch.check([row])).get(row["id"], "a check is already running")
     await track_page(bot, message, row["id"], result(found))
 

@@ -113,7 +113,7 @@ def make() -> Bot:
         workdir=str(config.DATA_DIR),
         workers=32,
         parse_mode=ParseMode.HTML,
-        sleep_threshold=60,
+        sleep_threshold=10,  # surface flood waits fast: a silent 60s sleep inside a send feels like a hung bot
         max_concurrent_transmissions=config.transmissions(config.MEMORY_LIMIT),
         skip_updates=False,
     )

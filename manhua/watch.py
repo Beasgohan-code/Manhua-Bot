@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import inspect
 import io
 import logging
 import random
@@ -130,16 +131,19 @@ async def _bad(row: dict, problem: str) -> int:
     return 0
 
 
-async def check(rows: list[dict]) -> dict[int, Any]:
+async def check(rows: list[dict], progress=None) -> dict[int, Any]:
     """Look at the sites of these tracks. {track id: number of new chapters, or the problem as text}"""
     groups: dict[tuple[str, str], list[dict]] = {}
     for row in rows:
         if row["id"] not in _busy:
             groups.setdefault((row["source"], row["url"]), []).append(row)
     out: dict[int, Any] = {}
+    total = sum(len(group) for group in groups.values())
+    done = 0
     gate = asyncio.Semaphore(1 if memguard.tight() else config.clamp_watch(config.MEMORY_LIMIT))
 
     async def one(same: list[dict]) -> None:
+        nonlocal done
         async with gate:
             _busy.update(row["id"] for row in same)
             try:
@@ -155,6 +159,14 @@ async def check(rows: list[dict]) -> dict[int, Any]:
                     await db.set_track(row["id"], next_check=db.now() + 1800)
             finally:
                 _busy.difference_update(row["id"] for row in same)
+                if progress:
+                    done += len(same)
+                    try:
+                        res = progress(done, total)
+                        if inspect.isawaitable(res):
+                            await res
+                    except Exception:
+                        pass  # progress reporting must never break a check
 
     await asyncio.gather(*(one(same) for same in groups.values()))
     return out

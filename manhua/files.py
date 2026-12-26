@@ -273,7 +273,8 @@ async def chapter(urls: Sequence[str], referer: str, folder: Path, quality: int 
         done += 1
         if tick:
             tick(done, len(urls))
-        await asyncio.to_thread(memguard.trim)
+        if done % 8 == 0:  # a full gc per page stalls the loop on small hosts
+            await asyncio.to_thread(memguard.trim)
         return pages
 
     found = list(await asyncio.gather(*(one(i, url) for i, url in enumerate(urls))))

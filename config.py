@@ -251,9 +251,9 @@ def transmissions(limit_mb: int) -> int:
 def clamp_scrape_threads(limit_mb: int, threads: int) -> int:
     """Blocking scraper requests run in threads; keep the pool small on free hosts."""
     if limit_mb <= 256:
-        return max(4, min(threads, 8))
+        return max(4, min(threads, 6))
     if limit_mb <= 512:
-        return max(8, min(threads, 12))
+        return max(6, min(threads, 8))
     if limit_mb <= 1024:
         return max(8, min(threads, 40))
     return threads

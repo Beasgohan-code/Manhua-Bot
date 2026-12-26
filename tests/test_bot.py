@@ -1929,7 +1929,7 @@ def test_cgroup_limit_parsing_and_worker_clamp():
     assert config.clamp_search(256, 32) == 6
     assert config.clamp_search(512, 32) == 8
     assert config.clamp_search(4096, 32) == 32
-    assert config.clamp_scrape_threads(512, 64) == 12
+    assert config.clamp_scrape_threads(512, 64) == 8
     assert config.clamp_scrape_threads(4096, 64) == 64
     assert config.MEMORY_LIMIT >= 256  # detected from cgroup, else the 512 default
 
@@ -8011,8 +8011,8 @@ def test_small_host_concurrency_clamps():
 
     assert config.clamp_search(512, 32) == 8
     assert config.clamp_search(256, 32) == 6
-    assert config.clamp_scrape_threads(512, 64) == 12
-    assert config.clamp_scrape_threads(256, 64) == 8
+    assert config.clamp_scrape_threads(512, 64) == 8
+    assert config.clamp_scrape_threads(256, 64) == 6
     assert anime_sites.SEARCH_LANES == 6
     assert memguard.INTERVAL == 10
 
@@ -8288,3 +8288,59 @@ def test_webapp_pass29_shell_and_bundle():
         encoding="utf-8")
     for needle in ("anilist/score", "searchSort"):
         assert needle in bundle, needle
+
+
+def test_scraper_call_offloads_sync_work():
+    """Sync scrapers run in a thread; async scrapers and sync-returned coroutines still await."""
+    import threading
+
+    from manhua import engine as engine_mod
+
+    main = threading.current_thread()
+    seen = {}
+
+    def sync_fn(x):
+        seen["sync"] = threading.current_thread()
+        return x + 1
+
+    async def async_fn(x):
+        seen["async"] = threading.current_thread()
+        return x + 2
+
+    def sync_returning_coro(x):
+        async def inner():
+            return x + 3
+        return inner()
+
+    async def body():
+        assert await engine_mod._scraper_call(sync_fn, 1) == 2
+        assert seen["sync"] is not main  # blocking work stayed off the loop thread
+        assert await engine_mod._scraper_call(async_fn, 1) == 3
+        assert seen["async"] is main
+        assert await engine_mod._scraper_call(sync_returning_coro, 1) == 4
+
+    asyncio.run(body())
+
+
+def test_watch_check_progress(tmp_path, monkeypatch):
+    """watch.check reports (done, total) per finished group, ending at the total."""
+    manga, _chapters = fake_site(monkeypatch)
+
+    async def body():
+        for slug in ("one", "two"):
+            await db.add_track(user_id=UID, chat_id=UID, title="Solo Leveling", source="asura",
+                               url=f"https://x/manga/{slug}", manga=manga.dump(), backups=[],
+                               last_number=3.0, opts={}, next_check=db.now(), paused=False,
+                               fails=0, error="", last_url="", checked=0)
+        rows = await db.user_tracks(UID)
+        calls = []
+
+        async def progress(done, total):
+            calls.append((done, total))
+
+        found = await watch.check(rows, progress)
+        assert set(found.values()) == {0}  # nothing newer than chapter 3
+        assert calls and calls[-1] == (2, 2)
+        assert [d for d, _t in calls] == sorted(d for d, _t in calls)
+
+    run(tmp_path, body)

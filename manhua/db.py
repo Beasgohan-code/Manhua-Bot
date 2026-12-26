@@ -160,7 +160,7 @@ async def open(url: str | None = None) -> None:
     address, options = _address(config.DATABASE_URL if url is None else url)
     settings: dict[str, Any] = {"connect_args": options}
     if address.startswith("postgresql"):
-        settings.update(pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=1800)
+        settings.update(pool_size=10, max_overflow=10, pool_pre_ping=True, pool_recycle=1800)
     _engine = create_async_engine(address, **settings)
     _users.clear()
     _conf.clear()

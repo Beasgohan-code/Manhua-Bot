@@ -933,6 +933,21 @@ class Engine:
         raise NotImplementedError
 
 
+async def _scraper_call(fn, *args):
+    """Call a dict-style scraper method without blocking any event loop.
+
+    Async scrapers run as-is; sync ones (blocking HTTP inside) are pushed
+    to the executor, and a coroutine returned either way still gets awaited.
+    """
+    if inspect.iscoroutinefunction(fn):
+        result = await fn(*args)
+    else:
+        result = await asyncio.to_thread(fn, *args)
+        if inspect.isawaitable(result):
+            result = await result
+    return result
+
+
 class WebsEngine(Engine):
     """The dictionary-style scrapers: dictionaries in, dictionaries out."""
 
@@ -942,9 +957,7 @@ class WebsEngine(Engine):
         self.data_first = bool(params) and params[0] == "data"
 
     async def search(self, query: str) -> list[dict]:
-        found = self.scraper.search(query)
-        if inspect.isawaitable(found):
-            found = await found
+        found = await _scraper_call(self.scraper.search, query)
         out = []
         for item in found or []:
             if not isinstance(item, dict):
@@ -959,9 +972,7 @@ class WebsEngine(Engine):
         return out
 
     async def _rows(self, data: dict) -> list[dict]:
-        rows = self.scraper.iter_chapters(data, 1)
-        if inspect.isawaitable(rows):
-            rows = await rows
+        rows = await _scraper_call(self.scraper.iter_chapters, data, 1)
         if hasattr(rows, "__aiter__"):
             rows = [row async for row in rows]
         return [row for row in rows or [] if isinstance(row, dict) and row.get("url")]
@@ -969,9 +980,7 @@ class WebsEngine(Engine):
     async def chapters(self, manga: Manga) -> tuple[dict[str, Any], list[Chapter]]:
         start = {**manga.raw, "title": manga.title, "url": manga.url}
         start.setdefault("poster", manga.poster)
-        data = self.scraper.get_chapters(dict(start))
-        if inspect.isawaitable(data):
-            data = await data
+        data = await _scraper_call(self.scraper.get_chapters, dict(start))
         if not data:
             raise SourceError("no answer from the site")
         rows = await self._rows(data)
@@ -993,9 +1002,8 @@ class WebsEngine(Engine):
         data = {**chapter.raw, "title": chapter.title, "url": chapter.url,
                 "manga_title": manga.title, "poster": manga.poster}
         call = self.scraper.get_pictures
-        result = call(data, chapter.url) if self.data_first else call(chapter.url, data)
-        if inspect.isawaitable(result):
-            result = await result
+        result = (await _scraper_call(call, data, chapter.url) if self.data_first
+                  else await _scraper_call(call, chapter.url, data))
         return _clean_pages(result, chapter.url)
 
 
