@@ -11,13 +11,9 @@ Only sites verified to answer (search + series + stream extraction) are listed.
 from __future__ import annotations
 
 import asyncio
-import base64
-import html as _htmlmod
 import json
 import logging
-import os
 import re
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -25,9 +21,6 @@ from urllib.parse import quote_plus, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
-
-import config
-from . import anime_extractors
 
 log = logging.getLogger("anime.sites")
 
@@ -40,379 +33,90 @@ BASE_HEADERS = {
 }
 
 
-# One pooled session per worker thread: searches fan out to ~140 site threads, and
-# reusing connections (keep-alive) makes the whole search noticeably faster.
-_local = threading.local()
-
-
-def _session() -> requests.Session:
-    session = getattr(_local, "session", None)
-    if session is None:
-        session = requests.Session()
-        proxy = config.proxy_url()
-        if proxy:
-            session.proxies = {"http": proxy, "https": proxy}
-        _local.session = session
-    return session
-
-
-MAX_PAGE_BYTES = 12_000_000  # pages bigger than this are not worth parsing (512 MB host)
-_RETRY_STATUSES = (429, 500, 502, 503, 504)
-
-
-def _note_fetch(ok: bool) -> None:
-    """Per-thread fetch outcome counters, used to tell 'site is down' apart
-    from 'site answered but simply has no match for this query'."""
-    if ok:
-        _local.fetch_ok = getattr(_local, "fetch_ok", 0) + 1
-    else:
-        _local.fetch_fail = getattr(_local, "fetch_fail", 0) + 1
-
-
-def _fetch_snapshot() -> tuple[int, int]:
-    return (getattr(_local, "fetch_ok", 0), getattr(_local, "fetch_fail", 0))
-
-
-def _fetch_delta(before: tuple[int, int]) -> tuple[int, int]:
-    ok, fail = _fetch_snapshot()
-    return (ok - before[0], fail - before[1])
-
-
-def _fetchable_url(url: Any) -> bool:
-    if not isinstance(url, str) or not url.strip():
-        return False
-    try:
-        parts = urlsplit(url.strip())
-    except ValueError:
-        return False
-    return parts.scheme in ("http", "https") and bool(parts.netloc)
-
-
-def _looks_blocked(text: Any) -> bool:
-    """True when a 200 page is really a bot-wall (Cloudflare/DDOS-Guard
-    challenge) rather than content: no adapter can parse results out of it,
-    and for mirror fleets the next mirror should be tried instead."""
-    if not isinstance(text, str) or not text:
-        return False
-    head = text[:8192].lower()
-    if "/cdn-cgi/challenge-platform/" in head:
-        return True
-    if "checking your browser" in head and "cloudflare" in head:
-        return True
-    if "attention required" in head and "| cloudflare" in head:
-        return True
-    if "just a moment" in head and ("challenges.cloudflare.com" in head
-                                    or "cf-turnstile" in head
-                                    or "checking your browser" in head):
-        return True
-    if "enable javascript and cookies to continue" in head:
-        return True
-    return "verify you are human" in head and ("cloudflare" in head or "turnstile" in head)
-
-
-def _retry_delay(resp: Any) -> float:
-    headers = getattr(resp, "headers", None) or {}
-    try:
-        raw = headers.get("Retry-After") or headers.get("retry-after")
-    except Exception:
-        raw = None
-    if raw:
-        try:
-            return max(0.0, min(float(str(raw).strip()), 3.0))
-        except ValueError:
-            pass
-    return 0.25
-
-
-def _resp_too_big(resp: Any) -> bool:
-    headers = getattr(resp, "headers", None) or {}
-    try:
-        length = headers.get("Content-Length") or headers.get("content-length")
-    except Exception:
-        length = None
-    if length:
-        try:
-            if int(length) > MAX_PAGE_BYTES:
-                return True
-        except (TypeError, ValueError):
-            pass
-    content = getattr(resp, "content", None)
-    return isinstance(content, (bytes, bytearray)) and len(content) > MAX_PAGE_BYTES
-
-
-def _request(method: str, url: str, base: str = "", timeout: Any = 15, **kw) -> requests.Response | None:
-    """One hardened fetch used by every site adapter: http(s) URLs only,
-    separate connect/read timeouts, one retry on transient failures
-    (connection errors and 429/5xx, honouring Retry-After), a page-size cap,
-    bot-wall detection, and per-thread outcome counters for health."""
-    if not _fetchable_url(url):
-        _note_fetch(False)
-        return None
+def _get(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
     headers = {**BASE_HEADERS, **kw.pop("headers", {})}
     if base:
         headers["Referer"] = base
-    if isinstance(timeout, (tuple, list)):
-        limit: Any = tuple(timeout)
-    else:
-        limit = (min(5, timeout), timeout)
-    for attempt in (0, 1):
-        try:
-            resp = getattr(_session(), method)(url, headers=headers, timeout=limit, **kw)
-        except Exception as exc:
-            log.debug("%s %s failed: %r", method.upper(), url, exc)
-            if attempt == 0:
-                time.sleep(0.25)
-                continue
-            _note_fetch(False)
-            return None
-        if getattr(resp, "status_code", None) in _RETRY_STATUSES and attempt == 0:
-            time.sleep(_retry_delay(resp))
-            continue
-        if getattr(resp, "status_code", None) != 200:
-            _note_fetch(False)
-            return resp
-        if _resp_too_big(resp):
-            log.debug("GET %s page too large, skipped", url)
-            _note_fetch(False)
-            return None
-        if _looks_blocked(getattr(resp, "text", "")):
-            log.debug("GET %s returned a bot-wall page, skipped", url)
-            _note_fetch(False)
-            return None
-        _note_fetch(True)
-        return resp
-    return None
-
-
-def _get(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
-    return _request("get", url, base, timeout, **kw)
+    try:
+        return requests.get(url, headers=headers, timeout=timeout, **kw)
+    except Exception as exc:
+        log.debug("GET %s failed: %r", url, exc)
+        return None
 
 
 def _post(url: str, base: str = "", timeout: int = 15, **kw) -> requests.Response | None:
-    return _request("post", url, base, timeout, **kw)
-
-
-def _soup(html: Any) -> BeautifulSoup:
-    if html is None:
-        html = ""
-    elif isinstance(html, (bytes, bytearray)):
-        html = bytes(html).decode("utf-8", "ignore")
-    elif not isinstance(html, str):
-        html = str(html)
-    if len(html) > MAX_PAGE_BYTES:  # keep the parser (and RAM) bounded
-        html = html[:MAX_PAGE_BYTES]
-    return BeautifulSoup(html, "html.parser")
-
-
-def _clean(text: Any) -> str:
-    """Whitespace-collapsed text from anything a scraper hands us: scraped
-    JSON fields are not always strings, and .split() must never crash."""
-    if text is None:
-        return ""
-    if not isinstance(text, str):
-        text = str(text)
-    return " ".join(text.split())
-
-
-# ------------------------------------------------------------------ stream extraction
-# Episode pages hide the real media URL in many shapes: plain quoted links,
-# flowplayer data-item JSON, data-* attributes, p.a.c.k.e.r-packed scripts and
-# base64 (atob) blobs. Harvest them all; direct media first, embeds last.
-_AD_HOSTS = ("adsterra", "propellerads", "popcash", "exoclick", "trafficjunky",
-             "juicyads", "hilltopads", "onclickads", "zeropark", "richads",
-             "googletagmanager", "doubleclick", "magsrv", "syndication")
-_JUNK_TOKENS = ("trailer", "preview", "_snapshot", "poster", "sample", "sprite")
-_MEDIA_EXTS = (".m3u8", ".mp4", ".webm")
-_RX_M3U8 = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.m3u8(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
-_RX_MP4 = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.mp4(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
-_RX_WEBM = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.webm(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
-_RX_REL_MEDIA = re.compile(r"[\"'](\/(?!\/)[^\"'\s<>]+?\.(?:m3u8|mp4|webm)(?:\?[^\"'\s<>]*)?)[\"']")
-_PACKED_RX = re.compile(r"\}\(\s*'(?P<p>(?:\\.|[^'\\])*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'(?P<s>(?:\\.|[^'\\])*)'\.split\('\|'\)")
-_B64_RX = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
-_TOKEN_RX = re.compile(r"[0-9A-Za-z_$]+")
-_MEDIA_ATTRS = ("data-video", "data-source", "data-file", "data-mp4", "data-hls",
-                "data-stream", "data-url", "data-m3u8", "data-play", "data-link")
-_EMBED_HINTS = ("/embed", "/e/", "player", "stream", "/play", "iframe", "/v/")
-
-
-def _clean_found_url(u: Any) -> str:
-    u = _htmlmod.unescape(u if isinstance(u, str) else str(u or ""))
-    u = (u.replace("\\/", "/").replace("\\u002F", "/")
-          .replace("\\u0026", "&").replace("\\u003D", "="))
-    return u.strip().rstrip(",;)")
-
-
-_AD_SEGMENTS = {"ad", "ads", "promo", "commercial", "advertisement", "sponsor",
-                "preroll", "midroll", "banner"}
-
-
-def _safe_urlsplit(u: Any):
-    """urlsplit that never raises: scraped URLs regularly contain broken
-    bracket literals, which make urlsplit raise ValueError."""
+    headers = {**BASE_HEADERS, **kw.pop("headers", {})}
+    if base:
+        headers["Referer"] = base
     try:
-        return urlsplit(u if isinstance(u, str) else str(u or ""))
-    except ValueError:
-        return urlsplit("")
+        return requests.post(url, headers=headers, timeout=timeout, **kw)
+    except Exception as exc:
+        log.debug("POST %s failed: %r", url, exc)
+        return None
 
 
-def _url_is_junk(u: Any) -> bool:
-    u = u if isinstance(u, str) else str(u or "")
-    low = u.lower()
-    if any(x in low for x in _JUNK_TOKENS):
-        return True
-    parts = _safe_urlsplit(u) if "://" in u else None
-    host = parts.netloc.lower() if parts else ""
-    if any(x in host for x in _AD_HOSTS):
-        return True
-    if host.split(".")[0] in ("ad", "ads"):
-        return True
-    # whole path/filename tokens like /ads/, promo-clip.mp4, ad123 — exact
-    # tokens only, so "download"/"adventure" episodes are never caught
-    path = parts.path.lower() if parts else low
-    return bool(set(re.split(r"[/._\-]+", path)) & _AD_SEGMENTS)
+def _soup(html: str) -> BeautifulSoup:
+    return BeautifulSoup(html or "", "html.parser")
 
 
-def _pack_token(i: int, radix: int) -> str:
-    """A packed-JS dictionary index in base `radix` (p.a.c.k.e.r alphabet)."""
-    digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    if i <= 0:
-        return "0"
-    out = ""
-    while i:
-        out = digits[i % radix] + out
-        i //= radix
-    return out
-
-
-def _packed_texts(text: str) -> list[str]:
-    """Unpack Dean-Edwards-packed scripts (still used by many embed players)."""
-    out: list[str] = []
-    for m in _PACKED_RX.finditer(text):
-        if len(out) >= 6:
-            break
-        payload = re.sub(r"\\(.)", r"\1", m.group("p"))
-        symbols = re.sub(r"\\(.)", r"\1", m.group("s")).split("|")
-        radix, count = int(m.group(2)), int(m.group(3))
-        if not (2 <= radix <= 62) or count <= 0 or len(payload) > 2_000_000:
-            continue
-        table: dict[str, str] = {}
-        for i in range(count):
-            sym = symbols[i] if i < len(symbols) else ""
-            tok = _pack_token(i, radix)
-            table[tok] = sym or tok
-        out.append(_TOKEN_RX.sub(lambda mo: table.get(mo.group(0), mo.group(0)), payload))
-    return out
-
-
-def _b64_texts(text: str) -> list[str]:
-    """Decode base64 blobs (atob(...) players) that hide media URLs."""
-    out: list[str] = []
-    tried = 0
-    for m in _B64_RX.finditer(text):
-        if tried >= 40 or len(out) >= 6:
-            break
-        tok = m.group(0)
-        if tok.isdigit():
-            continue
-        s = tok.replace("-", "+").replace("_", "/")
-        s += "=" * (-len(s) % 4)
-        tried += 1
-        try:
-            dec = base64.b64decode(s).decode("utf-8", "ignore")
-        except Exception:
-            continue
-        if "://" in dec and any(ext in dec.lower() for ext in _MEDIA_EXTS):
-            out.append(dec)
-    return out
+def _clean(text: str) -> str:
+    return " ".join((text or "").split())
 
 
 def _streams_from_html(html: str, page_url: str = "") -> list[str]:
-    """Find playable URLs in an episode page: direct mp4/m3u8/webm first,
-    then embed-player pages. Looks through packed JS and base64 blobs too —
-    plenty of players hide the real stream URL in one of those."""
-    if isinstance(html, (bytes, bytearray)):
-        html = bytes(html).decode("utf-8", "ignore")
-    if not isinstance(html, str) or not html:
-        return []
-    if len(html) > MAX_PAGE_BYTES:
-        html = html[:MAX_PAGE_BYTES]
-    direct: list[str] = []
-    embeds: list[str] = []
-    seen: set[str] = set()
-
-    def add(lst: list[str], u: Any) -> None:
-        try:
-            u = _clean_found_url(u)
-            if not u or u in seen:
-                return
-            if u.startswith("//"):
-                u = "https:" + u
-            elif page_url and not u.startswith(("http://", "https://")):
-                u = urljoin(page_url, u)
-            if _url_is_junk(u):
-                return
-        except Exception:
-            return  # one broken harvested URL must not lose the rest
-        seen.add(u)
-        lst.append(u)
-
-    def harvest(text: str) -> None:
-        for rx in (_RX_M3U8, _RX_MP4, _RX_WEBM):
-            for found in rx.findall(text):
-                add(direct, found)
-        for found in _RX_REL_MEDIA.findall(text):
-            add(direct, found)
-
-    harvest(html)
-    for text in _packed_texts(html):
-        harvest(text)
-    for text in _b64_texts(html):
-        harvest(text)
-
-    # flowplayer-style data-item JSON sources (double- or single-quoted)
-    blobs = re.findall(r'data-item="([^"]+)"', html) + re.findall(r"data-item='([^']+)'", html)
-    for blob in blobs:
-        try:
-            data = json.loads(_htmlmod.unescape(blob))
-        except Exception:
-            continue
-        for src in (data.get("sources") or []) if isinstance(data, dict) else []:
-            if isinstance(src, dict) and src.get("src"):
-                add(direct, str(src["src"]))
-
-    soup = _soup(html)
-    for tag in soup.find_all(True):
-        for attr in _MEDIA_ATTRS:
-            v = tag.get(attr)
-            if not isinstance(v, str) or not v:
+    """Find playable URLs in an episode page: mp4, m3u8, or video iframes."""
+    out: list[str] = []
+    for pattern in (r'https?://[^"\'<>]+?\.m3u8(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)',
+                    r'https?://[^"\'<>]+?\.mp4(?:\?[^"\'<>]*)?(?=["\'<>\s]|$)'):
+        for found in re.findall(pattern, html):
+            found = found.replace("\\/", "/").replace("\\u0026", "&").strip().rstrip(",;")
+            if found in out:
                 continue
-            low = v.lower()
-            path = low.split("?", 1)[0]
-            if any(path.endswith(ext) for ext in _MEDIA_EXTS):
-                add(direct, v)
-            elif low.startswith(("http://", "https://", "//")) and any(x in low for x in _EMBED_HINTS):
-                add(embeds, v)
-        if tag.name in ("video", "source", "embed"):
-            for attr in ("src", "data-src"):
-                v = tag.get(attr)
-                if isinstance(v, str) and v:
-                    add(direct, v)
-        elif tag.name == "object":
-            v = tag.get("data")
-            if isinstance(v, str) and v.lower().split("?", 1)[0].endswith(_MEDIA_EXTS):
-                add(direct, v)
-
-    # iframes (embed players) — skip ad/analytics widgets
-    for tag in soup.select("iframe[src], iframe[data-src]"):
-        u = tag.get("src") or tag.get("data-src") or ""
-        low = u.lower()
-        if not u or any(x in low for x in ("googletagmanager", "doubleclick", "discord", "facebook", "magsrv")):
+            low = found.lower()
+            if any(x in low for x in ("trailer", "preview", "_snapshot", "poster", "sample")):
+                continue
+            out.append(found)
+    # data-item JSON (flowplayer sources)
+    for blob in re.findall(r'data-item="([^"]+)"', html):
+        try:
+            import html as _html
+            data = json.loads(_html.unescape(blob))
+            for src in data.get("sources") or []:
+                u = src.get("src")
+                if u and u not in out:
+                    out.append(u)
+        except Exception:
+            pass
+    # JSON-LD VideoObject: embedUrl / contentUrl (common on WordPress tubes)
+    for blob in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S | re.I):
+        for m in re.findall(r'"(?:embedUrl|contentUrl)"\s*:\s*"([^"]+)"', blob):
+            u = m.replace("\\/", "/").replace("\\u0026", "&")
+            if u.startswith("http") and u not in out:
+                out.append(u)
+    # video/source tags
+    soup = _soup(html)
+    for tag in soup.select("video[src], video source[src]"):
+        u = tag.get("src")
+        if u and u not in out:
+            out.append(urljoin(page_url, u) if page_url and not u.startswith("http") else u)
+    # iframes (embed players) — skip ads and social share widgets
+    skip = ("googletagmanager", "doubleclick", "ads", "discord", "facebook", "magsrv",
+            "twitter.com", "x.com/", "reddit.com", "t.me/", "telegram", "pinterest",
+            "adtng", "exoclick", "trafficjunky", "juicyads", "popads", "propeller",
+            "share", "signin", "login", "google.com", "bsky.app", "whatsapp", "linkedin",
+            "vk.com", "mastodon", "greentrafsa", "widget", "ok.ru", "tumblr", "getpocket",
+            "evernote", "line.me", "flipboard", "instapaper", "scoop.it", "diigo")
+    for tag in soup.select("iframe[src]"):
+        u = tag.get("src")
+        if not u or any(x in u.lower() for x in skip):
             continue
-        host = urlsplit(u).netloc.lower()
-        if any(x in host for x in _AD_HOSTS) or "ads" in host.split(".")[0]:
-            continue
-        add(embeds, u)
-    return direct[:12] + embeds[:6]
+        if u.startswith("//"):
+            u = "https:" + u
+        elif u.startswith("/") and page_url:
+            u = urljoin(page_url, u)
+        if u not in out:
+            out.append(u)
+    return out
 
 
 def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
@@ -449,10 +153,9 @@ def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
         for item in items:
             if not isinstance(item, dict):
                 continue
-            agg = item.get("aggregateRating")
-            if isinstance(agg, dict):
+            if item.get("aggregateRating"):
                 try:
-                    meta["rating"] = round(float(agg.get("ratingValue")), 1)
+                    meta["rating"] = round(float(item["aggregateRating"].get("ratingValue")), 1)
                 except (TypeError, ValueError):
                     pass
             if item.get("datePublished") and not meta.get("year"):
@@ -484,11 +187,6 @@ def _page_meta(soup: BeautifulSoup) -> dict[str, Any]:
     return meta
 
 
-def _bare_host(host: str) -> str:
-    host = (host or "").lower()
-    return host[4:] if host.startswith("www.") else host
-
-
 @dataclass
 class Site:
     key: str
@@ -498,7 +196,6 @@ class Site:
     series: Callable[[str], dict[str, Any] | None] = field(repr=False, default=None)
     sources: Callable[[str, str], list[str]] = field(repr=False, default=None)
     prefix: str = ""
-    domains: tuple[str, ...] = ()
 
     def sid(self, raw: str) -> str:
         return f"{self.prefix or self.key}:{raw}"
@@ -556,9 +253,6 @@ def _wp_anime_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
             m = re.search(r"(\d+(?:\.\d+)?)", _clean(link.get_text())) or re.search(r"episode-(\d+)", full)
             num = m.group(1) if m else str(len(episodes) + 1)
         episodes.append({"num": num, "title": f"Episode {num}", "url": full})
-    if not episodes:
-        # theme variant without .eplister markup: generic episode-link scan
-        episodes = _scan_episode_links(soup, base, url)
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
@@ -607,34 +301,22 @@ def _ah_series(url: str) -> dict[str, Any] | None:
     node = soup.select_one("h1, .infoname")
     title = _clean(node.get_text()) if node else url.split("=")[-1]
     episodes, seen = [], set()
-
-    def _add(hash_: str, num: str) -> None:
-        if not hash_ or hash_ in seen:
-            return
+    for a in soup.select("a[onclick*='gatea']"):
+        m = re.search(r"gatea\(\s*[\"']([a-f0-9]+)[\"']", a.get("onclick") or "")
+        if not m:
+            continue
+        hash_ = m.group(1)
+        if hash_ in seen:
+            continue
         seen.add(hash_)
-        # url carries the series page: gate.php asks for it as Referer
-        episodes.append({"num": num, "title": f"Episode {num}", "url": url, "hash": hash_})
-
-    def _num_of(a, fallback: int) -> str:
-        node = a.select_one(".watch2")
-        num = _clean(node.get_text()) if node else ""
+        num_node = a.select_one(".watch2")
+        label = _clean(a.get_text())
+        num = _clean(num_node.get_text()) if num_node else ""
         if not num:
-            m2 = re.search(r"(\d+(?:\.\d+)?)", _clean(a.get_text()))
-            num = m2.group(1) if m2 else str(fallback)
-        return num
-
-    # Episode links call JS gatea('KEY') — layouts vary: onclick or
-    # javascript: href, quoted or bare token, hex or mixed-case keys.
-    for a in soup.select("a[onclick*='gatea'], a[href*='gatea']"):
-        blob = f"{a.get('onclick') or ''} {a.get('href') or ''}"
-        m = re.search(r"gatea\(\s*['\"]?([A-Za-z0-9_\-]{4,})['\"]?", blob)
-        if m:
-            _add(m.group(1), _num_of(a, len(episodes) + 1))
-    if not episodes:  # fallback: plain gate.php links carrying the key
-        for a in soup.select("a[href*='gate.php']"):
-            m = re.search(r"[?&](?:key|k|hash)=([A-Za-z0-9_\-]+)", a.get("href") or "")
-            if m:
-                _add(m.group(1), _num_of(a, len(episodes) + 1))
+            m2 = re.search(r"(\d+(?:\.\d+)?)", label)
+            num = m2.group(1) if m2 else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}",
+                         "url": "https://animeheaven.me/gate.php", "hash": hash_})
     episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         # Newer AnimeHeaven layouts hide episode hashes behind JS; return no episodes so the
@@ -648,112 +330,24 @@ def _ah_series(url: str) -> dict[str, Any] | None:
     return info
 
 
-def _ah_fetch_gate(hash_: str, referer: str) -> str:
-    """GET gate.php with the episode key; returns the HTML, following one
-    meta-refresh / JS redirect (gate pages sometimes bounce through a
-    second page before showing the player)."""
-    session = requests.Session()
-    session.headers.update(BASE_HEADERS)
-    session.cookies.set("key", hash_, domain="animeheaven.me", path="/")
-    headers = {"Referer": referer, "Cookie": f"key={hash_}"}
-    try:
-        r = session.get("https://animeheaven.me/gate.php", timeout=15, headers=headers)
-    except Exception:
-        return ""
-    html = r.text or ""
-    if "<video" not in html and ".mp4" not in html and ".m3u8" not in html:
-        m = (re.search(r'http-equiv="refresh"[^>]*content="[^"]*url=([^"\s]+)', html, re.I)
-             or re.search(r'location(?:\.href)?\s*=\s*["\']([^"\']+)', html))
-        if m:
-            try:
-                r2 = session.get(urljoin("https://animeheaven.me/gate.php", m.group(1)), timeout=15, headers=headers)
-                if r2.text:
-                    html = r2.text
-            except Exception:
-                pass
-    return html
-
-
 def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
     if not hash_:
         return [ep_url]
-    referer = ep_url if (ep_url or "").startswith("http") else "https://animeheaven.me/"
-    html = _ah_fetch_gate(hash_, referer)
-    if not html:
+    session = requests.Session()
+    session.headers.update(BASE_HEADERS)
+    session.cookies.set("key", hash_, domain="animeheaven.me")
+    try:
+        r = session.get("https://animeheaven.me/gate.php", timeout=15,
+                        headers={"Referer": "https://animeheaven.me/"})
+    except Exception:
         return []
-    found = _streams_from_html(html, "https://animeheaven.me/gate.php")
+    found = _streams_from_html(r.text, "https://animeheaven.me/")
     return found or ["https://animeheaven.me/gate.php"]
 
 
 # ------------------------------------------------------------------ HAnime.tv (API)
-def _hanime_query_variants(query: str) -> list[str]:
-    """Progressively looser search texts. The index may title a work
-    differently from what the user typed ('My Mother: The Animation' vs
-    'My Mother The Animation' vs just 'My Mother'), so retry looser."""
-    base = " ".join((query or "").split())
-    out: list[str] = []
-
-    def add(v: str) -> None:
-        v = " ".join(re.sub(r"[^\w\s]", " ", v or "").split()).strip()
-        if v and v.lower() not in {x.lower() for x in out}:
-            out.append(v)
-
-    add(base)
-    words = base.split()
-    while words and words[-1].strip(".,:!?").lower() in ("the", "animation", "movie", "ova", "special", "series"):
-        words = words[:-1]
-    add(" ".join(words))
-    for n in (3, 2):
-        if len(words) >= n:
-            add(" ".join(words[:n]))
-    return out[:4]
-
-
-def _hanime_hits(data) -> list[dict[str, Any]]:
-    """Normalize the search API payload: a list, a JSON string, or a dict
-    wrapping the list under hits/results/videos/items/data."""
-    if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except ValueError:
-            return []
-    if isinstance(data, dict):
-        for key in ("hits", "results", "videos", "items", "data"):
-            if key in data:
-                return _hanime_hits(data[key])
-        return []
-    if isinstance(data, list):
-        out = []
-        for hit in data:
-            if isinstance(hit, str):
-                try:
-                    hit = json.loads(hit)
-                except ValueError:
-                    continue
-            if isinstance(hit, dict):
-                out.append(hit)
-        return out
-    return []
-
-
-def _hanime_rows(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    out, seen = [], set()
-    for hit in hits[:20]:
-        slug = hit.get("slug") or hit.get("video_slug") or hit.get("id")
-        if not slug or str(slug) in seen:
-            continue
-        seen.add(str(slug))
-        out.append({"id": f"hanime:{slug}",
-                    "title": _clean(hit.get("name") or hit.get("title") or str(slug)),
-                    "url": f"https://hanime.tv/videos/hentai/{slug}",
-                    "cover": (hit.get("cover_url") or hit.get("poster_url")
-                              or hit.get("cover") or hit.get("poster") or ""),
-                    "source": "HAnime.tv"})
-    return out
-
-
-def _hanime_search_api(text: str) -> list[dict[str, Any]]:
-    payload = {"search_text": text, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
+def _hanime_search(query: str) -> list[dict[str, Any]]:
+    payload = {"search_text": query, "tags": [], "tags_mode": "AND", "brands": [], "blacklist": [],
                "order_by": "created_at_unix", "ordering": "desc", "page": 0}
     r = _post("https://search.htv-services.com", base="https://hanime.tv/", json=payload,
               headers={"Origin": "https://hanime.tv", "Content-Type": "application/json"})
@@ -763,54 +357,31 @@ def _hanime_search_api(text: str) -> list[dict[str, Any]]:
         data = r.json()
     except ValueError:
         return []
-    return _hanime_rows(_hanime_hits(data))
-
-
-def _hanime_search_html(query: str) -> list[dict[str, Any]]:
-    """Fallback when the search API is down: scrape the site's search page."""
-    for url in (f"https://hanime.tv/search?query={quote_plus(query)}",
-                f"https://hanime.tv/search/{quote_plus(query)}"):
-        r = _get(url, base="https://hanime.tv/")
-        if not r or r.status_code != 200:
+    hits = data.get("hits")
+    if isinstance(hits, str):
+        try:
+            hits = json.loads(hits)
+        except ValueError:
+            hits = []
+    out = []
+    for hit in (hits or [])[:20]:
+        slug = hit.get("slug")
+        if not slug:
             continue
-        soup = _soup(r.text)
-        out, seen = [], set()
-        for a in soup.select("a[href*='/videos/hentai/']"):
-            href = urljoin("https://hanime.tv/", a.get("href") or "")
-            m = re.search(r"/videos/hentai/([^/?#]+)", href)
-            if not m or m.group(1) in seen:
-                continue
-            seen.add(m.group(1))
-            title = _clean(a.get("title") or a.get_text()) or m.group(1).replace("-", " ").title()
-            img = a.select_one("img")
-            out.append({"id": f"hanime:{m.group(1)}", "title": title, "url": href,
-                        "cover": (img.get("src") or "") if img else "", "source": "HAnime.tv"})
-            if len(out) >= 20:
-                break
-        if out:
-            return out
-    return []
-
-
-def _hanime_search(query: str) -> list[dict[str, Any]]:
-    for variant in _hanime_query_variants(query):
-        rows = _hanime_search_api(variant)
-        if rows:
-            return rows
-    return _hanime_search_html(query)
+        out.append({"id": f"hanime:{slug}", "title": _clean(hit.get("name") or slug),
+                    "url": f"https://hanime.tv/videos/hentai/{slug}",
+                    "cover": hit.get("cover_url") or hit.get("poster_url") or "", "source": "HAnime.tv"})
+    return out
 
 
 def _hanime_series(slug: str) -> dict[str, Any] | None:
+    r = _get(f"https://hanime.tv/rapi/v7/video?id={slug}", base="https://hanime.tv/")
     data = {}
-    for version in ("v7", "v8"):  # rollout fallback if the API version moves
-        r = _get(f"https://hanime.tv/rapi/{version}/video?id={slug}", base="https://hanime.tv/")
-        if r and r.status_code == 200:
-            try:
-                data = r.json()
-            except ValueError:
-                data = {}
-        if data.get("hentai_video"):
-            break
+    if r and r.status_code == 200:
+        try:
+            data = r.json()
+        except ValueError:
+            data = {}
     hv = data.get("hentai_video") or {}
     title = hv.get("name") or slug.replace("-", " ").title()
     cover = hv.get("cover_url") or ""
@@ -1356,13 +927,22 @@ def _hmama_series(url: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------ generic real-site adapter
-_SEARCH_FALLBACKS = ("/?s={q}", "/?q={q}", "/search?q={q}", "/search?keyword={q}",
-                     "/filter?keyword={q}", "/search/{q}")
-
-
-def _parse_search_page(soup: BeautifulSoup, base: str, name: str, prefix: str,
-                       link_regex: str) -> list[dict[str, Any]]:
-    """Parse generic result cards out of a search page's HTML."""
+def _generic_search(base: str, name: str, prefix: str, search_path: str,
+                    link_regex: str, query: str) -> list[dict[str, Any]]:
+    """Search a site with its own search URL; parse result cards generically."""
+    base = base.rstrip("/")
+    if "{q}" in search_path:
+        url = base + search_path.format(q=quote_plus(query))
+    else:
+        url = base + search_path
+        params = {"q": query} if "=" not in search_path else None
+    try:
+        r = _get(url, base=base + "/", params=params if "{q}" not in search_path and "=" not in search_path else None)
+    except Exception:
+        r = None
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
     out, seen = [], set()
     rx = re.compile(link_regex, re.I)
     generic = {"play", "watch", "watch now", "watch online", "details", "more info", "more",
@@ -1371,7 +951,9 @@ def _parse_search_page(soup: BeautifulSoup, base: str, name: str, prefix: str,
                "surprise me", "home", "login", "register", "trending", "popular", "latest",
                "sub", "dub", "tv", "movie", "ova", "ona", "special", "episodes", "browse",
                "top airing", "trending anime", "new releases", "new release", "english subbed",
-               "uncensored", "categories", "search", "most popular", "latest episodes"}
+               "uncensored", "categories", "search", "most popular", "latest episodes",
+               "videos", "watchlist", "doujinshi", "new", "newest", "all", "list",
+               "recently added", "recently updated", "top rated", "favorites", "history"}
     for a in soup.select("a[href]"):
         href = a.get("href") or ""
         if not rx.search(href):
@@ -1432,109 +1014,6 @@ def _parse_search_page(soup: BeautifulSoup, base: str, name: str, prefix: str,
     return out
 
 
-def _generic_search(base: str, name: str, prefix: str, search_path: str,
-                    link_regex: str, query: str) -> list[dict[str, Any]]:
-    """Search a site with its own search URL; when that yields nothing, fall
-    back to the common search URLs on the same site (/?s=, /?q=, /search?...).
-    Sites move their search endpoints often — this keeps them searchable."""
-    base = base.rstrip("/")
-    q = quote_plus(query)
-    urls: list[tuple[str, dict | None]] = []
-
-    def add(url: str, params: dict | None = None) -> None:
-        if url and all(url != u for u, _ in urls):
-            urls.append((url, params))
-
-    if "{q}" in search_path:
-        add(base + search_path.format(q=q))
-    elif search_path.endswith("="):
-        add(base + search_path + q)
-    elif search_path:
-        add(base + search_path, {"q": query})
-    else:
-        add(base + "/", {"q": query})
-    for pat in _SEARCH_FALLBACKS:
-        add(base + pat.format(q=q))
-    for idx, (url, params) in enumerate(urls[:4]):
-        try:
-            r = _get(url, base=base + "/", timeout=10 if idx == 0 else 5, params=params)
-        except Exception:
-            r = None
-        if not r or r.status_code != 200:
-            continue
-        out = _parse_search_page(_soup(r.text), base, name, prefix, link_regex)
-        if out:
-            return out
-    return []
-
-
-_EP_LABEL_RX = re.compile(r"^\s*(?:episode|ep|e|#)\s*[-_]?\s*(\d+(?:\.\d+)?)\s*$", re.I)
-_EP_LABEL_HEAD_RX = re.compile(r"^\s*(?:episode|ep)\s*[-_]?\s*(\d+(?:\.\d+)?)\b", re.I)
-_EP_HREF_RX = re.compile(
-    r"(?:episode[-_/]?(\d+(?:\.\d+)?)|/ep[-_/]?(\d+(?:\.\d+)?)(?:[/_?#]|$)"
-    r"|[?&]ep=(\d+(?:\.\d+)?)|/e/(\d+(?:\.\d+)?)(?:[/_?#]|$)|/watch/(\d+(?:\.\d+)?)(?:[/_?#]|$))", re.I)
-
-
-def _ep_num_from_href(href: str) -> str:
-    m = _EP_HREF_RX.search(href or "")
-    if not m:
-        return ""
-    return next((g for g in m.groups() if g), "")
-
-
-def _scan_episode_links(soup: BeautifulSoup, base: str, page_url: str) -> list[dict[str, Any]]:
-    """Episode links on a series page: episode-ish hrefs (incl. decimals like
-    episode-12.5) plus exact "EP n" labels. Only links belonging to THIS series
-    count — the page slug guards against sidebar/related junk, except inside an
-    episode-list container where numeric watch ids (/watch/99120) are normal."""
-    page_parts = [part for part in urlsplit(page_url).path.split("/") if part]
-    slug = ""
-    for part in reversed(page_parts):
-        if not re.fullmatch(r"(?:ep|episode)[-_]?[\d.]+", part, re.I) and not re.fullmatch(r"[\d.]+", part):
-            slug = part.lower()
-            break
-    slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
-    episodes, seen = [], set()
-    for a in soup.select("a[href]"):
-        href = (a.get("href") or "").strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:")):
-            continue
-        full = urljoin(base + "/", href)
-        if full in seen or full.rstrip("/") == page_url.rstrip("/"):
-            continue
-        low = full.lower()
-        label = _clean(a.get("title") or a.get_text())
-        label_m = _EP_LABEL_RX.match(label)
-        num = _ep_num_from_href(full)
-        if not num:
-            if label_m:
-                num = label_m.group(1)
-            else:
-                m2 = _EP_LABEL_HEAD_RX.match(label)
-                if m2 and any(x in low for x in ("/watch/", "/play/", "/episode", "/ep/")):
-                    num = m2.group(1)
-                else:
-                    continue
-        slug_ok = not slug or slug in low or (slug_stem and slug_stem in low)
-        if not slug_ok:
-            node, in_ep_list = a, False
-            for _ in range(4):
-                node = node.parent
-                if node is None:
-                    break
-                marker = (" ".join(node.get("class") or []) + " " + (node.get("id") or "")).lower()
-                if "episod" in marker:
-                    in_ep_list = True
-                    break
-            if not in_ep_list:
-                continue  # belongs to another anime (sidebar/recommendation)
-        seen.add(full)
-        title = label[:80] if label and not label_m and re.search(r"[A-Za-z]", label) else f"Episode {num}"
-        episodes.append({"num": num, "title": title, "url": full})
-    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
-    return episodes
-
-
 def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     base = base.rstrip("/")
     r = _get(url, base=base + "/")
@@ -1545,7 +1024,37 @@ def _generic_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
     title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
     og = soup.select_one('meta[property="og:image"]')
     cover = og.get("content", "") if og else ""
-    episodes = _scan_episode_links(soup, base, url)
+    # Only links belonging to THIS series count: compare against the page slug
+    # so sidebar/related episodes from other anime are never listed.
+    page_parts = [part for part in urlsplit(url).path.split("/") if part]
+    slug = ""
+    for part in reversed(page_parts):
+        if not re.fullmatch(r"(?:ep|episode)[-_]?\d+", part, re.I) and not re.fullmatch(r"\d+", part):
+            slug = part.lower()
+            break
+    slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
+    episodes, seen = [], set()
+    share_domains = ("facebook.com", "twitter.com", "x.com/", "reddit.com", "t.me/", "pinterest.",
+                     "google.com", "signin", "login", "whatsapp", "linkedin", "vk.com",
+                     "bsky.app", "mastodon", "ok.ru", "connect.ok.ru")
+    for a in soup.select("a[href]"):
+        href = a.get("href") or ""
+        if any(x in href.lower() for x in share_domains):
+            continue
+        if not re.search(r"(episode[-_/]?\d+|/ep-?\d+|\?ep=\d+|/watch/|/episode/|/ep/\d+|/ep/\d+|/e/\d+)", href, re.I):
+            continue
+        full = urljoin(base + "/", href)
+        if full in seen or full.rstrip("/") == url.rstrip("/"):
+            continue
+        low = full.lower()
+        if slug and slug not in low and (not slug_stem or slug_stem not in low):
+            continue  # belongs to another anime (sidebar/recommendation)
+        seen.add(full)
+        label = _clean(a.get("title") or a.get_text())
+        m = re.search(r"(?:episode|ep)[-_/ ]?(\d+)", full, re.I) or re.search(r"(\d+(?:\.\d+)?)", label)
+        num = m.group(1) if m else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}" if num else (label[:80] or "Episode"), "url": full})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
     if not episodes:
         episodes = [{"num": "1", "title": title, "url": url}]
     info = {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
@@ -1558,217 +1067,17 @@ def _generic_sources(ep_url: str) -> list[str]:
     if not r or r.status_code != 200:
         return [ep_url]
     found = _streams_from_html(r.text, ep_url)
-    if not found:
-        return [ep_url]
-    # embed-only results (megacloud/gogoplay players) get resolved to the real
-    # stream through the dedicated extractors; direct media passes through
-    return anime_extractors.deepen(found, ep_url)
+    return found or [ep_url]
 
 
 def _generic_site(key: str, name: str, base: str, search_path: str = "/?s=",
                   link_regex: str = r"/anime/|/watch/|/series/", adult: bool = False) -> Site:
     return Site(
         key=key, name=name, adult=adult, prefix=key,
-        domains=(_bare_host(urlsplit(base).hostname or ""),),
         search=lambda q, b=base, n=name, k=key, sp=search_path, lr=link_regex: _generic_search(b, n, k, sp, lr, q),
         series=lambda url, b=base, k=key: _generic_series(b, k, url),
         sources=lambda ep, h="": _generic_sources(ep),
     )
-
-
-# ---------------------------------------------------------- HiAnime (native API)
-# Ported from ani-cli v5's HiAnime scrape (via AnimeDL): the mirror fleet all
-# runs the same app — search page -> /api/theme/episode/list/<id> ->
-# /api/theme/episode/servers -> base64 server hash -> ZokoAnime embed ->
-# window.__P XOR blob ("otaku-embed-v1") -> master m3u8. Cloudflare is
-# bypassed with a curl_cffi Chrome TLS fingerprint when available.
-_HIANIME_BASES = [b for b in (
-    os.environ.get("HIANIME_BASE") or None,   # custom mirror wins
-    "https://hianime.at", "https://hianime.bz", "https://hianime.nz",
-    "https://hianime.pe", "https://hianime.do", "https://hianime.sx",
-    "https://hianime.to", "https://aniwatchtv.to",
-) if b]
-_HIANIME_XOR_KEY = b"otaku-embed-v1"
-_hianime_local = threading.local()
-_hianime_ep_cache: dict[str, list[dict[str, Any]]] = {}
-
-
-def _hianime_curl():
-    session = getattr(_hianime_local, "curl", None)
-    if session is None:
-        try:
-            from curl_cffi import requests as _curl_requests
-            session = _curl_requests.Session()
-        except Exception:
-            session = False
-        _hianime_local.curl = session
-    return session or None
-
-
-def _hianime_get(url: str, headers: dict | None = None) -> str:
-    hdrs = {**BASE_HEADERS, **(headers or {})}
-    if not _fetchable_url(url):
-        _note_fetch(False)
-        return ""
-    curl = _hianime_curl()
-    if curl is not None:
-        for attempt in (1, 2):
-            try:
-                resp = curl.get(url, headers=hdrs, impersonate="chrome124", timeout=(6, 15))
-            except Exception:
-                if attempt == 2:
-                    _note_fetch(False)
-                    return ""
-                continue
-            status = getattr(resp, "status_code", None)
-            if status == 200:
-                text = getattr(resp, "text", "") or ""
-                if _looks_blocked(text) or len(text) > MAX_PAGE_BYTES:
-                    _note_fetch(False)  # gated/oversized mirror: fleet walker tries the next
-                    return ""
-                _note_fetch(True)
-                return text
-            if status in (403, 429) or _looks_blocked(getattr(resp, "text", "")):
-                _note_fetch(False)  # gated mirror: retrying it only wastes the budget
-                return ""
-            if attempt == 2:
-                _note_fetch(False)
-                return ""
-        return ""
-    r = _get(url, headers=headers)
-    return r.text if r and r.status_code == 200 else ""
-
-
-def _hianime_fetch(path: str) -> str:
-    """GET a mirror-relative path, walking the fleet until one answers."""
-    for base in _HIANIME_BASES:
-        text = _hianime_get(base + path)
-        if text:
-            return text
-    return ""
-
-
-def _hianime_episodes(slug: str) -> list[dict[str, Any]]:
-    cached = _hianime_ep_cache.get(slug)
-    if cached is not None:
-        return cached
-    numeric_id = slug.rsplit("-", 1)[-1]
-    page = _hianime_fetch(f"/api/theme/episode/list/{numeric_id}").replace("\\", "")
-    eps: list[dict[str, Any]] = []
-    for chunk in page.split("ep-item")[1:]:
-        m_num = re.search(r'data-number="([^"]*)"', chunk)
-        m_id = re.search(r'data-id="([0-9]+)"', chunk)
-        if m_num and m_id:
-            num = m_num.group(1)
-            eps.append({"num": num, "title": f"Episode {num}",
-                        "url": f"{_HIANIME_BASES[0]}/watch/{slug}?ep={num}",
-                        "hash": m_id.group(1)})
-    try:
-        eps.sort(key=lambda e: float(e["num"]))
-    except (TypeError, ValueError):
-        pass
-    while len(_hianime_ep_cache) >= 256:  # bounded: evict oldest, never grow forever
-        _hianime_ep_cache.pop(next(iter(_hianime_ep_cache)))
-    _hianime_ep_cache[slug] = eps
-    return eps
-
-
-def _hianime_search(query: str) -> list[dict[str, Any]]:
-    page = _hianime_fetch("/search?keyword=" + quote_plus(query))
-    if not page or "Just a moment" in page:
-        return []
-    page = page.split('id="main-sidebar"')[0].replace("\n", " ")
-    out: list[dict[str, Any]] = []
-    for chunk in page.split('<div class="film-detail">')[1:]:
-        m = re.search(r'<h3 class="film-name">\s*<a href="[^"]*/([^"/]+)"\s+title="([^"]+)"', chunk)
-        if not m:
-            continue
-        slug = m.group(1).split("?")[0]
-        m_img = re.search(r'<img[^>]+(?:data-src|src)="([^"]+)"', chunk)
-        out.append({"id": f"hianime:{slug}", "title": _htmlmod.unescape(m.group(2)),
-                    "url": f"{_HIANIME_BASES[0]}/watch/{slug}",
-                    "cover": m_img.group(1) if m_img else "", "source": "HiAnime"})
-        if len(out) >= 15:
-            break
-    return out
-
-
-def _hianime_series(raw: str) -> dict[str, Any] | None:
-    slug = (raw or "").strip()
-    m = re.search(r"/watch/([^/?]+)", slug)
-    if m:
-        slug = m.group(1)
-    eps = _hianime_episodes(slug)
-    if not eps:
-        return None
-    title = " ".join(slug.rsplit("-", 1)[0].replace("-", " ").split()).title() or slug
-    return {"id": f"hianime:{slug}", "title": title, "cover": "", "episodes": eps}
-
-
-def _hianime_deobfuscate(blob: str) -> str:
-    """ani-cli v5 deobfuscate_blob: base64 -> repeating-key XOR."""
-    raw = base64.b64decode(blob)
-    return bytes(b ^ _HIANIME_XOR_KEY[i % len(_HIANIME_XOR_KEY)]
-                 for i, b in enumerate(raw)).decode("utf-8", "replace")
-
-
-def _hianime_sources(ep_url: str, hash_: str = "") -> list[str]:
-    m_slug = re.search(r"/watch/([^/?]+)", ep_url or "")
-    m_ep = re.search(r"[?&]ep=([^&]+)", ep_url or "")
-    if not m_slug:
-        return []
-    slug = m_slug.group(1)
-    ep_num = m_ep.group(1) if m_ep else ""
-    ep_data_id = str(hash_ or "")
-    if not ep_data_id and ep_num:
-        for ep in _hianime_episodes(slug):
-            if str(ep.get("num")) == ep_num:
-                ep_data_id = str(ep.get("hash") or "")
-                break
-    if not ep_data_id:
-        return []
-    servers = _hianime_fetch(
-        f"/api/theme/episode/servers?episodeId={ep_data_id}").replace('\\"', '"')
-    data_hash = ""
-    for wanted_type in ("sub", "dub"):
-        for line in servers.split("server-item"):
-            if f'data-type="{wanted_type}"' in line and 'data-server-name="ZokoAnime"' in line:
-                m = re.search(r'data-hash="([^"]+)"', line)
-                if m:
-                    data_hash = m.group(1)
-                    break
-        if data_hash:
-            break
-    if not data_hash:
-        m = re.search(r'data-hash="([^"]+)"', servers)
-        data_hash = m.group(1) if m else ""
-    streams: list[str] = []
-    embed = ""
-    if data_hash:
-        try:
-            embed = base64.b64decode(data_hash).decode("utf-8", "ignore")
-        except Exception:
-            embed = ""
-    if embed.startswith("http"):
-        page = _hianime_get(embed)
-        m_blob = re.search(r'window\.__P="([^"]*)"', page)
-        if m_blob:
-            try:
-                payload = _hianime_deobfuscate(m_blob.group(1))
-            except Exception:
-                payload = ""
-            m_master = re.search(r'"src":"([^"]*\.m3u8[^"]*)"', payload)
-            if m_master:
-                streams.append(m_master.group(1).replace("\\/", "/"))
-        if not streams:
-            streams.extend(anime_extractors.resolve_embed(embed, _HIANIME_BASES[0] + "/"))
-    if not streams:
-        fallback = anime_extractors.megaplay_stream(ep_data_id, "sub")
-        if fallback:
-            streams.append(fallback)
-    if not streams and embed:
-        streams.append(embed)
-    return streams
 
 
 # ------------------------------------------------------------------ extra hentai adapters
@@ -1936,107 +1245,7 @@ def _oppai_series(url: str) -> dict[str, Any] | None:
 
 
 # ------------------------------------------------------------------ registry
-# ---------------------------------------------------------- AnimeSalt (HiAnime-family app)
-# Pipeline ported from observed endpoints (AniwatchTvdl's scraper):
-# /filter?keyword= -> watch page #wrapper[data-id] ->
-# /ajax/episode/list/{id} -> /ajax/server/list?servers={ep} ->
-# /ajax/server?get={link} -> embed -> megaplay resolve via deepen.
-_SALT_BASE = "https://animesalt.to"
-_SALT_WRAPPER_RE = re.compile(r'id="wrapper"[^>]*data-id="([^"]+)"')
-_SALT_SLUG_RE = re.compile(r"/watch/([^/?#]+)")
-
-
-def _salt_get(url: str, ajax: bool = False) -> str:
-    return _hianime_get(url, headers={"x-requested-with": "XMLHttpRequest"} if ajax else None)
-
-
-def _salt_series_url(value: str) -> str:
-    match = _SALT_SLUG_RE.search(value or "")
-    slug = match.group(1) if match else (value or "").split("?")[0].rstrip("/").split("/")[-1]
-    return f"{_SALT_BASE}/watch/{slug}"
-
-
-def _salt_search(query: str) -> list[dict[str, Any]]:
-    html = _salt_get(f"{_SALT_BASE}/filter?keyword={quote_plus(query)}")
-    if not html:
-        return []
-    out, seen = [], set()
-    for a in _soup(html).select("a.dynamic-name"):
-        href = a.get("href") or ""
-        if "/watch/" not in href:
-            continue
-        series = _salt_series_url(urljoin(_SALT_BASE + "/", href))
-        if series in seen:
-            continue
-        seen.add(series)
-        out.append({"id": f"animesalt:{series}", "title": _clean(a.get("title") or a.get_text()),
-                    "url": series, "cover": "", "source": "AnimeSalt"})
-        if len(out) >= 24:
-            break
-    return out
-
-
-def _salt_series(raw: str) -> dict[str, Any] | None:
-    url = _salt_series_url(raw)
-    html = _salt_get(url)
-    if not html:
-        return None
-    match = _SALT_WRAPPER_RE.search(html)
-    if not match:
-        return None
-    soup = _soup(html)
-    node = soup.select_one("h1, .anime-title, .title")
-    title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
-    og = soup.select_one('meta[property="og:image"]')
-    cover = og.get("content", "") if og else ""
-    try:
-        data = json.loads(_salt_get(f"{_SALT_BASE}/ajax/episode/list/{quote_plus(match.group(1))}", ajax=True) or "{}")
-    except Exception:
-        return None
-    episodes = []
-    for a in _soup(data.get("html") or data.get("result") or "").select("a.ep-item"):
-        if not a.get("data-id"):
-            continue
-        try:
-            num = int(a.get("data-number") or 0)
-        except ValueError:
-            num = 0
-        label = _clean(a.get("title") or "")
-        episodes.append({"num": str(num), "title": label or f"Episode {num}", "url": f"ep:{a['data-id']}"})
-    episodes.sort(key=lambda e: float(e["num"]) if e["num"].replace(".", "", 1).isdigit() else 0)
-    return {"id": f"animesalt:{url}", "title": title, "cover": cover, "episodes": episodes}
-
-
-def _salt_sources(ep_url: str, hash_: str = "") -> list[str]:
-    if not (ep_url or "").startswith("ep:"):
-        return [ep_url] if ep_url else []
-    try:
-        listing = json.loads(_salt_get(f"{_SALT_BASE}/ajax/server/list?servers={quote_plus(ep_url[3:])}", ajax=True) or "{}")
-    except Exception:
-        return []
-    servers = _soup(listing.get("html") or listing.get("result") or "").select("div.server-item")
-    link_id = ""
-    for srv in servers:  # subbed servers first (dub only when that is all there is)
-        if (srv.get("data-type") or "sub").lower() == "sub" and srv.get("data-id"):
-            link_id = srv["data-id"]
-            break
-    if not link_id and servers:
-        link_id = servers[0].get("data-id") or ""
-    if not link_id:
-        return []
-    try:
-        data = json.loads(_salt_get(f"{_SALT_BASE}/ajax/server?get={quote_plus(link_id)}", ajax=True) or "{}")
-    except Exception:
-        return []
-    embed = data.get("link") or ""
-    if not embed and isinstance(data.get("result"), dict):
-        embed = data["result"].get("url") or ""
-    if not embed:
-        return []
-    return anime_extractors.deepen([embed], _SALT_BASE + "/")
-
-
-def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
+def _mk(key, name, adult, search, series, sources=None, prefix=""):
     def _src(ep_url: str, hash_: str = "") -> list[str]:
         if key == "aheaven":
             return _ah_sources(ep_url, hash_)
@@ -2052,13 +1261,12 @@ def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
         return _streams_from_html(r.text, ep_url) or [ep_url]
 
     return Site(key=key, name=name, adult=adult, search=search, series=series, sources=_src,
-                prefix=prefix or key, domains=tuple(domains))
+                prefix=prefix or key)
 
 
 def _wp_site(key: str, name: str, base: str, adult: bool = False) -> Site:
     return Site(
         key=key, name=name, adult=adult, prefix=key,
-        domains=(_bare_host(urlsplit(base).hostname or ""),),
         search=lambda q, b=base, n=name, k=key: _wp_anime_search(b, n, k, q),
         series=lambda url, b=base, k=key: _wp_anime_series(b, k, url),
         sources=lambda ep, h="", k=key: _wp_anime_sources(k, ep),
@@ -2069,26 +1277,26 @@ SITES: dict[str, Site] = {s.key: s for s in [
     # SFW anime
     _wp_site("9anime", "9anime", "https://9anime.org.lv"),
     _wp_site("nosub", "AnimeNoSub", "https://animenosub.to"),
-    _mk("aheaven", "AnimeHeaven", False, _ah_search, _ah_series, domains=("animeheaven.me",)),
-    _mk("hanime", "HAnime.tv", True, _hanime_search, _hanime_series, domains=("hanime.tv",)),
+    _mk("aheaven", "AnimeHeaven", False, _ah_search, _ah_series),
+    _mk("hanime", "HAnime.tv", True, _hanime_search, _hanime_series),
     # Hanime / 18+ video tubes (verified)
-    _mk("hcity", "HentaiCity", True, _hcity_search, _hcity_series, domains=("hentaicity.com",)),
-    _mk("hgasm", "HentaiGasm", True, _hgasm_search, _hgasm_series, domains=("hentaigasm.com",)),
-    _mk("hbros", "HentaiBros", True, _hbros_search, _hbros_series, domains=("hentaibros.net",)),
-    _mk("hhaven", "HentaiHaven", True, _hhaven_search, _hhaven_series, domains=("hentaihaven.com",)),
-    _mk("hpros", "HentaiPros", True, _hpros_search, _hpros_series, domains=("hentaipros.com",)),
-    _mk("hsh", "Hentai.sh", True, _hsh_search, _hsh_series, domains=("hentai.sh",)),
-    _mk("hworld", "HentaiWorld", True, _hworld_search, _hworld_series, domains=("hentaiworld.tv",)),
-    _mk("mhmovie", "MyHentaiMovie", True, _mhmovie_search, _mhmovie_series, domains=("myhentaimovie.com",)),
-    _mk("hocean", "HentaiOcean", True, _hocean_search, _hocean_series, domains=("hentaiocean.com",)),
-    _mk("hyes", "HentaiYes", True, _hyes_search, _hyes_series, domains=("hentaiyes.com",)),
-    _mk("hstream2", "HentaiStream", True, _hstream_search, _hstream_series, domains=("hentaistream.com",)),
-    _mk("hmama", "HentaiMama", True, _hmama_search, _hmama_series, domains=("hentaimama.io",)),
-    _mk("h4free", "Hentai4Free", True, _hentai4free_search, _hentai4free_series, domains=("hentai4free.net",)),
-    _mk("hverse", "Hentaverse", True, _hentaverse_search, _hentaverse_series, domains=("hentaverse.com",)),
-    _mk("hmamatv", "HentaiMama.tv", True, _hmamatv_search, _hmamatv_series, domains=("hentaimama.tv",)),
-    _mk("hgasm2", "HentaiGasm.tv", True, _hgasm2_search, _hgasm2_series, domains=("hentaigasm.tv",)),
-    _mk("oppai", "Oppai.stream", True, _oppai_search, _oppai_series, domains=("oppai.stream",)),
+    _mk("hcity", "HentaiCity", True, _hcity_search, _hcity_series),
+    _mk("hgasm", "HentaiGasm", True, _hgasm_search, _hgasm_series),
+    _mk("hbros", "HentaiBros", True, _hbros_search, _hbros_series),
+    _mk("hhaven", "HentaiHaven", True, _hhaven_search, _hhaven_series),
+    _mk("hpros", "HentaiPros", True, _hpros_search, _hpros_series),
+    _mk("hsh", "Hentai.sh", True, _hsh_search, _hsh_series),
+    _mk("hworld", "HentaiWorld", True, _hworld_search, _hworld_series),
+    _mk("mhmovie", "MyHentaiMovie", True, _mhmovie_search, _mhmovie_series),
+    _mk("hocean", "HentaiOcean", True, _hocean_search, _hocean_series),
+    _mk("hyes", "HentaiYes", True, _hyes_search, _hyes_series),
+    _mk("hstream2", "HentaiStream", True, _hstream_search, _hstream_series),
+    _mk("hmama", "HentaiMama", True, _hmama_search, _hmama_series),
+    _mk("h4free", "Hentai4Free", True, _hentai4free_search, _hentai4free_series),
+    _mk("hverse", "Hentaverse", True, _hentaverse_search, _hentaverse_series),
+    _mk("hmamatv", "HentaiMama.tv", True, _hmamatv_search, _hmamatv_series),
+    _mk("hgasm2", "HentaiGasm.tv", True, _hgasm2_search, _hgasm2_series),
+    _mk("oppai", "Oppai.stream", True, _oppai_search, _oppai_series),
     # More real anime sites (generic HTML scraper; per-site search URL and link pattern)
     _generic_site("aniwavecx", "AniWave.cx", "https://aniwave.cx", "/filter?keyword={q}", r"/watch/"),
     _generic_site("justanime", "JustAnime", "https://justanime.to", "/?s={q}", r"/anime/"),
@@ -2118,6 +1326,7 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("animefreak", "AnimeFreak", "https://animefreak.tv", "/?s={q}", r"/anime/"),
     _generic_site("animedao", "AnimeDao", "https://animedao.to", "/?s={q}", r"/anime/"),
     _generic_site("anilinkz", "AniLinkz", "https://anilinkz.to", "/?s={q}", r"/anime/"),
+    _generic_site("animekisa", "AnimeKisa", "https://animekisa.tv", "/?s={q}", r"/anime/"),
     _generic_site("animeout", "AnimeOut", "https://animeout.xyz", "/?s={q}", r"/anime/"),
     _generic_site("animekage", "AnimeKage", "https://animekage.com", "/?s={q}", r"/anime/"),
     _generic_site("animefan", "AnimeFan", "https://animefan.tv", "/?s={q}", r"/anime/"),
@@ -2126,31 +1335,32 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("animefire", "AnimeFire", "https://animefire.tv", "/?s={q}", r"/anime/"),
     _generic_site("animesdrive", "AnimesDrive", "https://animesdrive.com", "/?s={q}", r"/anime/"),
     _generic_site("animesup", "AnimesUp", "https://animesup.net", "/?s={q}", r"/anime/"),
+    _generic_site("animeplay", "AnimePlay", "https://animeplay.cc", "/?s={q}", r"/anime/"),
     _generic_site("animeszone", "AnimesZone", "https://animeszone.net", "/?s={q}", r"/anime/"),
     _generic_site("animeonline", "AnimeOnline", "https://animeonline.cc", "/?s={q}", r"/anime/"),
+    _generic_site("animehd", "AnimeHD", "https://animehd.cc", "/?s={q}", r"/anime/"),
     _generic_site("animeunity", "AnimeUnity", "https://animeunity.so", "/?s={q}", r"/anime/"),
+    _generic_site("animeco", "AnimeCo", "https://animeco.io", "/?s={q}", r"/anime/"),
     _generic_site("animeflvio", "AnimeFLV.io", "https://animeflv.io", "/?q={q}", r"/anime/"),
     _generic_site("animeflv", "AnimeFLV", "https://www3.animeflv.net", "/browse?q={q}", r"/anime/"),
     _generic_site("animeyt", "AnimeYT", "https://animeyt.com", "/?s={q}", r"/anime/"),
-    _generic_site("animeultima", "AnimeUltima", "https://animeultima.to", "/?s={q}", r"/anime/"),
+    _generic_site("animeblix", "AnimeBlix", "https://animeblix.com", "/?s={q}", r"/anime/"),
+    _generic_site("animeultima", "AnimeUltima", "https://animeultima.su", "/?s={q}", r"/anime/"),
     _generic_site("animeland", "AnimeLand", "https://animeland.us", "/?s={q}", r"/anime/"),
+    _generic_site("dubbedanime", "DubbedAnime", "https://dubbedanime.biz", "/?s={q}", r"/anime/"),
     _generic_site("masteranime", "MasterAnime", "https://masteranime.vip", "/?s={q}", r"/anime/"),
+    _generic_site("animeonline_ninja", "VER Anime", "https://animeonline.ninja", "/?s={q}", r"/anime/"),
     _generic_site("aniworld", "AniWorld", "https://aniworld.to", "/search?q={q}", r"/anime/|/stream/"),
     _generic_site("9animetv", "9AnimeTV", "https://9animetv.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("aniwatchtv", "AniWatchTV", "https://aniwatchtv.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("anitaku_to", "AniTaku.to", "https://anitaku.to", "/?s={q}", r"/anime/|/category/"),
-    _generic_site("animefox", "AnimeFox", "https://animefox.to", "/?s={q}", r"/anime/|/watch/|/category/"),
-    _generic_site("animetv", "AnimeTV", "https://animetv.to", "/?s={q}", r"/anime/|/watch/"),
-    _generic_site("watchanime_to", "WatchAnime.to", "https://watchanime.to", "/?s={q}", r"/anime/|/watch/|/category/"),
-    _generic_site("samehadaku", "Samehadaku", "https://samehadaku.to", "/?s={q}", r"/anime/|/episodes?/|/category/"),
-    _generic_site("oploverz", "Oploverz", "https://oploverz.in", "/?s={q}", r"/anime/|/episodes?/|/category/"),
     _generic_site("animego", "AnimeGo", "https://animego.org", "/search?q={q}", r"/anime/"),
     _generic_site("voiranime", "VoirAnime", "https://voiranime.to", "/?s={q}", r"/anime/"),
+    _generic_site("voiranime_com", "VoirAnime.com", "https://voiranime.com", "/?s={q}", r"/anime/"),
+    _generic_site("animesama", "Anime-Sama", "https://anime-sama.fr", "/catalogue/?search={q}", r"/catalogue/"),
     _generic_site("gogoanime3", "GogoAnime3", "https://gogoanime3.co", "/?s={q}", r"/anime/|/category/"),
     _generic_site("gogomeuk", "Gogoanime.me.uk", "https://gogoanime.me.uk", "/?s={q}", r"/anime/|/watch/"),
-    Site(key="hianime", name="HiAnime", prefix="hianime",
-         domains=("hianime.at", "hianime.bz", "hianime.nz", "hianime.pe", "hianime.do",
-                  "hianime.sx", "hianime.to", "aniwatchtv.to"),
-         search=_hianime_search, series=_hianime_series, sources=_hianime_sources),
+    _generic_site("hianime", "HiAnime", "https://hianime.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("aniwave", "AniWave", "https://aniwave.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("aniwavenl", "AniWave.nl", "https://aniwave.nl", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("kaido", "Kaido", "https://kaido.to", "/?s={q}", r"/anime/|/watch/"),
@@ -2159,13 +1369,11 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("animesuge", "AnimeSuge", "https://animesuge.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animesugecz", "AnimeSuge.cz", "https://animesuge.cz", "/filter?keyword={q}", r"/anime/|/watch/"),
     _generic_site("anikototv", "Anikoto.tv", "https://anikototv.bz", "/filter?keyword={q}", r"/anime/|/watch/"),
-    Site(key="animesalt", name="AnimeSalt", prefix="animesalt", adult=False,
-         domains=("animesalt.to",), search=_salt_search, series=_salt_series,
-         sources=lambda ep, h="": _salt_sources(ep, h)),
     _generic_site("animekai", "AnimeKai", "https://animekai.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animeowl", "AnimeOwl", "https://animeowl.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animixplay", "AniMixPlay", "https://animixplay.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("animez", "AnimeZ", "https://animez.to", "/?s={q}", r"/anime/|/watch/"),
+    _generic_site("animefenix_tv", "AnimeFenix.tv", "https://animefenix.tv", "/?s={q}", r"/anime/"),
     _generic_site("animesaturn_tv", "AnimeSaturn.tv", "https://animesaturn.tv", "/?s={q}", r"/anime/"),
     _generic_site("watchanime", "WatchAnime", "https://watchanime.dev", "/?q={q}", r"/anime/|/watch/"),
     _generic_site("gotaku", "Gotaku", "https://gotaku.to", "/?q={q}", r"/anime/|/watch/"),
@@ -2174,6 +1382,7 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("anidap", "AniDap", "https://anidap.lol", "/?q={q}", r"/anime/|/watch/"),
     _generic_site("jjba", "JJBA", "https://jjba.lol", "/?q={q}", r"/anime/|/watch/"),
     _generic_site("aniclover", "AniClover", "https://aniclover.cc", "/?q={q}", r"/anime/|/watch/"),
+    _generic_site("animesama_fr", "AnimeSama.fr", "https://anime-sama.fr", "/catalogue/?search={q}", r"/catalogue/"),
     _generic_site("animeflv_net", "AnimeFLV.net", "https://animeflv.net", "/browse?q={q}", r"/anime/"),
     _generic_site("jkanime", "JKAnime.net", "https://jkanime.net", "/buscar/{q}", r"/anime/"),
     _generic_site("animefenix2", "AnimeFenix2", "https://animefenix2.tv", "/?s={q}", r"/anime/"),
@@ -2184,27 +1393,43 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("htv", "Hentai.tv", "https://hentai.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hentaiok", "HentaiOk", "https://hentaiok.com", "/?s={q}", r"/[a-z0-9-]+$", adult=True),
     _generic_site("hplay", "HentaiPlay", "https://hentaiplay.net", "/?s={q}", r"/hentai/", adult=True),
-    _generic_site("h4you", "Hentai4You", "https://hentai4you.org", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hmoon", "HentaiMoon", "https://hentaimoon.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("htime", "HentaiTime", "https://hentaitime.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h4you", "Hentai4You", "https://hentai4you.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h720", "Hentai720", "https://hentai720.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hshare", "HentaiShare", "https://hentaishare.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hplus", "HentaiPlus", "https://hentaiplus.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hx", "HentaiX", "https://hentaix.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("h3d", "Hentai3D", "https://hentai3d.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hsub", "HentaiSub", "https://hentaisub.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hod", "HentaiOD", "https://hentaiod.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hon", "HentaiOn", "https://hentaion.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hid", "HentaiID", "https://www.hentaiid.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hfreak", "HentaiFreak", "https://hentaifreak.org", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hvn", "HentaiVN", "https://hentaivn.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("ohentai", "Ohentai", "https://ohentai.org", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hhaven_to", "HentaiHaven.to", "https://hentaihaven.to", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hmama_net", "HentaiMama.net", "https://hentaimama.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hpulse_net", "HentaiPulse.net", "https://hentaipulse.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hworld_com", "HentaiWorld.com", "https://hentaiworld.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
-    _generic_site("hrose_net", "HentaiRose.net", "https://hentairose.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
+    _generic_site("hrose_net", "HentaiRose.net", "https://hentairose.net", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
     _generic_site("hstream_tv", "HStream.tv", "https://hstream.tv", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
-    _generic_site("whentai", "WatchHentai", "https://watchhentai.net", "/?s={q}", r"/hentai/|/video/|/watch/|/anime/", adult=True),
-    _generic_site("whentai2", "WatchHentai.com", "https://watchhentai.com", "/?s={q}", r"/hentai/|/video/|/watch/|/anime/", adult=True),
     _generic_site("hzilla", "HentaiZilla", "https://hentaizilla.com", "/?s={q}", r"/video|/watch|/hentai/", adult=True),
-    _generic_site("aniwatch", "AniWatch", "https://aniwatch.to", "/?s={q}", r"/anime/|/watch/"),
-    _generic_site("9animehd", "9AnimeHD", "https://9animehd.to", "/?s={q}", r"/anime/|/watch/"),
-    _generic_site("gogoanimehd", "GogoAnimeHD", "https://gogoanimehd.to", "/search.html?keyword={q}", r"/category/|/watch/"),
-    _generic_site("anitaku", "Anitaku", "https://anitaku.to", "/search.html?keyword={q}", r"/category/|/watch/"),
+    # Newly verified sources
+    _generic_site("reanimese", "ReAnime.se", "https://reanime.se", "/?s={q}", r"/anime/"),
+    _generic_site("anitakuio", "AniTaku.io", "https://anitaku.io", "/browse?keyword={q}", r"/category/|/anime/"),
+    # Verified hentai sources from the requested list
+    _generic_site("animeidh", "AnimeID Hentai", "https://animeidhentai.com", "/?s={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hanimered", "Hanime.red", "https://hanime.red", "/browse?q={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hcab", "HentaiCab", "https://hentaicab.com", "/catalogue?q={q}", r"/catalogue/[^/]+/?$", adult=True),
+    _generic_site("hht", "Hentai.ht", "https://hentai.ht", "/catalog?q={q}", r"/title/\d+/", adult=True),
+    _generic_site("zhentube", "ZhenTube", "https://zhentube.com", "/?s={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hcheeks", "HentaiCheeks", "https://hentaicheeks.com", "/?s={q}", r"/watch/", adult=True),
+    _generic_site("hfoxtv", "HentaiFox.tv", "https://hentaifox.tv", "/?s={q}", r"/video/", adult=True),
+    _generic_site("hhavenco", "HentaiHaven.co", "https://hentaihaven.co", "/?s={q}", r"/watch/", adult=True),
+    _generic_site("hking", "HentaiKing", "https://hentaiking.com", "/?s={q}", r"/hentai/", adult=True),
+    _generic_site("henvids", "HenVids", "https://henvids.com", "/search?q={q}", r"/hentai/|/video/|/watch/", adult=True),
+    _generic_site("hmvmania", "HMV Mania", "https://hmvmania.com", "/?s={q}", r"/video/", adult=True),
 ]}
 
 
@@ -2212,7 +1437,7 @@ def all_sites(adult: bool = True) -> list[Site]:
     return [s for s in SITES.values() if adult or not s.adult]
 
 
-SEARCH_LANES = 6  # concurrent site searches (keeps the 512 MB Render host safe)
+SEARCH_LANES = 12  # concurrent site searches (keeps the 512 MB Render host safe)
 HEALTH_COOLDOWN = 1800  # seconds a site that failed is skipped before trying again
 _fails: dict[str, int] = {}
 _down_at: dict[str, float] = {}
@@ -2228,57 +1453,8 @@ def mark_bad(key: str) -> None:
     _down_at[key] = time.time()
 
 
-_latency: dict[str, float] = {}
-
-
-def latency_ms(key: str):
-    """How fast this site answered recently, in milliseconds (None if never tried)."""
-    value = _latency.get(key)
-    return round(value * 1000) if value is not None else None
-
-
-def _note_latency(key: str, seconds: float) -> None:
-    seconds = min(max(seconds, 0.0), 30.0)
-    prev = _latency.get(key)
-    _latency[key] = seconds if prev is None else 0.65 * prev + 0.35 * seconds
-
-
 def is_down(key: str) -> bool:
     return _fails.get(key, 0) >= 2 and time.time() - _down_at.get(key, 0) < HEALTH_COOLDOWN
-
-
-def health_state(key: str) -> str:
-    """One site's current health: good | shaky (failed once recently) | down (cooling down)."""
-    if is_down(key):
-        return "down"
-    return "shaky" if _fails.get(key, 0) >= 1 else "good"
-
-
-_HEALTH_RANK = {"good": 0, "shaky": 1, "down": 2}
-_HEALTH_DOT = {"good": "✅", "shaky": "🟡", "down": "🔴"}
-
-
-def health_rank(key: str) -> int:
-    """Sort rank for pickers: good sites first, then shaky, then down."""
-    return _HEALTH_RANK[health_state(key)]
-
-
-def health_dot(key: str) -> str:
-    return _HEALTH_DOT[health_state(key)]
-
-
-def health_counts() -> tuple[int, int, int]:
-    """(good, shaky, down) site counts for health displays."""
-    good = shaky = down = 0
-    for key in SITES:
-        state = health_state(key)
-        if state == "down":
-            down += 1
-        elif state == "shaky":
-            shaky += 1
-        else:
-            good += 1
-    return good, shaky, down
 
 
 def health_summary() -> tuple[int, int]:
@@ -2311,81 +1487,45 @@ def import_health(data: dict | None) -> None:
             _down_at[key] = at
 
 
-def _search_and_mark(site: Site, query: str) -> list[dict[str, Any]]:
-    """Run one adapter search in a worker thread and score its health.
-
-    A site that crashes or never answers earns a strike. A site that
-    answered (at least one successful fetch) but simply has no match for
-    this query does not: exiling healthy sites after a couple of obscure
-    searches was losing real results. Adapters that fetch nothing at all
-    (e.g. in tests) keep the legacy empty-means-strike behaviour."""
-    snap = _fetch_snapshot()
-    t0 = time.monotonic()
-    try:
-        rows = site.search(query)
-    except Exception as exc:
-        _note_latency(site.key, time.monotonic() - t0)
-        log.debug("search %s crashed: %r", site.key, exc)
-        mark_bad(site.key)
-        return []
-    _note_latency(site.key, time.monotonic() - t0)
-    if rows:
-        mark_good(site.key)
-    else:
-        ok_delta, _fail_delta = _fetch_delta(snap)
-        if ok_delta <= 0:
-            mark_bad(site.key)
-    return rows or []
-
-
 async def search_site(key: str, query: str) -> list[dict[str, Any]]:
     """Search a single configured site by key."""
     site = SITES.get(key)
     if site is None:
         return []
     try:
-        rows = await asyncio.wait_for(asyncio.to_thread(_search_and_mark, site, query), timeout=15.0)
+        rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=15.0)
     except Exception:
+        mark_bad(key)
         return []
+    if rows:
+        mark_good(key)
+    else:
+        mark_bad(key)
     out, seen = [], set()
     for item in rows or []:
-        if not isinstance(item, dict):
-            continue
-        title = _clean(item.get("title"))
-        if not title:
-            continue
-        source = str(item.get("source") or site.name)
-        k = (title.lower(), source)
+        k = (item["title"].lower(), item.get("source", ""))
         if k in seen:
             continue
         seen.add(k)
-        out.append({**item, "title": title, "source": source,
-                    "cover": str(item.get("cover") or "")})
+        out.append(item)
     return out[:40]
 
 
 PRIORITY = ["9anime", "nosub", "aheaven", "aniwavecx", "justanime", "anikage", "animex",
-            "anidream", "animetake", "aniv", "anikototv", "animesalt", "animesugecz", "hianimero", "hanime"]
+            "anidream", "animetake", "aniv", "anikototv", "animesugecz", "hianimero", "hanime"]
 
 
 async def search_all(query: str, adult: bool = False, progress=None,
-                     deadline: float = 12.0, on_found=None, keys=None) -> list[dict[str, Any]]:
+                     deadline: float = 12.0, on_found=None, force: bool = False) -> list[dict[str, Any]]:
     """Search every configured site in parallel and return partial results in time.
 
-    Sites that failed twice recently are skipped for a while (health cooldown).
-    Each site has its own timeout and the whole search has a deadline, so slow or
-    dead sites never block the results that are already available. When `keys`
-    is given, only those sites are searched (the user's picked sources).
+    Sites that failed twice recently are skipped for a while (health cooldown),
+    unless ``force`` is set. Each site has its own timeout and the whole search
+    has a deadline, so slow or dead sites never block results that are available.
     """
     sites = all_sites(adult=adult)
-    if keys:
-        wanted = set(keys)
-        sites = [s for s in sites if s.key in wanted]
-        if not sites:
-            return []
-    active = [s for s in sites if not is_down(s.key)] or sites
-    active.sort(key=lambda s: (_latency.get(s.key, 3.0),
-                               PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY)))
+    active = sites if force else ([s for s in sites if not is_down(s.key)] or sites)
+    active.sort(key=lambda s: PRIORITY.index(s.key) if s.key in PRIORITY else len(PRIORITY))
     gate = asyncio.Semaphore(SEARCH_LANES)
     out, seen = [], set()
     done = 0
@@ -2394,9 +1534,15 @@ async def search_all(query: str, adult: bool = False, progress=None,
         nonlocal done
         async with gate:
             try:
-                rows = await asyncio.wait_for(asyncio.to_thread(_search_and_mark, site, query), timeout=8.0)
+                rows = await asyncio.wait_for(asyncio.to_thread(site.search, query), timeout=8.0)
             except Exception:
+                mark_bad(site.key)
                 rows = []
+            else:
+                if rows:
+                    mark_good(site.key)
+                else:
+                    mark_bad(site.key)
             done += 1
             if progress:
                 try:
@@ -2427,19 +1573,12 @@ async def search_all(query: str, adult: bool = False, progress=None,
                     continue
                 fresh = []
                 for item in rows or []:
-                    if not isinstance(item, dict):
-                        continue
-                    title = _clean(item.get("title"))
-                    if not title:
-                        continue
-                    source = str(item.get("source") or "")
-                    key = (title.lower(), source)
+                    key = (item["title"].lower(), item["source"])
                     if key in seen:
                         continue
                     seen.add(key)
-                    clean_item = {**item, "title": title, "source": source}
-                    out.append(clean_item)
-                    fresh.append(clean_item)
+                    out.append(item)
+                    fresh.append(item)
                 if fresh and on_found:
                     try:
                         res = on_found(fresh, len(out))
@@ -2465,96 +1604,22 @@ def find_site(sid: str) -> Site | None:
     return SITES.get(prefix)
 
 
-def site_for_url(url: str) -> Site | None:
-    """The catalog site whose domain this link belongs to, if any."""
-    host = _bare_host(urlsplit(url or "").hostname or "")
-    if not host:
-        return None
-    for site in SITES.values():
-        for domain in site.domains:
-            domain = _bare_host(domain)
-            if host == domain or host.endswith("." + domain):
-                return site
-    return None
-
-
-def sid_for_url(url: str) -> str | None:
-    """Series id for a pasted link to a known anime site (raw = the URL for
-    most providers; slug-based ones get their slug). None when unknown."""
-    site = site_for_url(url)
-    if site is None:
-        return None
-    clean = (url or "").split("#", 1)[0]
-    if site.key == "hanime":
-        slug = clean.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
-        return f"hanime:{slug}" if slug else None
-    if site.key == "hianime":
-        m = re.search(r"/watch/([^/?#]+)", clean)
-        return f"hianime:{m.group(1)}" if m else None
-    return site.sid(clean)
-
-
-def _ep_sort_key(ep: dict[str, Any]) -> tuple[int, float, str]:
-    num = str(ep.get("num") or "")
-    return (0, float(num), "") if num.replace(".", "", 1).isdigit() else (1, 0.0, num)
-
-
-def _normalise_info(info: Any) -> dict[str, Any] | None:
-    """One shape for every adapter's series dict: string title, episodes
-    deduped by number (or URL) and sorted numerically, junk entries out.
-    Applied centrally so batch/range downloads never double-fetch repeats."""
-    if not isinstance(info, dict):
-        return None
-    info = dict(info)
-    info["title"] = _clean(info.get("title"))
-    episodes = info.get("episodes")
-    if isinstance(episodes, list):
-        seen: set[str] = set()
-        out: list[dict[str, Any]] = []
-        for ep in episodes:
-            if not isinstance(ep, dict):
-                continue
-            marker = str(ep.get("num") or "") or str(ep.get("url") or "")
-            if marker in seen:
-                continue
-            seen.add(marker)
-            out.append(ep)
-        out.sort(key=_ep_sort_key)
-        info["episodes"] = out
-    return info
-
-
 async def series_for(sid: str) -> dict[str, Any] | None:
     site = find_site(sid)
-    if site is None or site.series is None:
+    if site is None:
         return None
-    raw = sid.split(":", 1)[1] if ":" in sid else sid
-    try:
-        info = await asyncio.to_thread(site.series, raw)
-    except Exception as exc:
-        log.debug("series %s crashed: %r", sid, exc)
-        return None
-    return _normalise_info(info)
+    raw = sid.split(":", 1)[1]
+    return await asyncio.to_thread(site.series, raw)
 
 
 async def streams_for(sid: str, ep: str, hash_: str = "") -> list[str]:
     site = find_site(sid)
-    if site is None or site.sources is None:
+    if site is None:
         return []
     info = await series_for(sid)
-    episodes = [e for e in ((info or {}).get("episodes") or []) if isinstance(e, dict)]
-    match = next((e for e in episodes if str(e.get("num")) == str(ep)), None)
+    match = next((e for e in (info or {}).get("episodes", []) if str(e.get("num")) == str(ep)), None)
     if not match:
         return []
     ep_url = match.get("url") or ""
     h = match.get("hash") or hash_
-    try:
-        found = await asyncio.to_thread(site.sources, ep_url, h)
-    except Exception as exc:
-        log.debug("sources %s ep %s crashed: %r", sid, ep, exc)
-        return []
-    out: list[str] = []
-    for u in found or []:
-        if isinstance(u, str) and u.strip() and u.strip() not in out:
-            out.append(u.strip())
-    return out
+    return await asyncio.to_thread(site.sources, ep_url, h)
