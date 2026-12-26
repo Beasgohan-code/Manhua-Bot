@@ -473,6 +473,8 @@ section.on{animation:viewIn .32s ease both}
   <div class="list" id="airingToday"></div>
   <h2 id="unifiedWatchlistH" class="hidden">🔖 Watchlist</h2>
   <div class="list" id="unifiedWatchlist"></div>
+  <h2>🎬 Anime auto-uploads</h2>
+  <div class="list" id="libAnimeSubs"></div>
   <input id="followFilter" class="glass-input" placeholder="Filter followed manga…">
   <select id="followSort" class="glass-input" style="margin-top:0"><option value="recent">Sort: recently added</option><option value="az">Sort: A to Z</option><option value="latest">Sort: latest chapter</option></select>
   <div class="list" id="follows"></div>

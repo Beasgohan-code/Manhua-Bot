@@ -8344,3 +8344,14 @@ def test_watch_check_progress(tmp_path, monkeypatch):
         assert [d for d, _t in calls] == sorted(d for d, _t in calls)
 
     run(tmp_path, body)
+
+
+def test_webapp_pass31_shell_and_bundle():
+    """Library anime-subs container in the shell; quick-follow + episode cap code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    assert 'id="libAnimeSubs"' in PAGE
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("libAnimeSubs", "expandEps", "Show all", "stopPropagation();trackTop("):
+        assert needle in bundle, needle

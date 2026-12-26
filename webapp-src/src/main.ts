@@ -351,7 +351,7 @@ function posterHTML(m: SearchItem, onclick: string, q = ''): string {
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
   const score = SCORE_CACHE.get(m.title);
   return `<div class="poster-card" tabindex="0" role="button" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
-    `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}${score ? ` · ⭐ ${(score / 10).toFixed(1)}` : ''}</div></div></div>`;
+    `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}${score ? ` · ⭐ ${(score / 10).toFixed(1)}` : ''}</div><button type="button" class="btn btn-glass btn-sm narrow" style="margin-top:6px" onclick="event.stopPropagation();trackTop('${jsStr(m.title)}')">🔔 Follow</button></div></div>`;
 }
 
 let siteFilter = 'all';
@@ -1307,7 +1307,8 @@ function renderAnimeResults(animate = true): void {
   const row = (r: AnimeItem): string =>
     `<div class="media-row" onclick="openSeries('${jsStr(r.sid)}')">` +
     (r.cover ? `<img src="${esc(r.cover)}" onload="this.style.opacity='1'" loading="lazy" decoding="async" onerror="this.style.display='none'">` : '') +
-    `<div style="min-width:0"><div class="tt">${highlightTitle(r.title, q)}</div><div class="ss">${esc(key(r))}</div></div></div>`;
+    `<div style="min-width:0;flex:1"><div class="tt">${highlightTitle(r.title, q)}</div><div class="ss">${esc(key(r))}</div></div>` +
+    `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();followTop('${jsStr(r.title)}')">🔔</button></div>`;
   const box = el('animeResults');
   if (!items.length) {
     box.innerHTML = '<div class="empty"><span class="big">🔍</span>No titles match — clear the filter or try another search.</div>';
@@ -1524,6 +1525,7 @@ function renderWatchlist(): void {
       + `<div style="min-width:0;flex:1"><div class="t">${esc(w.title)}</div>`
       + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();searchAnimeTitle('${jsStr(w.title)}')">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();followTop('${jsStr(w.title)}')">🔔</button>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();toggleWatchlist(${w.id})">✕</button></div>`;
   }).join('');
 }
@@ -1666,6 +1668,7 @@ function renderMangaWatchlist(): void {
       + `<div style="min-width:0;flex:1"><div class="t">${esc(w.title)}</div>`
       + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();searchMangaTitle('${jsStr(w.title)}')">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();trackTop('${jsStr(w.title)}')">🔔</button>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();toggleMangaWatchlist(${w.id})">✕</button></div>`;
   }).join('');
 }
@@ -1733,10 +1736,12 @@ function renderUnifiedWatchlist(): void {
     const search = kind === 'anime' ? `searchAnimeTitle('${jsStr(w.title)}')` : `searchMangaTitle('${jsStr(w.title)}')`;
     const toggle = kind === 'anime' ? `toggleWatchlist(${w.id})` : `toggleMangaWatchlist(${w.id})`;
     const badge = kind === 'anime' ? '🎬' : '📚';
+    const bell = kind === 'anime' ? `followTop('${jsStr(w.title)}')` : `trackTop('${jsStr(w.title)}')`;
     return `<div class="media-row" tabindex="0" role="button" onclick="${open}">${thumb}`
       + `<div style="min-width:0;flex:1"><div class="t">${badge} ${esc(w.title)}</div>`
       + `<div class="m">${w.score ? `⭐ ${(w.score / 10).toFixed(1)}` : ''}</div></div>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${search}">▶</button>`
+      + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${bell}">🔔</button>`
       + `<button type="button" class="btn btn-glass btn-sm narrow" onclick="event.stopPropagation();${toggle}">✕</button></div>`;
   };
   host.innerHTML = [...anime.map((w) => row(w, 'anime')), ...manga.map((w) => row(w, 'manga'))].join('');
@@ -1862,12 +1867,52 @@ async function doAnimeSearch(): Promise<void> {
   }
 }
 
+let epExpanded = false;
+let curSeriesData: AnimeSeries | null = null;
+let curEpsSid = '';
+
+function seriesEpsHTML(s: AnimeSeries, sid: string): string {
+  const groups: Array<{ season: string; eps: AnimeEpisode[] }> = [];
+  s.episodes.forEach((e) => {
+    const key = e.season || '';
+    const g = groups.find((x) => x.season === key);
+    if (g) g.eps.push(e);
+    else groups.push({ season: key, eps: [e] });
+  });
+  return groups
+    .map((g) => {
+      const shown = epExpanded ? g.eps : g.eps.slice(0, 120);
+      const chips = shown
+        .map((e) => {
+          const badges = [e.quality || '', e.sub ? 'SUB' : '', e.dub ? 'DUB' : ''].filter(Boolean).join(' · ');
+          return `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}${badges ? `<span class="bdg">${esc(badges)}</span>` : ''}</button>`;
+        })
+        .join('');
+      const more = !epExpanded && g.eps.length > 120
+        ? `<div style="margin-top:8px"><button type="button" class="btn btn-glass btn-sm" onclick="expandEps(event)">Show all ${g.eps.length} episodes</button></div>` : '';
+      return `${g.season ? `<h3 class="season-h" style="margin:16px 0 2px;font-size:14px">Season ${esc(g.season)}</h3>` : ''}<div class="ep-grid">${chips}</div>${more}`;
+    })
+    .join('');
+}
+
+function expandEps(ev?: MouseEvent): void {
+  epExpanded = true;
+  const host = document.getElementById('epList');
+  if (host && curSeriesData) host.innerHTML = seriesEpsHTML(curSeriesData, curEpsSid);
+  const q = el<HTMLInputElement>('epFilter').value.trim();
+  if (q) filterEps();
+  fx.pop(burstTarget(ev));
+}
+
 async function openSeries(sid: string): Promise<void> {
   el('animeDetail').innerHTML =
     '<div class="glass sheet"><div class="skel-line" style="width:55%"></div><div class="skel-line" style="width:80%"></div><div class="skel-line" style="width:35%"></div></div>';
   try {
     const s = await api<AnimeSeries>(`/api/anime/series?sid=${encodeURIComponent(sid)}`);
     curSeries = { sid, title: animeTitles[sid] || s.title };
+    curSeriesData = s;
+    curEpsSid = sid;
+    epExpanded = false;
     rememberViewed('a', sid, curSeries.title, s.cover || '');
     const cover = s.cover
       ? `<img src="${esc(s.cover)}" onload="this.style.opacity='1'" onerror="this.style.display='none'">`
@@ -1875,24 +1920,7 @@ async function openSeries(sid: string): Promise<void> {
     const meta = Object.keys(s.meta || {})
       .map((k) => `<span class="pill">${esc(k)}: ${esc(s.meta?.[k] || '')}</span>`)
       .join('');
-    const groups: Array<{ season: string; eps: AnimeEpisode[] }> = [];
-    s.episodes.forEach((e) => {
-      const key = e.season || '';
-      const g = groups.find((x) => x.season === key);
-      if (g) g.eps.push(e);
-      else groups.push({ season: key, eps: [e] });
-    });
-    const epHTML = groups
-      .map((g) => {
-        const chips = g.eps
-          .map((e) => {
-            const badges = [e.quality || '', e.sub ? 'SUB' : '', e.dub ? 'DUB' : ''].filter(Boolean).join(' · ');
-            return `<button type="button" class="ep-chip${EP_DONE.has(`${sid}:${e.num}`) ? ' got' : ''}" onclick="downloadEp('${jsStr(sid)}','${jsStr(e.num)}',event)">${esc(e.num || e.label)}${EP_DONE.has(`${sid}:${e.num}`) ? ' ✓' : ''}${badges ? `<span class="bdg">${esc(badges)}</span>` : ''}</button>`;
-          })
-          .join('');
-        return `${g.season ? `<h3 class="season-h" style="margin:16px 0 2px;font-size:14px">Season ${esc(g.season)}</h3>` : ''}<div class="ep-grid">${chips}</div>`;
-      })
-      .join('');
+    const epHTML = seriesEpsHTML(s, sid);
     el('animeDetail').innerHTML =
       `<div class="glass sheet"><button type="button" class="sheet-x" aria-label="Close details" onclick="closeDetail('a',event)">×</button><div class="sheet-head"><div class="sheet-cover">${cover}</div>` +
       `<div style="min-width:0"><div class="sheet-title">${esc(s.title)}</div>` +
@@ -1904,7 +1932,7 @@ async function openSeries(sid: string): Promise<void> {
       `<div class="row" style="margin-top:9px"><input id="aRange" class="glass-input" style="margin:0" placeholder="Episodes e.g. 1-12, 15"><button class="btn btn-primary narrow" type="button" onclick="downloadAnimeRange(event)">📥 Range</button></div>` +
       `<p class="hint" style="margin-top:10px">Tap an episode to download it — the file arrives in your DM.</p>` +
       `<input id="epFilter" class="glass-input" placeholder="Jump to episode…">` +
-      epHTML +
+      `<div id="epList">${epHTML}</div>` +
       `</div>`;
     fx.revealIn('#animeDetail .ep-chip', 'eps');
     el<HTMLInputElement>('epFilter').addEventListener('input', filterEps);
@@ -1983,7 +2011,7 @@ async function loadAnimeSubs(): Promise<void> {
     const data = await api<{ items: AnimeSub[] }>('/api/anime/subs');
     SUB_TITLES = data.items.map((r) => r.title || '');
     renderAiringToday();
-    el('animeSubs').innerHTML = data.items.length
+    const subsHTML = data.items.length
       ? data.items
           .map(
             (r) =>
@@ -1993,6 +2021,9 @@ async function loadAnimeSubs(): Promise<void> {
           )
           .join('')
       : '<div class="empty"><span class="big">🎬</span>No anime auto-uploads yet — open a series and tap Auto-upload.</div>';
+    el('animeSubs').innerHTML = subsHTML;
+    const libSubs = document.getElementById('libAnimeSubs');
+    if (libSubs) libSubs.innerHTML = subsHTML;
     fx.revealIn('#animeSubs .row-card', 'asubs');
   } catch {
     /* silent */
@@ -2605,6 +2636,7 @@ Object.assign(window, {
   doAnimeSearch,
   openManga,
   openSeries,
+  expandEps,
   checkChapters,
   selectRange,
   downloadSelected,
