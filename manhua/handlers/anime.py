@@ -422,10 +422,14 @@ async def open_series(bot, query, key, page="1"):
     text += ui.note("Tap an episode to pick quality & download, or use the buttons below.")
     following = any(r["sid"] == data["id"] for r in await anime_watch.user_tracks(query.from_user.id))
     picture = info.get("cover") if info.get("cover", "").startswith("http") else None
-    await ui.show(bot, query, text, ui.kb(*ui.rows(buttons, 4),
+    latest = episodes[-1]
+    await ui.show(bot, query, text, ui.kb(
+        [ui.btn(f"▶️ Latest episode (E{cut(str(latest.get('num')), 8)})", f"ae:{key}:{latest['num']}", "▶️", "green"),
+         ui.btn("🔢 Episode range", f"ar:{key}")],
+        *ui.rows(buttons, 4),
         ui.pager(place, pages, lambda n: f"a:{key}:{n}"),
         [ui.btn(f"⬇️ Download all ({len(episodes)})", f"aq:{key}", "📥", "green"),
-         ui.btn("🔢 Episode range", f"ar:{key}")],
+         ui.btn("🔄 Refresh", f"a:{key}:{place}", "🔄")],
         [ui.btn("🔔 Auto upload: on" if following else "🔔 Auto upload", f"af:{key}",
                 "green" if following else None),
          ui.btn("🌐 Other sites", "anime", "🔍")],
