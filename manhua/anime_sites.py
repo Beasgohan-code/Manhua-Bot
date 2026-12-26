@@ -331,6 +331,12 @@ def _ah_series(url: str) -> dict[str, Any] | None:
 
 
 def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
+    """Resolve AnimeHeaven's gate page to real mp4 links.
+
+    The gate page contains several decoy/fallback URLs; only URLs carrying the
+    episode hash are real, and the ``&bot``/``&error`` variants are tiny or broken.
+    We HEAD the candidates and return the largest real file first.
+    """
     if not hash_:
         return [ep_url]
     session = requests.Session()
@@ -341,8 +347,161 @@ def _ah_sources(ep_url: str, hash_: str = "") -> list[str]:
                         headers={"Referer": "https://animeheaven.me/"})
     except Exception:
         return []
-    found = _streams_from_html(r.text, "https://animeheaven.me/")
-    return found or ["https://animeheaven.me/gate.php"]
+    if r.status_code != 200:
+        return []
+    found = []
+    for url in re.findall(r"https://[a-z0-9]+\.animeheaven\.me/video\.mp4[^\"'\s<>]*", r.text):
+        url = url.replace("&amp;", "&")
+        if hash_ not in url:
+            continue  # decoy/fallback without the episode hash
+        low = url.lower()
+        if "&bot" in low or "&error" in low:
+            continue
+        if url not in found:
+            found.append(url)
+    if not found:
+        return []
+    ranked = []
+    for url in found[:5]:
+        size = 0
+        try:
+            head = session.head(url, timeout=8, allow_redirects=True,
+                                headers={"Referer": "https://animeheaven.me/gate.php"})
+            size = int(head.headers.get("Content-Length") or 0)
+        except Exception:
+            pass
+        ranked.append((size, url))
+    ranked.sort(reverse=True)
+    return [url for _size, url in ranked]
+
+
+# ------------------------------------------------------------------ WordPress "animestream" anime theme
+def _wp_anime_search(base: str, name: str, prefix: str, query: str) -> list[dict[str, Any]]:
+    r = _get(base.rstrip("/") + "/", base=base + "/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for card in soup.select(".listupd .bs, .bs, .listo .bs"):
+        link = card.select_one("a[href]")
+        if not link:
+            continue
+        href = urljoin(base + "/", link["href"])
+        if href in seen:
+            continue
+        seen.add(href)
+        node = card.select_one(".tt, .title, h2, h3")
+        title = _clean(node.get_text()) if node else _clean(link.get("title") or link.get_text())
+        if not title:
+            continue
+        img = card.select_one("img")
+        cover = ""
+        if img:
+            cover = img.get("data-lazy-src") or img.get("data-src") or img.get("src") or ""
+            if cover and not cover.startswith("http"):
+                cover = urljoin(base + "/", cover)
+        out.append({"id": f"{prefix}:{href}", "title": title, "url": href, "cover": cover, "source": name})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _wp_anime_series(base: str, prefix: str, url: str) -> dict[str, Any] | None:
+    r = _get(url, base=base + "/")
+    if not r or r.status_code != 200:
+        return None
+    soup = _soup(r.text)
+    node = soup.select_one("h1.entry-title, h1")
+    title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    og = soup.select_one('meta[property="og:image"]')
+    cover = og.get("content", "") if og else ""
+    episodes = []
+    for link in soup.select(".eplister li a, .episode-list a, .episodios a"):
+        href = link.get("href")
+        if not href:
+            continue
+        full = urljoin(base + "/", href)
+        num_node = link.select_one(".num, .epl-num")
+        num = _clean(num_node.get_text()) if num_node else ""
+        if not num:
+            m = re.search(r"(\d+(?:\.\d+)?)", _clean(link.get_text())) or re.search(r"episode-(\d+)", full)
+            num = m.group(1) if m else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}", "url": full})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+    if not episodes:
+        episodes = [{"num": "1", "title": title, "url": url}]
+    info = {"id": f"{prefix}:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info.update(_page_meta(soup))
+    return info
+
+
+def _wp_anime_sources(prefix: str, ep_url: str) -> list[str]:
+    r = _get(ep_url)
+    if not r or r.status_code != 200:
+        return []
+    found = _streams_from_html(r.text, ep_url)
+    return found or [ep_url]
+
+
+# ------------------------------------------------------------------ AnimeHeaven (cookie gate → direct mp4)
+def _ah_search(query: str) -> list[dict[str, Any]]:
+    r = _get("https://animeheaven.me/search.php", base="https://animeheaven.me/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for a in soup.select("a[href*='anime.php']"):
+        href = urljoin("https://animeheaven.me/", a["href"])
+        if href in seen:
+            continue
+        img = a.select_one("img[alt]")
+        title = _clean(img.get("alt")) if img and img.get("alt") else ""
+        if not title:
+            title = _clean(a.get("title") or a.get_text())
+        if not title or title.isdigit():
+            continue
+        seen.add(href)
+        out.append({"id": f"aheaven:{href}", "title": title, "url": href, "cover": "", "source": "AnimeHeaven"})
+        if len(out) >= 15:
+            break
+    return out
+
+
+def _ah_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base="https://animeheaven.me/")
+    if not r or r.status_code != 200:
+        return None
+    soup = _soup(r.text)
+    node = soup.select_one("h1, .infoname")
+    title = _clean(node.get_text()) if node else url.split("=")[-1]
+    episodes, seen = [], set()
+    for a in soup.select("a[onclick*='gatea']"):
+        m = re.search(r"gatea\(\s*[\"']([a-f0-9]+)[\"']", a.get("onclick") or "")
+        if not m:
+            continue
+        hash_ = m.group(1)
+        if hash_ in seen:
+            continue
+        seen.add(hash_)
+        num_node = a.select_one(".watch2")
+        label = _clean(a.get_text())
+        num = _clean(num_node.get_text()) if num_node else ""
+        if not num:
+            m2 = re.search(r"(\d+(?:\.\d+)?)", label)
+            num = m2.group(1) if m2 else str(len(episodes) + 1)
+        episodes.append({"num": num, "title": f"Episode {num}",
+                         "url": "https://animeheaven.me/gate.php", "hash": hash_})
+    episodes.sort(key=lambda e: float(e["num"]) if str(e["num"]).replace(".", "", 1).isdigit() else 0)
+    if not episodes:
+        # Newer AnimeHeaven layouts hide episode hashes behind JS; return no episodes so the
+        # caller can pick another source that actually exposes them.
+        m = re.search(r"maxep\s*=\s*(\d+)", r.text)
+        if m and int(m.group(1)) > 1:
+            return {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": [], ** _page_meta(soup)}
+        episodes = [{"num": "1", "title": title, "url": url}]
+    info = {"id": f"aheaven:{url}", "title": title, "cover": "", "episodes": episodes}
+    info.update(_page_meta(soup))
+    return info
 
 
 # ------------------------------------------------------------------ HAnime.tv (API)
@@ -1430,6 +1589,8 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("hking", "HentaiKing", "https://hentaiking.com", "/?s={q}", r"/hentai/", adult=True),
     _generic_site("henvids", "HenVids", "https://henvids.com", "/search?q={q}", r"/hentai/|/video/|/watch/", adult=True),
     _generic_site("hmvmania", "HMV Mania", "https://hmvmania.com", "/?s={q}", r"/video/", adult=True),
+    _generic_site("anikototvcom", "Anikoto.tv", "https://anikototv.com", "/filter?keyword={q}", r"/watch/|/anime/"),
+    _generic_site("hcloud", "HentaiCloud", "https://www.hentaicloud.com", "/?s={q}", r"/video/|/watch/", adult=True),
 ]}
 
 
