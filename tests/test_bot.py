@@ -2790,7 +2790,7 @@ def test_anime_cleanup_and_health_anime_stats(tmp_path, monkeypatch):
         monkeypatch.setattr(config, "OWNERS", [UID])
         bot = FakeBot()
         page = await ownerlog.report(bot, "💚 Bot health")
-        assert "Anime" in page and "152 sources" in page and "Mode" in page
+        assert "Anime" in page and "154 sources" in page and "Mode" in page
 
     run(tmp_path, body)
 
@@ -3400,5 +3400,45 @@ def test_anime_handler_keeps_streamed_results_if_final_empty(tmp_path, monkeypat
         assert any(d.startswith("a:") for d in bot.buttons(UID))
         shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
         assert "No anime found" not in shown and "Results" in shown
+
+    run(tmp_path, body)
+
+
+def test_anime_settings_page_and_quality(tmp_path):
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await router.on_message(bot, message("/settings"))
+        assert any(d == "s:anime" for d in bot.buttons(UID))
+        await router.on_button(bot, query("s:anime"))
+        shown = "\n".join(e[2] for e in bot.edits if e[0] == UID) + bot.text_sent_to(UID)
+        assert "Anime settings" in shown and "Default quality" in shown
+        assert any(d.startswith("saq:") for d in bot.buttons(UID))
+        await router.on_button(bot, query("saq:1080:anime"))
+        assert (await prefs.load(UID))["anime_quality"] == "1080"
+        await router.on_button(bot, query("saq:clear:anime"))
+        assert (await prefs.load(UID)).get("anime_quality") is None
+
+    run(tmp_path, body)
+
+
+def test_series_page_latest_episode_button(tmp_path, monkeypatch):
+    from manhua import anime
+
+    async def body():
+        bot = FakeBot()
+        await db.seen(UID, "Test", "testuser")
+        await db.put_refs({"a8888888888": {"id": "x:1", "title": "Solo", "source": "9anime"}})
+
+        async def fake_series(sid):
+            return {"id": sid, "title": "Solo", "episodes": [
+                {"num": "1", "title": "Episode 1", "url": ""},
+                {"num": "12", "title": "Episode 12", "url": ""}]}
+
+        monkeypatch.setattr(anime, "series", fake_series)
+        await router.on_button(bot, query("a:a8888888888:1"))
+        datas = bot.buttons(UID)
+        assert "ae:a8888888888:12" in datas
+        assert "aq:a8888888888" in datas and "ar:a8888888888" in datas
 
     run(tmp_path, body)
