@@ -426,13 +426,18 @@ async def ask_text(bot, query, key, page):
 def _wrong(key: str, value: str) -> str:
     if not value:
         return "Please send it as text."
-    limit = {"caption": 900, "news_text": 2500, "news_buttons": 800, "name": 150, "password": 60}.get(key, 300)
+    limit = {"caption": 900, "news_text": 2500, "news_buttons": 800, "name": 150, "password": 60,
+             "mark_text": 60}.get(key, 300)
     if len(value) > limit:
         return f"That is too long. {limit} characters are the most."
     if key == "name" and "{num}" not in value and "chapter" not in value:
         return "The name needs <code>{num}</code>, or all files get the same name."
     if key == "page_link" and not value.startswith(("http://", "https://", "tg://")):
         return "A link starts with https://"
+    if key == "mark_pos" and value.lower() not in prefs.MARK_POS:
+        return "Send one of: " + ", ".join(f"<code>{p}</code>" for p in prefs.MARK_POS) + "."
+    if key == "mark_opacity" and not (value.isdigit() and 5 <= int(value) <= 100):
+        return "Send a number from 5 to 100."
     if key == "news_buttons" and value.lower() != "off" and not jobs.news_buttons(value, SAMPLE):
         return "I found no button in that. Write it like <code>Read now - {link}</code>."
     return ""

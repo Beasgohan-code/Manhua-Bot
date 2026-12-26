@@ -74,6 +74,8 @@ async def start(bot, message, argument):
         wanted = await db.ref(f"g{value}")
         if wanted:
             return await search.run(bot, message, wanted["q"])
+    if kind == "webapp":
+        return await webapp_cmd(bot, message, "")
     if kind == "m" and value:
         from . import search
         if await db.ref(value):
@@ -107,7 +109,7 @@ async def home(bot, target, *_):
         ]
         stats = [("Mode", mode.label()), ("Plan", "👑 Premium" if await prefs.is_premium(uid) else "Free"),
                  ("Auto upload", auto), ("Uptime", duration(db.now() - STARTED))]
-        prompt = "Send an anime title to begin, or tap Anime search."
+        prompt = "Send an anime title to begin, paste an episode link, or tap Anime search."
     else:
         features = [
             ("🔍 <b>Search</b>", f"send any title — I check <b>{len(engine.SITES)} sites</b> at once"),
@@ -127,6 +129,14 @@ async def home(bot, target, *_):
         + ui.kv(stats)
     )
     rows = [list(row) for row in home_keyboard(current).inline_keyboard]
+    if current == "anime":
+        for _row in rows:
+            for _b in _row:
+                if getattr(_b, "callback_data", None) == "animesubs":
+                    try:
+                        _b.text = f"My anime ({auto})" if auto else "My anime"
+                    except Exception:
+                        pass
     if tracks and current == "manga":
         try:  # the series checked most recently, one tap back in
             manga = engine.Manga.load(max(tracks, key=lambda r: r.get("checked") or 0)["manga"])
@@ -134,6 +144,15 @@ async def home(bot, target, *_):
             rows.insert(1, [ui.btn(f"Continue: {cut(manga.title, 32)}", f"m:{manga.id}", "▶️", "green")])
         except Exception:
             pass  # a broken saved series must never break the start page
+    if current == "anime":
+        try:  # the anime episode downloaded most recently, one tap back in
+            last = (await db.settings(uid)).get("anime_last") or {}
+            if last.get("key") and await db.ref(last["key"]):
+                rows.insert(1, [ui.btn(
+                    f"Continue: {cut(last.get('title') or 'Anime', 30)} · E{last.get('ep', '')}",
+                    f"a:{last['key']}:1", "▶️", "green")])
+        except Exception:
+            pass
     picture = config.START_PIC if ui.usable_picture(config.START_PIC) else None
     await ui.show(bot, target, text, ui.kb(*rows), picture)
 
@@ -154,11 +173,19 @@ async def joined(bot, query, *_):
 async def help_page(bot, target, *_):
     uid = target.from_user.id
     sections = {}
+    current_mode = mode.current()
     for name, entry in MENU:
+        if entry.mode and entry.mode != current_mode:
+            continue  # the other mode's commands stay hidden
         if await allowed(uid, entry.level):
             sections.setdefault(entry.section, []).append((f"/{name}", esc(entry.about)))
-    text = ui.head("❓ Help") + ui.note(
-        "Send a title to search, or paste the link of a manga or chapter. Everything else is on buttons.")
+    if mode.current() == "anime":
+        intro = ("Send an anime title to search, or paste an episode link from any anime site. "
+                 "Everything else is on buttons.")
+    else:
+        intro = ("Send a title to search, or paste the link of a manga or chapter. "
+                 "Everything else is on buttons.")
+    text = ui.head("❓ Help") + ui.note(intro)
     for index, (title, rows) in enumerate(ordered_sections(sections)):
         icon = SECTION_ICONS.get(title, "")
         label = f"{icon} <b>{esc(title)}</b>" if icon else f"<b>{esc(title)}</b>"
@@ -166,10 +193,12 @@ async def help_page(bot, target, *_):
     if mode.current() == "anime":
         from .. import anime as anime_mod
         text += ui.details("🎬 Anime mode", ui.table(None, [
+            ("🔗 Paste a link", "episode links open the series right away"),
+            ("/autodel <secs>", "sent episode files vanish from this chat after N seconds"),
             ("/anime <title>", "Search anime and download episodes"),
             ("/animesubs", "Anime with auto upload on"),
             ("/animesources", "Every anime and 18+ source"),
-            ("/random", "Surprise me with a title"),
+            ("/animesite <site> <title>", "Search one anime site only"),
         ]), True)
     if await prefs.is_admin(uid):
         text += ui.foot("Admin commands are only shown to admins.")
@@ -190,15 +219,19 @@ async def plan(bot, target, *_):
         until = f'<tg-time unix="{row["premium_until"]}" format="D">{duration(row["premium_until"] - db.now())}</tg-time>'
     else:
         until = None
-    text = ui.head("💎 My plan") + ui.kv([
+    rows = [
         ("Plan", "👑 Premium" if premium else "Free"),
         ("Until", until),
         ("Chapters at once", config.PREMIUM_LANES if premium else config.FREE_LANES),
         ("Files in the queue", "No limit" if premium else config.FREE_QUEUE),
         ("Priority", "First in line" if premium else "Normal"),
-        ("Following", len(await db.user_tracks(uid))),
-        ("Waiting now", len(jobs.of_user(uid))),
-    ])
+    ]
+    if mode.current() == "anime":
+        from .. import anime_watch
+        rows.append(("Auto upload", len(await anime_watch.user_tracks(uid))))
+    rows += [("Following", len(await db.user_tracks(uid))),
+             ("Waiting now", len(jobs.of_user(uid)))]
+    text = ui.head("💎 My plan") + ui.kv(rows)
     if config.SHORTENER and not premium:
         left = row["token_until"] - db.now()
         text += ui.note(f"Downloads are unlocked for {duration(left)}." if left > 0
@@ -207,6 +240,18 @@ async def plan(bot, target, *_):
     await ui.show(bot, target, text, ui.kb(
         [not premium and config.SUPPORT and ui.btn("Get premium", url=config.SUPPORT, icon="👑", color="green")],
         [ui.btn("Home", "home", "🏠")]), picture)
+
+
+@command("webapp", "app", "dashboard", about="Open the web app: search, downloads, follows, dashboard",
+         section="Reading", everywhere=True, free=True)
+async def webapp_cmd(bot, message, _):
+    """Open the Mini App (same page also works as a normal website)."""
+    if ui.is_group(message):
+        return await in_private(bot, message, "Open the web app in our private chat.", "webapp")
+    await ui.send(bot, message.chat.id, ui.head("🌐 Web app") + ui.note(
+        "Search with covers, download chapters to this chat, follow manga and anime, manage "
+        "channels — and, for admins, bot health, site health and live logs. Everything in one page."),
+        ui.kb([ui.btn("Open web app", web_app=config.WEBAPP_URL, icon="🌐", color="blue")]))
 
 
 @command("ping", about="How fast the bot answers", section="Reading")

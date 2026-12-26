@@ -42,13 +42,15 @@ WAITING: dict[int, tuple[Callable, float, str]] = {}
 
 
 def command(*names: str, about: str = "", level: int = USER, section: str = "", everywhere: bool = False,
-            free: bool = False, mode: str = ""):
+            free: bool = False, mode: str = "", button: bool = False):
     """``@command("search", "s")``: the function gets (bot, message, argument text)."""
 
     def add(call):
         entry = Entry(call, level, about, section, everywhere, free, mode)
         for name in names:
             COMMANDS[name] = entry
+        if button:  # also reachable as a callback button (the anime home "Downloads" row)
+            BUTTONS[names[0]] = Entry(call, level, free=free)
         if about:
             MENU.append((names[0], entry))
         return call
