@@ -113,6 +113,7 @@ async def _main(bot, target, uid, choice):
         [ui.btn("Files", "s:files", "📄", "blue"), ui.btn("Names", "s:names", "✍️", "blue")],
         [ui.btn("Pictures", "s:pics", "🖼"), ui.btn("Channel posts", "s:post", "📢")],
         [ui.btn("Update channel", "s:news", "📣"), ui.btn("Search and alerts", "s:look", "🔍")],
+        [ui.btn("Anime", "s:anime", "🎬", "blue")],
         [ui.btn("Save a copy", "sx", "💾"), ui.btn("Reset all", "sr", "🔄", "red")],
         [config.SUPPORT and ui.btn("Support", url=config.SUPPORT, icon="💬"),
          ui.channel_url(config.UPDATE_CHANNEL) and ui.btn("Updates",
@@ -187,16 +188,10 @@ async def _pics(bot, target, uid, choice):
         (f"<b>{name}</b>", about[key], "✅" if have[key] else "–") for key, name in prefs.PICTURES.items()])
     if choice["page_link"]:
         text += ui.kv([("Link on first and last page", esc(choice["page_link"]))])
-    if choice["mark_text"]:
-        text += ui.kv([("Watermark text", esc(choice["mark_text"])),
-                       ("Position", esc(choice["mark_pos"])), ("Opacity", f"{choice['mark_opacity']}%")])
     await ui.show(bot, target, text, ui.kb(
         *ui.rows([ui.btn(("Change " if have[key] else "Set ") + name.lower(), f"sp:{key}", "🖼",
                          None if have[key] else "blue") for key, name in prefs.PICTURES.items()], 2),
         [_switch("Watermark", "mark", choice["mark"], "pics"), ui.btn("Page link", "sa:page_link:pics", "🔗")],
-        [ui.btn("Watermark text", "sa:mark_text:pics", "🔤"), ui.btn("Position", "sa:mark_pos:pics", "🧭"),
-         ui.btn("Opacity", "sa:mark_opacity:pics", "🌫"),
-         choice["mark_text"] and ui.btn("No text", "sd:mark_text:pics", "🔄")],
         [any(have.values()) and ui.btn("Show them", "sw", "👁"),
          any(have.values()) and ui.btn("Remove one", "sq", "🗑"),
          choice["page_link"] and ui.btn("No link", "sd:page_link:pics", "🔄")],
@@ -263,7 +258,7 @@ async def _look(bot, target, uid, choice):
         ("Simple messages", on(choice["classic"])),
     ]) + ui.note("Simple messages are for old Telegram apps that cannot show tables.")
     await ui.show(bot, target, text, ui.kb(
-        [ui.btn(FLAGS[code], f"sl:{code}", color="green" if code in choice["langs"] else None) for code in ("en", "es", "pt", "id")],
+        [ui.btn(FLAGS[code], f"sl:{code}", color="green" if code in choice["langs"] else None) for code in ("en", "es")],
         [_switch("18+ sites", "adult", choice["adult"], "look"), _switch("New chapters", "watch", choice["watch"], "look")],
         *ui.rows([b for value, b in zip(EVERY, _pick("every", choice["every"], "look", title="🔁 "))
                   if not value or value > config.CHECK_MINUTES], 4),
@@ -271,7 +266,43 @@ async def _look(bot, target, uid, choice):
         [ui.btn(*BACK)]))
 
 
-PAGES = {"files": _files, "names": _names, "pics": _pics, "post": _post, "news": _news, "look": _look}
+ANIME_QUALITY = {"480": "📱 480p", "720": "💾 720p", "1080": "🔥 1080p", "best": "✨ Best available"}
+
+
+@button("saq")
+async def set_anime_quality(bot, query, value, page):
+    uid = who(query)
+    if value in ANIME_QUALITY:
+        await db.set_setting(uid, "anime_quality", value)
+        await ui.toast(query, f"Anime quality: {ANIME_QUALITY[value]}", True)
+    elif value == "clear":
+        await db.set_setting(uid, "anime_quality", None)
+        await ui.toast(query, "Anime quality: ask every time", True)
+    await _anime(bot, query, uid, await prefs.load(uid))
+
+
+async def _anime(bot, target, uid, choice):
+    current = choice.get("anime_quality")
+    adult = bool(choice.get("adult"))
+    text = await _head(target, "🎬 Anime settings") + ui.kv([
+        ("Default quality", ANIME_QUALITY.get(current, "Ask every time")),
+        ("18+ sources", on(adult)),
+        ("Auto upload", "new episodes arrive automatically"),
+    ]) + ui.note(
+        "Default quality skips the picker and downloads straight away. "
+        "18+ sources are included in anime search when on.")
+    quality_buttons = [
+        ui.btn(("✅ " if q == current else "") + label, f"saq:{q}:anime")
+        for q, label in ANIME_QUALITY.items()
+    ]
+    await ui.show(bot, target, text, ui.kb(
+        *ui.rows(quality_buttons, 2),
+        [ui.btn("Ask every time", "saq:clear:anime", "🔄")] if current else [],
+        [_switch("🔞 18+ sources", "adult", adult, "anime")],
+        [ui.btn(*BACK)]))
+
+
+PAGES = {"files": _files, "names": _names, "pics": _pics, "post": _post, "news": _news, "look": _look, "anime": _anime}
 
 
 # ------------------------------------------------------------------ changing values
@@ -329,7 +360,7 @@ async def promo_step(bot, query, step, page):
 @button("sl")
 async def language(bot, query, code):
     uid = who(query)
-    langs = [c for c in ("en", "es", "pt", "id") if (c in (await prefs.load(uid))["langs"]) != (c == code)]
+    langs = [c for c in ("en", "es") if (c in (await prefs.load(uid))["langs"]) != (c == code)]
     if not langs:
         return await ui.toast(query, "At least one language has to stay.", True)
     await db.set_setting(uid, "langs", langs)
@@ -363,10 +394,6 @@ ASK = {
                      ("link", "channel_url", "manga", "num")),
     "password": ("🔑 PDF password", "Send the password that opens your PDF files.", None),
     "page_link": ("🔗 Page link", "Send a link. It opens when someone taps the picture on the first or last page.", None),
-    "mark_text": ("🔤 Watermark text", "Send the text stamped on every page, for example <code>@MyChannel</code>.", None),
-    "mark_pos": ("🧭 Watermark position", "Send one of: <code>bottom-right</code>, <code>bottom-left</code>, "
-                                         "<code>top-right</code>, <code>top-left</code>, <code>center</code>.", None),
-    "mark_opacity": ("🌫 Watermark opacity", "Send a number from 5 to 100 — how strong the text watermark looks.", None),
 }
 FIELDS.setdefault("channel_url", "link to the channel")
 FIELDS.setdefault("quality", "the quality you chose")
@@ -389,10 +416,6 @@ async def ask_text(bot, query, key, page):
         if problem:
             await ui.send(bot, message.chat.id, ui.note(f"⚠️ {problem}"))
             return False
-        if key == "mark_pos":
-            value = value.lower()
-        elif key == "mark_opacity":
-            value = int(value)
         await db.set_setting(uid, key, value)
         await menu(bot, message, page)
 
@@ -403,18 +426,13 @@ async def ask_text(bot, query, key, page):
 def _wrong(key: str, value: str) -> str:
     if not value:
         return "Please send it as text."
-    limit = {"caption": 900, "news_text": 2500, "news_buttons": 800, "name": 150, "password": 60,
-             "mark_text": 60}.get(key, 300)
+    limit = {"caption": 900, "news_text": 2500, "news_buttons": 800, "name": 150, "password": 60}.get(key, 300)
     if len(value) > limit:
         return f"That is too long. {limit} characters are the most."
     if key == "name" and "{num}" not in value and "chapter" not in value:
         return "The name needs <code>{num}</code>, or all files get the same name."
     if key == "page_link" and not value.startswith(("http://", "https://", "tg://")):
         return "A link starts with https://"
-    if key == "mark_pos" and value.lower() not in prefs.MARK_POS:
-        return "Send one of: " + ", ".join(f"<code>{p}</code>" for p in prefs.MARK_POS) + "."
-    if key == "mark_opacity" and not (value.isdigit() and 5 <= int(value) <= 100):
-        return "Send a number from 5 to 100."
     if key == "news_buttons" and value.lower() != "off" and not jobs.news_buttons(value, SAMPLE):
         return "I found no button in that. Write it like <code>Read now - {link}</code>."
     return ""
@@ -666,7 +684,7 @@ def _fits(uid: int, key: str, value: Any, mine: set) -> bool:
     if key in ASK:
         return isinstance(value, str) and not _wrong(key, value)
     if key == "langs":
-        return isinstance(value, list) and bool(value) and all(v in ("en", "es", "pt", "id") for v in value)
+        return isinstance(value, list) and bool(value) and all(v in ("en", "es") for v in value)
     if key in ("dump", "news"):
         return value in mine
     sources = value if key == "promos" else [value] if key in MESSAGES else None
