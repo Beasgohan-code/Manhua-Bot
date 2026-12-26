@@ -24,7 +24,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
   and "Download all" runs with bounded parallel workers. Verified per-site scrapers cover
-  **150 real anime/hentai sites (152 sources with AllAnime + AnimePahe)** — each configured
+  **152 real anime/hentai sites (154 sources with AllAnime + AnimePahe)** — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,
   Anikage, Animex, AniDream, AnimeSaturn, Anoboy, AnimePahe mirrors, HiAnime, HAnime.tv,
@@ -32,7 +32,10 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   MyHentaiMovie, HentaiOcean, HentaiYes, HentaiStream, HentaiMama, Hentai4Free, Hentaverse
   and more, plus newly added hentai tubes: AnimeID Hentai, Hanime.red, HentaiCab, Hentai.ht,
   ZhenTube, HentaiCheeks, HentaiFox.tv, HentaiHaven.co, HentaiKing, HenVids, HMV Mania.
-  `/animesources` lists them; `/animecheck` tests which answer right now. If a search finds
+  `/animesources` lists them; `/animecheck` tests which answer right now. AnimeHeaven's
+  gate page is resolved to the real episode mp4 (decoy/`&bot` links skipped, largest file
+  picked). Settings has an **Anime** page for default quality and 18+ sources, and the
+  anime home has Downloads / Search one site / Anime settings shortcuts. If a search finds
   nothing because sources were in cooldown, it retries once ignoring cooldowns, and streamed
   results are kept even if a later step fails. **Auto anime upload**: tap Auto upload on any
   anime and new episodes are downloaded and posted automatically; `/animesubs` manages
