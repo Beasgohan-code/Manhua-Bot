@@ -1,6 +1,6 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot. It searches **385 sites at once**,
+A Telegram manga/manhwa/manhua bot. It searches **321 sites at once**,
 downloads chapters as PDF/CBZ or a Telegraph reading page,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
@@ -18,33 +18,23 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   and sent again instantly. A queue with premium priority keeps long downloads fair, and a
   job survives a restart.
 - **Anime mode:** the owner can switch the whole bot between the manga downloader and
-  the anime downloader with `/mode manga` / `/mode anime` — the Telegram command menu
-  follows the mode (manga commands hide in anime mode and vice versa, refreshed live on
-  switch and at startup); `/anime <title>` searches anime
-  episodes and downloads them with a multi-engine layer (a built-in parallel native HLS
-  engine, ffmpeg, stream-downloader, N_m3u8DL-RE, streamlink, aria2, wget2, wget, curl,
-  axel, http — then **yt-dlp as the last stage** (watch/embed pages go straight to yt-dlp,
-  since only it can read a page to find the stream). Everything is auto-detected;
-  `/animeengines` shows what's installed, in try-order). The sent file is always MP4 or MKV with a generated thumbnail, and
-  the quality picker only offers qualities the episode actually has, and shows
-  ⏱ duration + 💾 size when the probe knows them. Searches AllAnime,
-  AnimePahe and GogoAnime,
+  the anime downloader with `/mode manga` / `/mode anime`; `/anime <title>` searches anime
+  episodes and downloads them with yt-dlp. Searches AllAnime, AnimePahe and GogoAnime,
   plus 9anime and AnimeNoSub, and 18+ video sources (HAnime.tv, Hentai City, WatchHentai,
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
-  is enabled in settings. Paste an episode link from any known anime site and it opens the episode list directly; any other page or direct media link goes straight to the download engines. Every episode has a quality picker (480p / 720p / 1080p / 🏆 Original = the source's own
-  best stream, never re-encoded) plus a ▶️ Watch / direct-link mode that hands you copyable stream
-  URLs for VLC/MX Player, and "Download all" runs with bounded parallel workers. HiAnime runs
-  on the native ani-cli v5 provider (mirror fleet, ZokoAnime XOR embed extraction), and locked
-  MegaCloud/GogoPlay embed players are resolved by dedicated AES extractors. Verified
-  per-site scrapers cover
-  **130 real anime/hentai sites (132 sources with AllAnime + AnimePahe)**, DNS-audited so
-  only answering domains are registered — each configured
+  is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
+  and "Download all" runs with bounded parallel workers. Verified per-site scrapers cover
+  **150 real anime/hentai sites (152 sources with AllAnime + AnimePahe)** — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,
   Anikage, Animex, AniDream, AnimeSaturn, Anoboy, AnimePahe mirrors, HiAnime, HAnime.tv,
   HentaiCity, HentaiGasm, HentaiBros, HentaiHaven, HentaiPros, Hentai.sh, HentaiWorld,
   MyHentaiMovie, HentaiOcean, HentaiYes, HentaiStream, HentaiMama, Hentai4Free, Hentaverse
-  and more. `/animesources` lists them; `/animecheck` tests which answer right now. **Auto anime upload**: tap Auto upload on any
+  and more, plus newly added hentai tubes: AnimeID Hentai, Hanime.red, HentaiCab, Hentai.ht,
+  ZhenTube, HentaiCheeks, HentaiFox.tv, HentaiHaven.co, HentaiKing, HenVids, HMV Mania.
+  `/animesources` lists them; `/animecheck` tests which answer right now. If a search finds
+  nothing because sources were in cooldown, it retries once ignoring cooldowns, and streamed
+  results are kept even if a later step fails. **Auto anime upload**: tap Auto upload on any
   anime and new episodes are downloaded and posted automatically; `/animesubs` manages
   subscriptions, and `/animenews @channel` also copies new episodes to a channel.
   Anime search results have a quick 18+ toggle, recent-anime history, and a source list.
@@ -64,7 +54,7 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   count you choose. Files dropped there are forwarded to the channel named after the manga.
   `/replace`, `/cbroadcast` and `/refresh` included.
 - **Your design:** file names and captions are templates (`{manga}`, `{num}`, `{link}`, …),
-  your own first/last pages, logo or text watermark (position + opacity), preview picture, before/after posts, promos,
+  your own first/last pages, watermark, preview picture, before/after posts, promos,
   update-channel messages with buttons — everything editable in `/settings`.
 - **Admin:** `/stats`, `/sys` (full system dashboard: disk, RAM, CPU, bot process, network,
   system info, ping), `/dbstats`, site health (`/sites`), bans, premium (time-limited or
@@ -103,7 +93,7 @@ docker run --env-file .env -p 8080:8080 -v manhua-data:/data manhua-bot
 On Render: create a **Web Service** with the Docker runtime, and set `API_ID`, `API_HASH`,
 `BOT_TOKEN` and `OWNER_ID` in its environment. Add a PostgreSQL service and set
 `DATABASE_URL` from it — the free web service filesystem does not survive redeploys, so
-the SQLite file in `/data` would be lost. Optional env: `PROXIES` (space/comma-separated proxy list for sites that block your host's IP) and `FSUB_CHANNELS` (channels users must join before using the bot, `@name` or `Label:@name`). Render sets `PORT` itself; the bot's
+the SQLite file in `/data` would be lost. Render sets `PORT` itself; the bot's
 keep-alive page (`keep_alive.py`) answers there, which also keeps the service's port
 check happy. The `.dockerignore` keeps `.env`, sessions and local data out of the image.
 
