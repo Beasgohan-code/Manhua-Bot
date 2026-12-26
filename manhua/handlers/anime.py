@@ -785,6 +785,38 @@ async def manga_trending_open(bot, query, anilist_id):
     await manga_search.run(bot, query, data["title"])
 
 
+@command("similar", about="More anime like a title (AniList recommendations)", section="Reading", mode="anime")
+async def similar_command(bot, message, query):
+    title = (query or "").strip()
+    if len(title) < 2:
+        return await ui.send(bot, message.chat.id, ui.head("✨ Similar anime") + ui.note(
+            "Send a title after the command, e.g. <code>/similar frieren</code>."))
+    mid = await anime.search_media_id(title, "ANIME")
+    if not mid:
+        return await ui.send(bot, message.chat.id, ui.head("✨ Similar anime") + ui.note(
+            f"No AniList match for <b>{esc(title)}</b>. Try the English or romaji title — "
+            "or <code>/anime &lt;title&gt;</code> to search the sources directly."))
+    items = await anime.recommendations(mid, "ANIME")
+    await _media_list(bot, message, items, "✨ More like this",
+                      "AniList has no recommendations for that title yet.")
+
+
+@command("similarmanga", about="More manga like a title (AniList recommendations)", section="Reading", mode="manga")
+async def similar_manga_command(bot, message, query):
+    title = (query or "").strip()
+    if len(title) < 2:
+        return await ui.send(bot, message.chat.id, ui.head("✨ Similar manga") + ui.note(
+            "Send a title after the command, e.g. <code>/similarmanga solo leveling</code>."))
+    mid = await anime.search_media_id(title, "MANGA")
+    if not mid:
+        return await ui.send(bot, message.chat.id, ui.head("✨ Similar manga") + ui.note(
+            f"No AniList match for <b>{esc(title)}</b>. Try the English or romaji title — "
+            "or <code>/search &lt;title&gt;</code> to search the sources directly."))
+    items = await anime.recommendations(mid, "MANGA")
+    await _manga_media_list(bot, message, items, "✨ More like this",
+                            "AniList has no recommendations for that title yet.")
+
+
 @command("airing", about="Anime airing today, with episode times", section="Reading", mode="anime")
 async def airing_command(bot, message, _arg):
     data = await anime.discover()

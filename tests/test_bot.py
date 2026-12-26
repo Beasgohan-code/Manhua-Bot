@@ -8188,3 +8188,103 @@ def test_webapp_pass28_shell_and_bundle():
         encoding="utf-8")
     for needle in ("becauseHome", "openRandomDiscover", "Surprise me", "Because you saved"):
         assert needle in bundle, needle
+
+
+def test_anilist_search_media_and_score(monkeypatch):
+    """Title lookup returns AniList id/score; scores cache, API failures don't."""
+    from manhua import anime
+
+    calls = []
+
+    def fake_fetch(query, variables):
+        calls.append(variables)
+        if variables["q"] == "Solo Leveling":
+            return {"Page": {"media": [{"id": 11, "averageScore": 88}]}}
+        return {"Page": {"media": []}}
+
+    monkeypatch.setattr(anime, "_anilist_fetch", fake_fetch)
+    monkeypatch.setattr(anime, "_score_cache", {})
+
+    async def body():
+        assert await anime.search_media_id("Solo Leveling", "MANGA") == 11
+        assert await anime.search_media_id("zzzz", "MANGA") == 0
+        assert await anime.search_score("Solo Leveling", "MANGA") == {"score": 88}
+        before = len(calls)
+        assert await anime.search_score("solo  leveling", "manga") == {"score": 88}  # cache hit
+        assert len(calls) == before
+
+    asyncio.run(body())
+    retries = []
+    monkeypatch.setattr(anime, "_anilist_fetch", lambda q, v: retries.append(q) and None)
+    monkeypatch.setattr(anime, "_score_cache", {})
+    assert asyncio.run(anime.search_media_id("Solo Leveling")) == 0
+    assert asyncio.run(anime.search_score("Solo Leveling")) == {"score": 0}
+    assert asyncio.run(anime.search_score("Solo Leveling")) == {"score": 0}
+    assert len(retries) == 3  # failure never cached: every call really fetched
+
+
+def test_similar_commands(tmp_path, monkeypatch):
+    """/similar and /similarmanga resolve a title, then list recommendations with buttons."""
+    from manhua import anime as anime_mod
+
+    async def fake_id(title, mtype="ANIME"):
+        return 5 if title else 0
+
+    async def fake_reco(mid, mtype="ANIME"):
+        assert mid == 5
+        if mtype == "ANIME":
+            return [{"id": 9, "title": "Reco Show", "score": 85, "episodes": 12, "format": "TV"}]
+        return [{"id": 10, "title": "Reco Comic", "score": 80, "chapters": 40, "format": "MANGA"}]
+
+    monkeypatch.setattr(anime_mod, "search_media_id", fake_id)
+    monkeypatch.setattr(anime_mod, "recommendations", fake_reco)
+
+    async def body():
+        bot = FakeBot()
+        msg = SN(chat=SN(id=UID), from_user=SN(id=UID))
+        await _anime_handlers.similar_command(bot, msg, "")
+        assert any("Similar anime" in t for _c, t, *_ in bot.sent)
+        await _anime_handlers.similar_command(bot, msg, "frieren")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "More like this" in sent and "Reco Show" in sent
+        assert any("atd:9" in b for b in bot.buttons())
+        await _anime_handlers.similar_manga_command(bot, msg, "solo leveling")
+        sent = "\n".join(t for _c, t, *_ in bot.sent)
+        assert "Reco Comic" in sent
+        assert any("mtd:10" in b for b in bot.buttons())
+
+    run(tmp_path, body)
+
+
+def test_webapp_anilist_score_endpoint(tmp_path, monkeypatch):
+    """/api/anilist/score validates q/type and serves the cached score lookup."""
+    async def body():
+        bot = FakeBot()
+        token = await _web_auth(bot, monkeypatch)
+
+        async def fake_score(q, mtype="MANGA"):
+            return {"score": 88}
+
+        monkeypatch.setattr(webapp.anime, "search_score", fake_score)
+        status, data = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/score?q=Solo%20Leveling&type=MANGA", token)
+        assert status == 200 and data["score"] == 88, data
+        status, _ = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/score?q=Solo&type=BOOK", token)
+        assert status == 400
+        status, _ = await asyncio.to_thread(
+            _web_call, "GET", "/api/anilist/score?q=x&type=MANGA", token)
+        assert status == 400
+
+    run(tmp_path, body)
+
+
+def test_webapp_pass29_shell_and_bundle():
+    """Top-rated sort in the shell; score lookup code in the bundle."""
+    from manhua.webapp_page import PAGE
+
+    assert '<option value="top">Top rated</option>' in PAGE
+    bundle = (Path(__file__).resolve().parent.parent / "manhua" / "webapp_assets" / "app.js").read_text(
+        encoding="utf-8")
+    for needle in ("anilist/score", "searchSort"):
+        assert needle in bundle, needle

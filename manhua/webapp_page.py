@@ -425,7 +425,7 @@ section.on{animation:viewIn .32s ease both}
     <div class="recents" id="siteChips"></div>
     <div class="row hidden" id="resTools" style="margin-top:12px">
       <input id="resFilter" class="glass-input" style="margin:0;min-width:0" placeholder="Filter results…">
-      <select id="searchSort" class="glass-input" style="margin:0;min-width:0"><option value="rel">Relevance</option><option value="az">A to Z</option><option value="sites">Most sites</option></select>
+      <select id="searchSort" class="glass-input" style="margin:0;min-width:0"><option value="rel">Relevance</option><option value="az">A to Z</option><option value="sites">Most sites</option><option value="top">Top rated</option></select>
       <button class="btn btn-glass btn-sm narrow" type="button" id="groupBtn" onclick="toggleGroup(event)">▦ Sites</button>
     </div>
   </div>

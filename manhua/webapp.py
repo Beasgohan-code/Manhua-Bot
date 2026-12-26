@@ -1052,6 +1052,12 @@ def _api(method: str, path: str, query: dict, headers: dict, body: bytes):
         if snap is None:
             return _json(404, {"error": "search expired — search again"})
         return _json(200, snap)
+    if path == "/api/anilist/score" and method == "GET":
+        q = (query.get("q") or "").strip()
+        stype = str(query.get("type") or "MANGA").upper()
+        if len(q) < 2 or stype not in ("ANIME", "MANGA"):
+            return _json(400, {"error": "bad q/type"})
+        return _json(200, _run(anime.search_score(q[:120], stype), timeout=30))
     if path == "/api/anilist/recommendations" and method == "GET":
         try:
             mid = int(query.get("id") or 0)

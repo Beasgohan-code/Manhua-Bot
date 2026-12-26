@@ -349,8 +349,9 @@ function posterHTML(m: SearchItem, onclick: string, q = ''): string {
     ? `<img src="${esc(m.poster)}" onload="this.style.opacity='1'" loading="lazy" decoding="async" onerror="this.outerHTML='<div class=&quot;poster-fallback&quot;>${initial}</div>'">`
     : `<div class="poster-fallback">${initial}</div>`;
   const sub = m.sites.length ? `${m.sites.slice(0, 3).join(', ')}${m.sites.length > 3 ? ` +${m.sites.length - 3}` : ''}` : m.site;
+  const score = SCORE_CACHE.get(m.title);
   return `<div class="poster-card" tabindex="0" role="button" data-site="${esc(m.site)}" data-sites="${esc([...m.sites, m.site].join(','))}" onclick="${onclick}">${img}<div class="poster-shade"></div>` +
-    `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}</div></div></div>`;
+    `<div class="poster-meta"><div class="poster-title">${highlightTitle(m.title, q)}</div><div class="poster-sub">${esc(sub)}${score ? ` · ⭐ ${(score / 10).toFixed(1)}` : ''}</div></div></div>`;
 }
 
 let siteFilter = 'all';
@@ -376,12 +377,49 @@ function filterSite(site: string, ev?: MouseEvent): void {
   renderResults();
 }
 
+const SCORE_CACHE = new Map<string, number>();
+let scoresBusy = false;
+
+async function ensureScores(): Promise<void> {
+  if (scoresBusy) return;
+  const missing = [...new Set(lastItems.map((m) => m.title))].filter((t) => !SCORE_CACHE.has(t));
+  if (!missing.length) return;
+  scoresBusy = true;
+  const q = el<HTMLInputElement>('q').value.trim();
+  try {
+    for (let i = 0; i < missing.length; i += 5) {
+      for (const title of missing.slice(i, i + 5)) {
+        try {
+          const d = await api<{ score?: number }>(`/api/anilist/score?q=${encodeURIComponent(title)}&type=MANGA`);
+          SCORE_CACHE.set(title, d.score || 0);
+        } catch {
+          SCORE_CACHE.set(title, 0);
+        }
+        while (SCORE_CACHE.size > 300) {
+          const oldest = SCORE_CACHE.keys().next().value;
+          if (oldest === undefined) break;
+          SCORE_CACHE.delete(oldest);
+        }
+      }
+      if (el<HTMLSelectElement>('searchSort').value !== 'top') return;
+      if (el<HTMLInputElement>('q').value.trim() !== q) return; // a new search began meanwhile
+      renderResults(false);
+    }
+  } finally {
+    scoresBusy = false;
+  }
+}
+
 function renderResults(animate = true): void {
   const q = el<HTMLInputElement>('q').value.trim();
   let items = [...lastItems];
   const sort = el<HTMLSelectElement>('searchSort').value;
   if (sort === 'az') items.sort((a, b) => a.title.localeCompare(b.title));
   if (sort === 'sites') items.sort((a, b) => b.sites.length - a.sites.length);
+  if (sort === 'top') {
+    items.sort((a, b) => (SCORE_CACHE.get(b.title) || 0) - (SCORE_CACHE.get(a.title) || 0));
+    if (items.some((m) => !SCORE_CACHE.has(m.title))) void ensureScores();
+  }
   const rf = el<HTMLInputElement>('resFilter').value.trim().toLowerCase();
   if (rf) {
     const terms = rf.split(/\s+/);

@@ -448,6 +448,45 @@ async def recommendations(media_id: int, media_type: str = "ANIME") -> list[dict
     return items
 
 
+_SEARCH_MEDIA_Q = ("query ($t: MediaType, $q: String) { Page(perPage: 1) "
+                   "{ media(type: $t, search: $q, sort: SEARCH_MATCH) "
+                   "{ id averageScore } } }")
+_score_cache: dict[tuple[str, str], int] = {}
+
+
+def _search_media_blocking(title: str, media_type: str):
+    """(AniList id, averageScore) for the best match, (0, 0) for no match, None on failure."""
+    data = _anilist_fetch(_SEARCH_MEDIA_Q, {"t": media_type, "q": title})
+    if data is None:
+        return None
+    rows = ((data.get("Page") or {}).get("media") or [])
+    if not rows:
+        return 0, 0
+    media = rows[0] or {}
+    return int(media.get("id") or 0), int(media.get("averageScore") or 0)
+
+
+async def search_media_id(title: str, media_type: str = "ANIME") -> int:
+    """AniList id of the best title match (0 when nothing matches)."""
+    found = await asyncio.to_thread(_search_media_blocking, title, media_type.upper())
+    return found[0] if found else 0
+
+
+async def search_score(title: str, media_type: str = "MANGA") -> dict:
+    """AniList averageScore for a title (0 = unknown), cached by (type, title)."""
+    mtype = str(media_type or "MANGA").upper()
+    key = (mtype, " ".join(str(title or "").lower().split()))
+    if key in _score_cache:
+        return {"score": _score_cache[key]}
+    found = await asyncio.to_thread(_search_media_blocking, title, mtype)
+    if found is None:  # API failure: report unknown, don't poison the cache
+        return {"score": 0}
+    while len(_score_cache) >= 256:
+        _score_cache.pop(next(iter(_score_cache)))
+    _score_cache[key] = found[1]
+    return {"score": found[1]}
+
+
 def title_key(title: str) -> str:
     """Normalization key so the same anime found on many sites groups together."""
     text = " ".join(str(title or "").lower().split())
