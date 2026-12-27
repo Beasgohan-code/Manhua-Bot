@@ -8355,3 +8355,84 @@ def test_webapp_pass31_shell_and_bundle():
         encoding="utf-8")
     for needle in ("libAnimeSubs", "expandEps", "Show all", "stopPropagation();trackTop("):
         assert needle in bundle, needle
+
+
+def test_animekaizoku_scraper_offline(monkeypatch):
+    from manhua import anime_sites
+
+    class Reply:
+        def __init__(self, text, status=200, url=""):
+            self.text, self.status_code, self.url = text, status, url
+
+    search_html = ("<div class='post-item'><h2><a href='naruto-shippuuden-movie-8246/'>"
+                   "Naruto: Shippuuden Movie 4</a></h2><img data-src='//i.ibb.co/x.jpg'></div>")
+    series_html = (
+        "<h1>Naruto: Shippuuden Movie 4</h1>"
+        "<table id='glist-ddl-13373'><tr><th>Download</th><th>Kaizoku</th></tr>"
+        "<tr><td><a class='ddl-link' href='/redirect/?id=AAA'>480p</a></td><td>596.21MB</td></tr>"
+        "<tr><td><a class='ddl-link' href='/redirect/?id=BBB'>720p</a></td><td>872.77MB</td></tr>"
+        "<tr><td><a class='ddl-link' href='/redirect/?id=CCC'>1080p</a></td><td>1.38GB</td></tr></table>"
+        "<table id='glist-ddl-13373'><tr><th>Download</th><th>FilePress</th></tr>"
+        "<tr><td><a class='ddl-link' href='/redirect/?id=DDD'>480p</a></td><td>596.21MB</td></tr></table>")
+
+    def fake_get(url, base="", timeout=15, **kw):
+        if url.rstrip("/") == anime_sites.KAIZOKU_BASE:
+            return Reply(search_html)
+        if "shippuuden" in url:
+            return Reply(series_html)
+        return Reply("", 404)
+
+    monkeypatch.setattr(anime_sites, "_get", fake_get)
+    rows = anime_sites._kaizoku_search("naruto")
+    assert rows and rows[0]["title"] == "Naruto: Shippuuden Movie 4" and rows[0]["id"].startswith("kaizoku:")
+    assert rows[0]["cover"] == "https://i.ibb.co/x.jpg"
+    info = anime_sites._kaizoku_series(rows[0]["url"])
+    assert info and info["title"] == "Naruto: Shippuuden Movie 4"
+    # 3 unique qualities (FilePress duplicate of 480p deduped, Kaizoku mirror kept first)
+    assert [e["quality"] for e in info["episodes"]] == ["480p", "720p", "1080p"]
+    assert info["episodes"][0]["mirror"] == "Kaizoku"
+    assert "596.21MB" in info["episodes"][0]["title"]
+    assert info["qualities"] == ["480p", "720p", "1080p"]
+
+
+def test_streams_from_html_ignores_images_and_share_iframes(monkeypatch):
+    from manhua import anime_sites
+
+    html = (
+        "<meta property='og:image' content='https://site.x/uploads/cover.webp'>"
+        "<script type='application/ld+json'>{\"@type\":\"VideoObject\","
+        "\"contentUrl\":\"https://site.x/uploads/cover.webp\","
+        "\"embedUrl\":\"https://player.x/video/abc\"}</script>"
+        "<iframe src='https://www.facebook.com/sharer/sharer.php?u=x'></iframe>"
+        "<iframe src='https://bsky.app/intent/compose?text=x'></iframe>"
+        "<iframe src='//a.adtng.com/get/1000?ata=x'></iframe>"
+        "<iframe src='https://player.x/embed/real'></iframe>")
+    out = anime_sites._streams_from_html(html, "https://site.x/watch/1")
+    assert "https://player.x/embed/real" in out
+    assert "https://player.x/video/abc" in out
+    assert not any(x in u for u in out for x in (".webp", "facebook.com", "bsky.app", "adtng.com"))
+
+
+def test_episode_scanner_skips_share_links():
+    from manhua import anime_sites
+
+    html = ("<h1>Bible Black</h1>"
+            "<a href='https://www.facebook.com/sharer/sharer.php?u=https://zhentube.com/bible-black-episode-5/'>share</a>"
+            "<a href='https://x.com/intent/post?url=https://zhentube.com/bible-black-episode-5/'>x</a>"
+            "<a href='https://zhentube.com/bible-black-episode-5/'>Episode 5</a>")
+    soup = anime_sites._soup(html)
+    eps = anime_sites._scan_episode_links(soup, "https://zhentube.com", "https://zhentube.com/bible-black/")
+    assert eps and all("facebook.com" not in e["url"] and "x.com" not in e["url"] for e in eps)
+    assert eps[0]["num"] == "5"
+
+
+def test_new_verified_sites_registered():
+    from manhua import anime_sites
+
+    for key in ("reanimese", "anitakuio", "anikototvcom", "kaizoku", "animeidh", "hanimered",
+                "hcab", "hht", "zhentube", "hcheeks", "hfoxtv", "hhavenco", "hking",
+                "henvids", "hmvmania", "hcloud"):
+        assert key in anime_sites.SITES, key
+    assert anime_sites.SITES["kaizoku"].adult is False
+    for key in ("animeidh", "zhentube", "hcloud"):
+        assert anime_sites.SITES[key].adult is True

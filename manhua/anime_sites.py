@@ -220,7 +220,9 @@ def _clean(text: Any) -> str:
 # base64 (atob) blobs. Harvest them all; direct media first, embeds last.
 _AD_HOSTS = ("adsterra", "propellerads", "popcash", "exoclick", "trafficjunky",
              "juicyads", "hilltopads", "onclickads", "zeropark", "richads",
-             "googletagmanager", "doubleclick", "magsrv", "syndication")
+             "googletagmanager", "doubleclick", "magsrv", "syndication",
+             "adtng", "a-ads", "adnxs", "taboola", "outbrain", "mgid", "revcontent",
+             "bidvertiser", "clickadu", "adcash", "plugrush", "trafficstars")
 _JUNK_TOKENS = ("trailer", "preview", "_snapshot", "poster", "sample", "sprite")
 _MEDIA_EXTS = (".m3u8", ".mp4", ".webm")
 _RX_M3U8 = re.compile(r"(?:https?:)?//[^\s\"'<>]+?\.m3u8(?:\?[^\s\"'<>]*)?(?=[\"'\s<>)]|$)")
@@ -402,11 +404,32 @@ def _streams_from_html(html: str, page_url: str = "") -> list[str]:
             if isinstance(v, str) and v.lower().split("?", 1)[0].endswith(_MEDIA_EXTS):
                 add(direct, v)
 
-    # iframes (embed players) — skip ad/analytics widgets
+    # JSON-LD VideoObject: embedUrl / contentUrl (common on WordPress tubes).
+    # contentUrl is often the poster image on some themes, so images are skipped.
+    for blob in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S | re.I):
+        for m in re.findall(r'"(embedUrl|contentUrl)"\s*:\s*"([^"]+)"', blob):
+            u = _clean_found_url(m[1])
+            if not u.startswith("http") or _url_is_junk(u):
+                continue
+            path = u.lower().split("?", 1)[0]
+            if path.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg", ".bmp")):
+                continue
+            if m[0] == "contentUrl" and not path.endswith(_MEDIA_EXTS) and not any(
+                    x in u.lower() for x in ("/embed", "player", "/e/", "/v/")):
+                continue
+            add(embeds, u)
+
+    # iframes (embed players) — skip ad/analytics widgets and social share buttons
+    _SHARE_HOSTS = ("facebook.com", "twitter.com", "x.com", "reddit.com", "t.me", "telegram",
+                    "pinterest.", "google.com", "bsky.app", "mastodon", "whatsapp", "linkedin",
+                    "vk.com", "ok.ru", "tumblr", "getpocket", "evernote", "line.me", "flipboard",
+                    "instapaper", "scoop.it", "diigo", "greentrafsa")
     for tag in soup.select("iframe[src], iframe[data-src]"):
         u = tag.get("src") or tag.get("data-src") or ""
         low = u.lower()
         if not u or any(x in low for x in ("googletagmanager", "doubleclick", "discord", "facebook", "magsrv")):
+            continue
+        if any(x in low for x in _SHARE_HOSTS):
             continue
         host = urlsplit(u).netloc.lower()
         if any(x in host for x in _AD_HOSTS) or "ads" in host.split(".")[0]:
@@ -1538,9 +1561,15 @@ def _scan_episode_links(soup: BeautifulSoup, base: str, page_url: str) -> list[d
             break
     slug_stem = re.split(r"-(?:\d+[a-z0-9]{3,6}|\d{3,})$", slug)[0] if slug else ""
     episodes, seen = [], set()
+    share_hosts = ("facebook.com", "twitter.com", "x.com", "reddit.com", "t.me/", "telegram",
+                   "pinterest.", "bsky.app", "mastodon", "whatsapp", "linkedin.com", "vk.com",
+                   "ok.ru", "tumblr", "getpocket", "evernote", "line.me", "flipboard",
+                   "instapaper", "scoop.it", "diigo", "google.com/share", "addthis", "sharethis")
     for a in soup.select("a[href]"):
         href = (a.get("href") or "").strip()
         if not href or href.startswith(("#", "javascript:", "mailto:")):
+            continue
+        if any(x in href.lower() for x in share_hosts):
             continue
         full = urljoin(base + "/", href)
         if full in seen or full.rstrip("/") == page_url.rstrip("/"):
@@ -2079,6 +2108,130 @@ def _salt_sources(ep_url: str, hash_: str = "") -> list[str]:
     return anime_extractors.deepen([embed], _SALT_BASE + "/")
 
 
+# ------------------------------------------------------------------ AnimeKaizoku (mini-encode download library)
+KAIZOKU_BASE = "https://animekaizoku.xyz"
+
+
+def _kaizoku_search(query: str) -> list[dict[str, Any]]:
+    r = _get(KAIZOKU_BASE + "/", base=KAIZOKU_BASE + "/", params={"s": query})
+    if not r or r.status_code != 200:
+        return []
+    soup = _soup(r.text)
+    out, seen = [], set()
+    for card in soup.select(".post-item, article.post"):
+        link = card.select_one("h2 a[href], h3 a[href], .post-title a[href], a[href]")
+        if not link:
+            continue
+        href = urljoin(KAIZOKU_BASE + "/", link["href"])
+        if href in seen or href.rstrip("/") == KAIZOKU_BASE:
+            continue
+        if any(x in href for x in ("/category/", "/author/", "/genres/", "/tag/", "/page/", "?s=")):
+            continue
+        title = ""
+        node = card.select_one("h2, h3, .post-title, .title")
+        if node:
+            title = _clean(node.get_text())
+        if not title:
+            title = _clean(link.get("title") or link.get_text())
+        if not title or len(title) < 2:
+            img = card.select_one("img[alt]")
+            title = _clean(img.get("alt")) if img else ""
+        if not title:
+            continue
+        img = card.select_one("img")
+        cover = ""
+        if img:
+            cover = img.get("data-src") or img.get("src") or ""
+            if cover.startswith("//"):
+                cover = "https:" + cover
+        seen.add(href)
+        out.append({"id": f"kaizoku:{href}", "title": title, "url": href, "cover": cover,
+                    "source": "AnimeKaizoku"})
+        if len(out) >= 20:
+            break
+    return out
+
+
+def _kaizoku_series(url: str) -> dict[str, Any] | None:
+    r = _get(url, base=KAIZOKU_BASE + "/")
+    if not r or r.status_code != 200:
+        return None
+    soup = _soup(r.text)
+    node = soup.select_one("h1")
+    title = _clean(node.get_text()) if node else url.rstrip("/").split("/")[-1].replace("-", " ").title()
+    og = soup.select_one('meta[property="og:image"]')
+    cover = og.get("content", "") if og else ""
+    rows: list[dict[str, Any]] = []
+    for table in soup.select("table[id^='glist'], table.ddl-table, table"):
+        headers = table.select("th")
+        # first th is the "Download" caption, the last one names the mirror (Kaizoku / FilePress)
+        mirror = _clean(headers[-1].get_text()) if headers else "Mirror"
+        if mirror.lower() in ("download", ""):
+            mirror = "Mirror"
+        for row in table.select("tr"):
+            link = row.select_one("a.ddl-link[href], a[href*='/redirect/']")
+            if not link:
+                continue
+            href = urljoin(KAIZOKU_BASE + "/", link["href"])
+            label = _clean(link.get_text()) or _clean(link.get("title") or "")
+            if not label:
+                continue
+            cells = row.select("td")
+            size = _clean(cells[-1].get_text()) if cells else ""
+            qm = re.search(r"(\d{3,4}p)", label, re.I)
+            quality = qm.group(1).lower() if qm else ""
+            rows.append({"url": href, "label": label, "quality": quality, "mirror": mirror, "size": size})
+    if not rows:
+        return {"id": f"kaizoku:{url}", "title": title, "cover": cover, "episodes": [], **_page_meta(soup)}
+    ordered, seen_labels = [], set()
+    for row in sorted(rows, key=lambda x: (0 if x["mirror"].lower() == "kaizoku" else 1)):
+        key = (row["quality"], row["label"])
+        if key in seen_labels:
+            continue
+        seen_labels.add(key)
+        ordered.append(row)
+    episodes = []
+    for i, row in enumerate(ordered, 1):
+        ep_title = row["label"] if not row["size"] else f"{row['label']} · {row['size']}"
+        episodes.append({"num": str(i), "title": ep_title, "url": row["url"],
+                         "quality": row["quality"], "mirror": row["mirror"], "label": row["label"]})
+    info = {"id": f"kaizoku:{url}", "title": title, "cover": cover, "episodes": episodes}
+    info.update(_page_meta(soup))
+    qualities = sorted({e["quality"] for e in episodes if e.get("quality")},
+                       key=lambda q: int(re.sub(r"\D", "", q) or 0))
+    if qualities:
+        info["qualities"] = qualities
+    return info
+
+
+def _kaizoku_sources(ep_url: str) -> list[str]:
+    """Resolve AnimeKaizoku's /redirect/?id= link through the shortener chain."""
+    if not ep_url.startswith("http"):
+        ep_url = urljoin(KAIZOKU_BASE + "/", ep_url)
+    out: list[str] = []
+    try:
+        session = _session()
+        reply = session.get(ep_url, timeout=20, allow_redirects=True,
+                            headers={"Referer": KAIZOKU_BASE + "/"})
+        final = reply.url
+        if final and final not in out:
+            out.append(final)
+        if reply.status_code == 200:
+            for m in re.findall(r'(?:https?:)?//[^"\'\s<>]+', reply.text):
+                low = m.lower()
+                if any(x in low for x in ("drive.google", "mega.nz", "gofile", "pixeldrain", "dropbox",
+                                          "mediafire", "1fichier", "filepress", "gdflix", "hubcloud",
+                                          "workers.dev", "drive.usercontent", ".mp4", ".mkv", ".zip")):
+                    full = "https:" + m if m.startswith("//") else m
+                    if full not in out:
+                        out.append(full)
+    except Exception as exc:
+        log.debug("kaizoku redirect failed: %r", exc)
+    if ep_url not in out:
+        out.append(ep_url)
+    return out
+
+
 def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
     def _src(ep_url: str, hash_: str = "") -> list[str]:
         if key == "aheaven":
@@ -2089,6 +2242,8 @@ def _mk(key, name, adult, search, series, sources=None, prefix="", domains=()):
             return _hstream_sources(ep_url)
         if key == "hyes":
             return _hyes_sources(ep_url)
+        if key == "kaizoku":
+            return _kaizoku_sources(ep_url)
         r = _get(ep_url)
         if not r or r.status_code != 200:
             return [ep_url]
@@ -2248,6 +2403,24 @@ SITES: dict[str, Site] = {s.key: s for s in [
     _generic_site("9animehd", "9AnimeHD", "https://9animehd.to", "/?s={q}", r"/anime/|/watch/"),
     _generic_site("gogoanimehd", "GogoAnimeHD", "https://gogoanimehd.to", "/search.html?keyword={q}", r"/category/|/watch/"),
     _generic_site("anitaku", "Anitaku", "https://anitaku.to", "/search.html?keyword={q}", r"/category/|/watch/"),
+    # Verified additions: anime
+    _generic_site("reanimese", "ReAnime.se", "https://reanime.se", "/?s={q}", r"/anime/"),
+    _generic_site("anitakuio", "AniTaku.io", "https://anitaku.io", "/browse?keyword={q}", r"/category/|/anime/"),
+    _generic_site("anikototvcom", "Anikoto.tv", "https://anikototv.com", "/filter?keyword={q}", r"/watch/|/anime/"),
+    _mk("kaizoku", "AnimeKaizoku", False, _kaizoku_search, _kaizoku_series, domains=("animekaizoku.xyz",)),
+    # Verified additions: hentai
+    _generic_site("animeidh", "AnimeID Hentai", "https://animeidhentai.com", "/?s={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hanimered", "Hanime.red", "https://hanime.red", "/browse?q={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hcab", "HentaiCab", "https://hentaicab.com", "/catalogue?q={q}", r"/catalogue/[^/]+/?$", adult=True),
+    _generic_site("hht", "Hentai.ht", "https://hentai.ht", "/catalog?q={q}", r"/title/\d+/", adult=True),
+    _generic_site("zhentube", "ZhenTube", "https://zhentube.com", "/?s={q}", r"episode-\d+/?$", adult=True),
+    _generic_site("hcheeks", "HentaiCheeks", "https://hentaicheeks.com", "/?s={q}", r"/watch/", adult=True),
+    _generic_site("hfoxtv", "HentaiFox.tv", "https://hentaifox.tv", "/?s={q}", r"/video/", adult=True),
+    _generic_site("hhavenco", "HentaiHaven.co", "https://hentaihaven.co", "/?s={q}", r"/watch/", adult=True),
+    _generic_site("hking", "HentaiKing", "https://hentaiking.com", "/?s={q}", r"/hentai/", adult=True),
+    _generic_site("henvids", "HenVids", "https://henvids.com", "/search?q={q}", r"/hentai/|/video/|/watch/", adult=True),
+    _generic_site("hmvmania", "HMV Mania", "https://hmvmania.com", "/?s={q}", r"/video/", adult=True),
+    _generic_site("hcloud", "HentaiCloud", "https://www.hentaicloud.com", "/?s={q}", r"/video/|/watch/", adult=True),
 ]}
 
 

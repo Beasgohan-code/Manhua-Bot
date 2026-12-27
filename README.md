@@ -1,6 +1,6 @@
 # Manhua Bot
 
-A Telegram manga/manhwa/manhua bot. It searches **321 sites at once**,
+A Telegram manga/manhwa/manhua bot. It searches **385 sites at once**,
 downloads chapters as PDF/CBZ or a Telegraph reading page,
 follows series for new chapters, and can auto-post to your own channels in your own design.
 
@@ -24,14 +24,16 @@ rich messages, tables, expandable quotes and premium-emoji buttons.
   HStream.moe, My Hentai Movie, Hentai Ocean, HentaiGasm, HentaiMama, HentaiBros) when 18+
   is enabled in settings. Every episode has a quality picker (480p / 720p / 1080p / best)
   and "Download all" runs with bounded parallel workers. Verified per-site scrapers cover
-  **152 real anime/hentai sites (154 sources with AllAnime + AnimePahe)** — each configured
+  **146 real anime/hentai sites (148 sources with AllAnime + AnimePahe)** — each configured
   with its own search URL, episode parser and stream extraction (direct mp4/m3u8 or embed
   player), including 9anime, AnimeNoSub, AnimeHeaven, AniKoto, AnimeTake, AniWave, JustAnime,
   Anikage, Animex, AniDream, AnimeSaturn, Anoboy, AnimePahe mirrors, HiAnime, HAnime.tv,
   HentaiCity, HentaiGasm, HentaiBros, HentaiHaven, HentaiPros, Hentai.sh, HentaiWorld,
   MyHentaiMovie, HentaiOcean, HentaiYes, HentaiStream, HentaiMama, Hentai4Free, Hentaverse
   and more, plus newly added hentai tubes: AnimeID Hentai, Hanime.red, HentaiCab, Hentai.ht,
-  ZhenTube, HentaiCheeks, HentaiFox.tv, HentaiHaven.co, HentaiKing, HenVids, HMV Mania.
+  ZhenTube, HentaiCheeks, HentaiFox.tv, HentaiHaven.co, HentaiKing, HenVids, HMV Mania,
+  ReAnime.se, AniTaku.io, Anikoto.tv, HentaiCloud and **AnimeKaizoku** (search + download
+  tables with quality/size and mirrors; its file links go through an ad shortener).
   `/animesources` lists them; `/animecheck` tests which answer right now. AnimeHeaven's
   gate page is resolved to the real episode mp4 (decoy/`&bot` links skipped, largest file
   picked). Settings has an **Anime** page for default quality and 18+ sources, and the

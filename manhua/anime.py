@@ -1424,7 +1424,6 @@ async def send_episode(bot, chat, path, caption) -> Any:
     kwargs: dict[str, Any] = {"caption": caption, "supports_streaming": True}
     if thumb:
         kwargs["thumb"] = str(thumb)
-    last_exc: Exception | None = None
     attempts = 0
     flood_waits = 0
     while True:
@@ -1435,7 +1434,6 @@ async def send_episode(bot, chat, path, caption) -> Any:
             kwargs.pop("thumb", None)  # older clients without thumbnail support
             return await sender(chat, str(path), **kwargs)
         except Exception as exc:
-            last_exc = exc
             wait = _flood_wait(exc)
             if wait is not None and flood_waits < 2:
                 flood_waits += 1
